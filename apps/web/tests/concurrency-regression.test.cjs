@@ -26,6 +26,7 @@ function compileFiles() {
     path.join(WEB_ROOT, "src", "lib", "neon.ts"),
     path.join(WEB_ROOT, "src", "lib", "server-auth.ts"),
     path.join(WEB_ROOT, "src", "lib", "po-pdf.ts"),
+    path.join(WEB_ROOT, "src", "lib", "ssrf.ts"),
     path.join(WEB_ROOT, "src", "lib", "integrations.ts"),
     path.join(WEB_ROOT, "src", "lib", "services-catalogue.ts"),
     path.join(WEB_ROOT, "src", "lib", "vendor-catalog-import.ts"),
@@ -136,9 +137,9 @@ function createConcurrentMockDb({
       { requirement_line_item_id: "rli_2", rfq_id: "rfq_2" },
     ],
     rfq_vendor_invitations: [
-      { id: "rvi_a1", rfq_id: "rfq_1", vendor_id: "vnd_a", status: "invited", first_opened_at: null, first_responded_at: null, created_at: "2026-12-01T10:01:00Z", updated_at: "2026-12-01T10:01:00Z" },
-      { id: "rvi_b1", rfq_id: "rfq_1", vendor_id: "vnd_b", status: "invited", first_opened_at: null, first_responded_at: null, created_at: "2026-12-01T10:01:00Z", updated_at: "2026-12-01T10:01:00Z" },
-      { id: "rvi_a2", rfq_id: "rfq_2", vendor_id: "vnd_a", status: "invited", first_opened_at: null, first_responded_at: null, created_at: "2026-12-01T10:01:00Z", updated_at: "2026-12-01T10:01:00Z" },
+      { id: "rvi_a1", rfq_id: "rfq_1", vendor_id: "vnd_a", status: "invited", first_opened_at: null, first_responded_at: null, token_nonce: "nonce_a1", revoked_at: null, token_expires_at: "2027-12-01T00:00:00.000Z", created_at: "2026-12-01T10:01:00Z", updated_at: "2026-12-01T10:01:00Z" },
+      { id: "rvi_b1", rfq_id: "rfq_1", vendor_id: "vnd_b", status: "invited", first_opened_at: null, first_responded_at: null, token_nonce: "nonce_b1", revoked_at: null, token_expires_at: "2027-12-01T00:00:00.000Z", created_at: "2026-12-01T10:01:00Z", updated_at: "2026-12-01T10:01:00Z" },
+      { id: "rvi_a2", rfq_id: "rfq_2", vendor_id: "vnd_a", status: "invited", first_opened_at: null, first_responded_at: null, token_nonce: "nonce_a2", revoked_at: null, token_expires_at: "2027-12-01T00:00:00.000Z", created_at: "2026-12-01T10:01:00Z", updated_at: "2026-12-01T10:01:00Z" },
     ],
     quotes: historicalBaseline
       ? [
@@ -203,8 +204,72 @@ function createConcurrentMockDb({
     if (q === "select * from rfqs where id = $1 or rfq_number = $1") return state.rfqs.filter((r) => r.id === params[0] || r.rfq_number === params[0]);
     if (q.startsWith("select * from vendors where id = $1") || q.startsWith("select id from vendors where id = $1")) return state.vendors.filter((v) => v.id === params[0]);
     if (q.startsWith("select * from vendors where org_id = $1")) return state.vendors.filter((v) => v.org_id === params[0]);
+    if (q.startsWith("select external_vendor_ref from external_vendor_references where shadow_vendor_id = $1 limit 1")) return [];
+    if (q.startsWith("select external_vendor_ref from external_vendor_references where org_id = $1 and shadow_vendor_id = $2")) return [];
+    if (q.startsWith("select * from organizations where id = $1")) {
+      return state.organizations.filter((o) => o.id === params[0]);
+    }
+    if (q.startsWith("select id, org_id from requirements where id = $1")) {
+      return state.requirements
+        .filter((r) => r.id === params[0])
+        .map((r) => ({ id: r.id, org_id: r.org_id }));
+    }
+    if (q.startsWith("select id, rfq_id, vendor_id, status, token_nonce, revoked_at, token_expires_at from rfq_vendor_invitations")) {
+      return state.rfq_vendor_invitations
+        .filter((i) => i.id === params[0] && i.rfq_id === params[1] && i.vendor_id === params[2])
+        .map((i) => ({
+          id: i.id,
+          rfq_id: i.rfq_id,
+          vendor_id: i.vendor_id,
+          status: i.status,
+          token_nonce: i.token_nonce || null,
+          revoked_at: i.revoked_at || null,
+          token_expires_at: i.token_expires_at || null,
+        }));
+    }
+    if (q.startsWith("select id, status, revoked_at, token_nonce, token_expires_at from rfq_vendor_invitations")) {
+      return state.rfq_vendor_invitations
+        .filter((i) => i.rfq_id === params[0] && i.vendor_id === params[1])
+        .map((i) => ({
+          id: i.id,
+          status: i.status,
+          revoked_at: i.revoked_at || null,
+          token_nonce: i.token_nonce || null,
+          token_expires_at: i.token_expires_at || null,
+        }));
+    }
+    if (q.startsWith("select id, status, revoked_at, token_expires_at from rfq_vendor_invitations")) {
+      return state.rfq_vendor_invitations
+        .filter((i) => i.rfq_id === params[0] && i.vendor_id === params[1])
+        .map((i) => ({
+          id: i.id,
+          status: i.status,
+          revoked_at: i.revoked_at || null,
+          token_expires_at: i.token_expires_at || null,
+        }));
+    }
     if (q.startsWith("select id, status from rfq_vendor_invitations where rfq_id = $1 and vendor_id = $2")) {
       return state.rfq_vendor_invitations.filter((i) => i.rfq_id === params[0] && i.vendor_id === params[1]);
+    }
+    if (q.startsWith("select * from rfqs where requirement_id = $1 order by revision desc")) {
+      const rows = state.rfqs
+        .filter((r) => r.requirement_id === params[0])
+        .sort((a, b) => Number(b.revision || 1) - Number(a.revision || 1));
+      return q.includes("limit 1") ? rows.slice(0, 1) : rows;
+    }
+    if (q.startsWith("select vendor_id, status from rfq_vendor_invitations where rfq_id = $1")) {
+      return state.rfq_vendor_invitations
+        .filter((i) => i.rfq_id === params[0])
+        .map((i) => ({ vendor_id: i.vendor_id, status: i.status }));
+    }
+    if (q.startsWith("select rfi.id as rfq_line_item_id, rli.* from rfq_line_items")) {
+      return state.rfq_line_items
+        .filter((x) => x.rfq_id === params[0])
+        .map((x) => {
+          const rli = state.requirement_line_items.find((r) => r.id === x.requirement_line_item_id);
+          return rli ? { rfq_line_item_id: x.id, ...rli } : null;
+        })
+        .filter(Boolean);
     }
     if (q === "select id, rfq_id from quotes where id = $1") {
       return state.quotes.filter((x) => x.id === params[0]).map((x) => ({ id: x.id, rfq_id: x.rfq_id }));
@@ -267,7 +332,7 @@ function createConcurrentMockDb({
         .filter((x) => x.rfq_id === params[0])
         .map((x) => {
           const v = state.vendors.find((vx) => vx.id === x.vendor_id);
-          return { ...x, vendor_name: v?.name, vendor_town: v?.town, is_verified: v?.is_verified };
+          return { ...x, vendor_name: v?.name, vendor_town: v?.town, vendor_contact_person: v?.contact_person || null, vendor_phone: v?.phone || null, is_verified: v?.is_verified };
         });
     }
     if (q === "select * from quote_line_items where quote_id = $1") {
@@ -401,6 +466,8 @@ function createConcurrentMockDb({
             state.rfq_vendor_invitations.push({
               id: inv.inv_id, rfq_id: rfqRow.id, vendor_id: inv.vendor_id,
               status: "invited", first_opened_at: null, first_responded_at: null,
+              token_nonce: `nonce-${inv.inv_id}`, revoked_at: null,
+              token_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
               created_at: nextIso(), updated_at: nextIso(),
             });
             invCount++;
@@ -473,15 +540,21 @@ function createConcurrentMockDb({
         if (!rfqRow) return [];
         const reqRow = state.requirements.find((x) => x.id === rfqRow.requirement_id) || null;
         const invRow = state.rfq_vendor_invitations.find((x) => x.rfq_id === rfqRow.id && x.vendor_id === params[1]) || null;
+        const allowUninvited = params[17] === true;
+        const expectedInvId = String(params[18] || "");
+        const expectedNonce = String(params[19] || "");
+        const matchedInv = invRow && (!expectedInvId || (invRow.id === expectedInvId && (!expectedNonce || invRow.token_nonce === expectedNonce)));
         const todayUtc = new Date().toISOString().slice(0, 10);
         const rfqOpen = ["open", "issued", "active", "submitted"].includes(String(rfqRow.status).toLowerCase());
         const deadlineOk = !rfqRow.submission_deadline || String(rfqRow.submission_deadline).slice(0, 10) >= todayUtc;
         const reqOk = !reqRow || ["submitted", "rfq_created", "quoted"].includes(String(reqRow.status).toLowerCase());
-        const invOk = invRow && String(invRow.status || "invited").toLowerCase() !== "declined";
+        const invActiveOk = matchedInv && !["declined", "revoked"].includes(String(invRow.status || "invited").toLowerCase()) && !invRow.revoked_at && (!invRow.token_expires_at || new Date(invRow.token_expires_at).getTime() > Date.now());
+        const invOk = invRow ? invActiveOk : allowUninvited;
         if (!rfqOpen || !deadlineOk || !reqOk || !invOk) {
           return [{
             rfq_status: rfqRow.status, rfq_deadline: rfqRow.submission_deadline,
             req_status: reqRow?.status || null, inv_status: invRow?.status || null,
+            inv_revoked_at: invRow?.revoked_at || null, inv_token_expires_at: invRow?.token_expires_at || null,
             quote_id: null, quote_number: null, payment_terms: null, inserted_lines_count: 0,
           }];
         }
@@ -522,26 +595,79 @@ function createConcurrentMockDb({
           throw err;
         }
 
+        const fingerprint = params[16];
+        if (
+          fingerprint &&
+          state.quotes.some(
+            (x) =>
+              x.rfq_id === rfqRow.id &&
+              x.vendor_id === params[1] &&
+              x.submission_fingerprint === fingerprint &&
+              !["rejected", "cancelled", "withdrawn"].includes(String(x.status || "").toLowerCase())
+          )
+        ) {
+          const err = new Error('duplicate key value violates unique constraint "uq_quotes_rfq_vendor_fingerprint"');
+          err.code = "23505";
+          err.constraint = "uq_quotes_rfq_vendor_fingerprint";
+          throw err;
+        }
+
         const lines = JSON.parse(params[11] || "[]");
+        const snapshot = {
+          quotes: [...state.quotes],
+          quote_line_items: [...state.quote_line_items],
+          invitations: state.rfq_vendor_invitations.map((x) => ({ ...x })),
+          requirements: state.requirements.map((x) => ({ ...x })),
+        };
         const qRow = {
           id: params[2], rfq_id: rfqRow.id, vendor_id: params[1], quote_number: qNumber,
           status: "submitted", subtotal_paise: params[4], tax_paise: params[5],
           delivery_paise: params[6], total_paise: params[7], valid_until: params[8] || null,
-          payment_terms: params[9], notes: params[10], created_at: nextIso(), updated_at: nextIso(),
+          payment_terms: params[9], delivery_timeline: params[15] || null, notes: params[10],
+          submission_fingerprint: fingerprint || null,
+          created_at: nextIso(), updated_at: nextIso(),
         };
-        state.quotes.push(qRow);
-        for (const li of lines) state.quote_line_items.push({ quote_id: qRow.id, ...li });
-        const ts = nextIso();
-        invRow.status = "quoted";
-        invRow.first_opened_at = invRow.first_opened_at || ts;
-        invRow.first_responded_at = invRow.first_responded_at || ts;
-        invRow.updated_at = ts;
-        if (reqRow && ["submitted", "rfq_created"].includes(String(reqRow.status).toLowerCase())) {
-          reqRow.status = "quoted";
+        let updatedInv = invRow;
+        try {
+          state.quotes.push(qRow);
+          for (const li of lines) state.quote_line_items.push({ quote_id: qRow.id, ...li });
+          const ts = nextIso();
+          if (invRow) {
+            invRow.status = "quoted";
+            invRow.first_opened_at = invRow.first_opened_at || ts;
+            invRow.first_responded_at = invRow.first_responded_at || ts;
+            invRow.updated_at = ts;
+            updatedInv = invRow;
+          } else {
+            const rec = {
+              id: params[12], rfq_id: rfqRow.id, vendor_id: params[1], status: "quoted",
+              first_opened_at: ts, first_responded_at: ts,
+              token_nonce: params[20], revoked_at: null,
+              token_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+              created_at: ts, updated_at: ts,
+            };
+            state.rfq_vendor_invitations.push(rec);
+            updatedInv = rec;
+          }
+          if (reqRow && ["submitted", "rfq_created"].includes(String(reqRow.status).toLowerCase())) {
+            reqRow.status = "quoted";
+          }
+          if (state.failQuoteCteAfterInsert) {
+            const err = state.failQuoteCteAfterInsert;
+            state.failQuoteCteAfterInsert = null;
+            throw err;
+          }
+        } catch (e) {
+          state.quotes = snapshot.quotes;
+          state.quote_line_items = snapshot.quote_line_items;
+          state.rfq_vendor_invitations = snapshot.invitations;
+          state.requirements = snapshot.requirements;
+          throw e;
         }
         return [{
           rfq_status: rfqRow.status, rfq_deadline: rfqRow.submission_deadline,
-          req_status: reqRow?.status || null, inv_status: invRow.status,
+          req_status: reqRow?.status || null, inv_status: updatedInv?.status || null,
+          inv_revoked_at: updatedInv?.revoked_at || null, inv_token_expires_at: updatedInv?.token_expires_at || null,
           quote_id: qRow.id, quote_number: qRow.quote_number,
           payment_terms: qRow.payment_terms, inserted_lines_count: lines.length,
         }];
@@ -689,12 +815,14 @@ Module._load = function (request) {
   if (request === "@/lib/purchase-award") return require(path.join(TMP_COMPILED_DIR, "lib", "purchase-award.js"));
   if (request === "@/lib/server-auth") return require(path.join(TMP_COMPILED_DIR, "lib", "server-auth.js"));
   if (request === "@/lib/po-pdf") return require(path.join(TMP_COMPILED_DIR, "lib", "po-pdf.js"));
+  if (request === "@/lib/ssrf") return require(path.join(TMP_COMPILED_DIR, "lib", "ssrf.js"));
   if (request === "@/lib/integrations") return require(path.join(TMP_COMPILED_DIR, "lib", "integrations.js"));
   if (request === "@/lib/services-catalogue") return require(path.join(TMP_COMPILED_DIR, "lib", "services-catalogue.js"));
   if (request === "@/lib/vendor-catalog-import") return require(path.join(TMP_COMPILED_DIR, "lib", "vendor-catalog-import.js"));
   if (request === "@/lib/whatsapp") return require(path.join(TMP_COMPILED_DIR, "lib", "whatsapp.js"));
   if (request === "@/lib/units") return require(path.join(TMP_COMPILED_DIR, "lib", "units.js"));
   if (request === "@/lib/public-fallback") return require(path.join(TMP_COMPILED_DIR, "lib", "public-fallback.js"));
+  if (request === "@/lib/public-vendor") return require(path.join(TMP_COMPILED_DIR, "lib", "public-vendor.js"));
   if (request === "next/server") {
     return {
       NextRequest: globalThis.Request,
@@ -1209,5 +1337,191 @@ describe("Neon HTTP read/write classification, transport retries & error fidelit
     assert.equal(first.status, 200);
     assert.equal(second.status, 400);
     assert.equal(activeDb.state.purchase_orders.filter((p) => p.quote_id === qa).length, 1);
+  });
+
+  it("TASK 28D: rejects exact duplicate sequential and concurrent quote submissions while allowing revisions", async () => {
+    activeDb = createConcurrentMockDb();
+    const vaTok = serverAuth.signToken({ sub: "usr_va" });
+    const vbTok = serverAuth.signToken({ sub: "usr_vb" });
+
+    const bodyA = sampleQuoteBody("rfq_1", 38000);
+    const firstA = await callRoute("POST", "/api/v1/procurement/quotes", { token: vaTok, body: bodyA });
+    assert.equal(firstA.status, 200, JSON.stringify(firstA.body));
+    const invA = activeDb.state.rfq_vendor_invitations.find((i) => i.rfq_id === "rfq_1" && i.vendor_id === "vnd_a");
+    const respondedAt = invA.first_responded_at;
+    const quotesAfterFirst = activeDb.state.quotes.length;
+    const linesAfterFirst = activeDb.state.quote_line_items.length;
+
+    // Sequential identical submission is rejected as duplicate without new quote/lines or lifecycle reset
+    const dupA = await callRoute("POST", "/api/v1/procurement/quotes", { token: vaTok, body: bodyA });
+    assert.equal(dupA.status, 409);
+    assert.match(String(dupA.body.detail || ""), /already submitted/i);
+    assert.equal(activeDb.state.quotes.length, quotesAfterFirst);
+    assert.equal(activeDb.state.quote_line_items.length, linesAfterFirst);
+    assert.equal(invA.status, "quoted");
+    assert.equal(invA.first_responded_at, respondedAt);
+
+    // Changed payload is accepted as a permitted revision
+    const revisedA = await callRoute("POST", "/api/v1/procurement/quotes", {
+      token: vaTok,
+      body: sampleQuoteBody("rfq_1", 37500),
+    });
+    assert.equal(revisedA.status, 200, JSON.stringify(revisedA.body));
+    assert.notEqual(revisedA.body.quote_id, firstA.body.quote_id);
+    assert.equal(activeDb.state.quotes.length, quotesAfterFirst + 1);
+    assert.equal(activeDb.state.quote_line_items.length, linesAfterFirst + 1);
+    assert.equal(
+      activeDb.state.rfq_vendor_invitations.find((i) => i.id === invA.id).first_responded_at,
+      respondedAt
+    );
+
+    // Concurrent identical submissions for the same vendor: exactly one succeeds, the other conflicts cleanly
+    const quotesBeforeB = activeDb.state.quotes.length;
+    const linesBeforeB = activeDb.state.quote_line_items.length;
+    const bodyB = sampleQuoteBody("rfq_1", 39500);
+    const [c1, c2] = await Promise.all([
+      callRoute("POST", "/api/v1/procurement/quotes", { token: vbTok, body: bodyB }),
+      callRoute("POST", "/api/v1/procurement/quotes", { token: vbTok, body: bodyB }),
+    ]);
+    const statuses = [c1.status, c2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [200, 409], JSON.stringify([c1.body, c2.body]));
+    const conflict = c1.status === 409 ? c1 : c2;
+    assert.match(String(conflict.body.detail || ""), /already submitted/i);
+    assert.equal(activeDb.state.quotes.length, quotesBeforeB + 1);
+    assert.equal(activeDb.state.quote_line_items.length, linesBeforeB + 1);
+    assert.equal(activeDb.state.quotes.filter((q) => q.rfq_id === "rfq_1" && q.vendor_id === "vnd_b").length, 1);
+    const invB = activeDb.state.rfq_vendor_invitations.find((i) => i.rfq_id === "rfq_1" && i.vendor_id === "vnd_b");
+    assert.equal(invB.status, "quoted");
+    const quoteNumbers = activeDb.state.quotes.map((q) => q.quote_number);
+    assert.equal(new Set(quoteNumbers).size, quoteNumbers.length, "quote numbers must stay unique");
+  });
+
+  it("TASK 28D: rejects partial, duplicate, unknown, tampered and invalid-value quote lines using authoritative RFQ items", async () => {
+    activeDb = createConcurrentMockDb();
+    const vaTok = serverAuth.signToken({ sub: "usr_va" });
+    activeDb.state.requirement_line_items.push({
+      id: "rli_1b",
+      requirement_id: "req_1",
+      material_id: "mat_2",
+      material_name: "Fe550 TMT Bar",
+      subcategory_name: "Reinforcing steel",
+      quantity: 10,
+      unit: "Tonnes",
+    });
+    activeDb.state.rfq_line_items.push({ id: "rfqi_1b", rfq_id: "rfq_1", requirement_line_item_id: "rli_1b" });
+
+    const lineCement = {
+      material_name: "OPC 53 Cement",
+      requirement_line_item_id: "rli_1",
+      quantity: 100,
+      unit: "Bags",
+      unit_price_paise: 38000,
+      tax_rate_bps: 1800,
+    };
+    const lineSteel = {
+      material_name: "Fe550 TMT Bar",
+      requirement_line_item_id: "rli_1b",
+      quantity: 10,
+      unit: "Tonnes",
+      unit_price_paise: 50000,
+      tax_rate_bps: 1800,
+    };
+    const baseBody = (lines, extra = {}) => ({
+      rfq_id: "rfq_1",
+      delivery_paise: 100000,
+      items: lines,
+      ...extra,
+    });
+    const beforeQuotes = activeDb.state.quotes.length;
+    const beforeLines = activeDb.state.quote_line_items.length;
+    const expectReject = async (body, pattern) => {
+      const res = await callRoute("POST", "/api/v1/procurement/quotes", { token: vaTok, body });
+      assert.equal(res.status, 400, `${pattern}: ${JSON.stringify(res.body)}`);
+      assert.match(String(res.body.detail || ""), pattern);
+      assert.equal(activeDb.state.quotes.length, beforeQuotes);
+      assert.equal(activeDb.state.quote_line_items.length, beforeLines);
+    };
+
+    await expectReject(baseBody([lineCement]), /Every RFQ line item must be quoted exactly once/i);
+    await expectReject(baseBody([lineCement, { ...lineCement }]), /Duplicate quotation line item/i);
+    await expectReject(baseBody([{ ...lineCement, requirement_line_item_id: "rli_unknown" }, lineSteel]), /does not belong to this RFQ/i);
+    await expectReject(baseBody([{ ...lineCement, quantity: 999 }, lineSteel]), /locked at/i);
+    await expectReject(baseBody([{ ...lineCement, unit: "Kg" }, lineSteel]), /locked as/i);
+    await expectReject(baseBody([{ ...lineCement, tax_rate_bps: 10001 }, lineSteel]), /Tax rate/i);
+    await expectReject(baseBody([{ ...lineCement, tax_rate_bps: -1 }, lineSteel]), /Tax rate/i);
+    await expectReject(baseBody([{ ...lineCement, tax_rate_bps: 1800.5 }, lineSteel]), /Tax rate/i);
+    await expectReject(baseBody([{ ...lineCement, unit_price_paise: -100 }, lineSteel]), /cannot be negative/i);
+    await expectReject(baseBody([{ ...lineCement, unit_price_paise: "Infinity" }, lineSteel]), /finite monetary amount/i);
+    await expectReject(baseBody([lineCement, lineSteel], { delivery_paise: -1 }), /cannot be negative/i);
+    await expectReject(baseBody([lineCement, lineSteel], { valid_until: "2026-02-31" }), /valid calendar date/i);
+    await expectReject(baseBody([lineCement, lineSteel], { valid_until: "20-12-2026" }), /YYYY-MM-DD/i);
+    await expectReject(baseBody([lineCement, lineSteel], { valid_until: "2020-01-01" }), /past/i);
+
+    // Browser names are ignored; canonical RFQ item names/quantities/units and server totals are stored
+    const spoofedNames = await callRoute("POST", "/api/v1/procurement/quotes", {
+      token: vaTok,
+      body: baseBody([
+        { ...lineCement, material_name: "Tampered Cement Name" },
+        { ...lineSteel, material_name: "Tampered Steel Name" },
+      ], { valid_until: "2027-01-15", delivery_timeline: "7 days", payment_terms: "50% advance", notes: "keep optional fields" }),
+    });
+    assert.equal(spoofedNames.status, 200, JSON.stringify(spoofedNames.body));
+    const storedQuote = activeDb.state.quotes.find((q) => q.id === spoofedNames.body.quote_id);
+    assert.ok(storedQuote);
+    assert.equal(storedQuote.subtotal_paise, 4300000);
+    assert.equal(storedQuote.tax_paise, 774000);
+    assert.equal(storedQuote.delivery_paise, 100000);
+    assert.equal(storedQuote.total_paise, 5174000);
+    const storedLines = activeDb.state.quote_line_items.filter((li) => li.quote_id === storedQuote.id);
+    assert.equal(storedLines.length, 2);
+    const byRli = Object.fromEntries(storedLines.map((li) => [li.requirement_line_item_id, li]));
+    assert.equal(byRli.rli_1.material_name, "OPC 53 Cement");
+    assert.equal(byRli.rli_1.quantity, 100);
+    assert.equal(byRli.rli_1.unit, "Bags");
+    assert.equal(byRli.rli_1b.material_name, "Fe550 TMT Bar");
+    assert.equal(byRli.rli_1b.quantity, 10);
+    assert.equal(byRli.rli_1b.unit, "Tonnes");
+    assert.equal(storedQuote.payment_terms, "50% advance");
+    assert.equal(storedQuote.delivery_timeline, "7 days");
+    assert.equal(storedQuote.notes, "keep optional fields");
+    assert.equal(String(storedQuote.valid_until).slice(0, 10), "2027-01-15");
+  });
+
+  it("TASK 28D: failed quote transaction rolls back partial quote, lines, invitation and requirement mutations", async () => {
+    activeDb = createConcurrentMockDb();
+    const vaTok = serverAuth.signToken({ sub: "usr_va" });
+    const state = activeDb.state;
+    const inviteA = state.rfq_vendor_invitations.find((i) => i.rfq_id === "rfq_1" && i.vendor_id === "vnd_a");
+    const req1 = state.requirements.find((r) => r.id === "req_1");
+    const counts = () => ({
+      quotes: state.quotes.length,
+      lines: state.quote_line_items.length,
+      invitations: state.rfq_vendor_invitations.length,
+    });
+    const before = counts();
+    const invBefore = { ...inviteA };
+    const reqStatusBefore = req1.status;
+    const body = sampleQuoteBody("rfq_1", 38000);
+
+    // Failure injected after quote/line/invitation/requirement writes inside the mock transaction
+    state.failQuoteCteAfterInsert = new Error("simulated mid-transaction quote failure");
+    const failed = await callRoute("POST", "/api/v1/procurement/quotes", { token: vaTok, body });
+    assert.equal(failed.status, 500);
+    assert.deepEqual(counts(), before);
+    const invAfterFail = state.rfq_vendor_invitations.find((i) => i.id === invBefore.id);
+    const reqAfterFail = state.requirements.find((r) => r.id === "req_1");
+    assert.equal(invAfterFail.status, invBefore.status);
+    assert.equal(invAfterFail.first_opened_at ?? null, invBefore.first_opened_at ?? null);
+    assert.equal(invAfterFail.first_responded_at ?? null, invBefore.first_responded_at ?? null);
+    assert.equal(reqAfterFail.status, reqStatusBefore);
+
+    // Clean retry of the same payload succeeds exactly once with no orphaned rows
+    const retried = await callRoute("POST", "/api/v1/procurement/quotes", { token: vaTok, body });
+    assert.equal(retried.status, 200, JSON.stringify(retried.body));
+    assert.equal(state.quotes.length, before.quotes + 1);
+    assert.equal(state.quote_line_items.length, before.lines + 1);
+    assert.equal(state.rfq_vendor_invitations.find((i) => i.id === invBefore.id).status, "quoted");
+    assert.equal(state.requirements.find((r) => r.id === "req_1").status, "quoted");
+    assert.equal(state.quote_line_items.filter((li) => li.quote_id === retried.body.quote_id).length, 1);
   });
 });

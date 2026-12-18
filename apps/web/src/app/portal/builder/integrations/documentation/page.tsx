@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 export const metadata = {
-  title: "Builder API Documentation | NanjilBuilds",
+  title: "Builder API Documentation | Connect and Builds",
 };
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -44,7 +44,7 @@ export default function BuilderIntegrationDocumentationPage() {
       <Section title="Inbound endpoints">
         <ul className="space-y-1.5">
           <li><code>POST /integrations/requirements</code> — create a requirement and RFQ from your purchase requirement.</li>
-          <li><code>GET /integrations/requirements/&#123;ref&#125;</code> — fetch by NanjilBuilds reference or your external reference.</li>
+          <li><code>GET /integrations/requirements/&#123;ref&#125;</code> — fetch by Connect and Builds reference or your external reference.</li>
           <li><code>GET /integrations/rfqs/&#123;ref&#125;</code> — RFQ details plus signed vendor quotation links.</li>
           <li><code>POST /integrations/rfqs/&#123;ref&#125;/revise</code> — create the next RFQ revision.</li>
           <li><code>GET /integrations/rfqs/&#123;ref&#125;/quotes</code> — quotations and the comparison matrix.</li>
@@ -88,10 +88,10 @@ Content-Type: application/json
 
       <Section title="Vendor invitation and quotation flow">
         <p>
-          NanjilBuilds hosts the vendor quotation form. Each invited vendor receives an unguessable, expiring signed
+          Connect and Builds hosts the vendor quotation form. Each invited vendor receives an unguessable, expiring signed
           link that shows the RFQ materials, quantities, units, specifications, delivery location and deadline. Vendors
           enter rate, quoted quantity, taxes, delivery charges, availability, delivery timeline and remarks, review the
-          values, and submit. NanjilBuilds validates the submission, records the response time, and rejects duplicate or
+          values, and submit. Connect and Builds validates the submission, records the response time, and rejects duplicate or
           unauthorized submissions. Vendors never gain access to the builder&apos;s database.
         </p>
       </Section>
@@ -101,7 +101,7 @@ Content-Type: application/json
           The default quotation window is 30 minutes and can be overridden per RFQ. Each submitted quotation produces an
           immediate <code>quote.received</code> webhook. When the window ends, the comparison becomes ready and a{" "}
           <code>rfq.comparison_ready</code> webhook summarises each vendor&apos;s unit rate, total, taxes, charges,
-          timeline and availability. NanjilBuilds never selects the cheapest quotation automatically.
+          timeline and availability. Connect and Builds never selects the cheapest quotation automatically.
         </p>
       </Section>
 
@@ -154,7 +154,7 @@ Content-Type: application/json
       <Section title="Data-sharing boundaries">
         <p>
           Only procurement data listed above is exchanged: requirements, RFQ materials and quantities, quotations,
-          Purchase Order status, and permitted vendor contact details needed for a decision. NanjilBuilds never exposes
+          Purchase Order status, and permitted vendor contact details needed for a decision. Connect and Builds never exposes
           its database credentials, passwords, API keys, other builders&apos; records, unrelated users or internal
           analytics. Vendor records from another organisation are represented only by the references you supplied.
         </p>

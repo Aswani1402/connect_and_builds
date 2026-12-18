@@ -105,7 +105,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
     const seqSql = useCounters
       ? `seq_next as (
            insert into document_counters (counter_key, last_value, created_at, updated_at)
-           select $8,
+           select $8::text,
                   coalesce((
                     select max(
                       case
@@ -143,7 +143,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
              created_by, created_at, updated_at
            )
            select $4, e.rfq_org_id, e.project_id, e.rfq_id, e.quote_id, e.vendor_id,
-                  $8 || case
+                  $8::text || case
                     when length(s.last_value::text) >= 4 then s.last_value::text
                     else lpad(s.last_value::text, 4, '0')
                   end,
@@ -166,7 +166,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
              created_by, created_at, updated_at
            )
            select $4, e.rfq_org_id, e.project_id, e.rfq_id, e.quote_id, e.vendor_id,
-                  $5, 'issued',
+                  $5::text, 'issued',
                   e.subtotal_paise, e.tax_paise, e.delivery_paise, e.total_paise,
                   e.delivery_date, e.delivery_address, e.payment_terms,
                   coalesce($6, e.quote_notes), $7, $3, now(), now()
@@ -287,7 +287,8 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
               po.po_number as po_number,
               po.vendor_id as vendor_id,
               po.pdf_url as pdf_url,
-              po.total_paise as total_paise
+              po.total_paise as total_paise,
+              $5::text as fallback_po_number
        from locked_rfq r
        left join locked_req req on true
        left join locked_quote q on true

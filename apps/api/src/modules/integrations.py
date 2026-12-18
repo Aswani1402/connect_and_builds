@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from apps.api.src.core.security import log_audit_event, require_roles
+from apps.api.src.core.ssrf import OutboundUrlError, validate_outbound_webhook_url
 from apps.api.src.core.webhooks import (
     _attempt_delivery,
     build_rfq_comparison_data,
@@ -77,19 +78,16 @@ def _hash_api_key(raw_key: str) -> str:
 
 
 def _is_valid_webhook_url(url: str) -> bool:
-    u = url.strip()
-    if u.startswith("https://"):
-        return len(u) > 10
-    # Permit http://localhost or http://127.0.0.1 only for local dev/testing
-    is_prod = os.getenv("ENVIRONMENT", "").lower() == "production" or os.getenv("VERCEL_ENV", "").lower() == "production"
-    if not is_prod and (u.startswith("http://localhost") or u.startswith("http://127.0.0.1")):
+    try:
+        validate_outbound_webhook_url(url, resolve_dns=True)
         return True
-    return False
+    except OutboundUrlError:
+        return False
 
 
 def _ensure_builder_org(user: User, db: Session) -> Organization:
     org = db.query(Organization).filter(Organization.id == user.org_id).first()
-    if not org or org.org_type == "vendor":
+    if not org or org.org_type == "vendor" or not bool(org.is_active):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Builder or administrator organization required for integration settings.",
@@ -140,12 +138,22 @@ def require_integration_auth(
     if not cred or not cred.is_active or cred.revoked_at is not None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="API key is invalid or revoked.")
 
+    if not cred.org_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="API key is invalid or revoked.")
+    org = db.query(Organization).filter(Organization.id == cred.org_id).first()
+    if not org or not bool(org.is_active) or org.org_type == "vendor":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organisation is inactive.")
+
     intg = None
     if cred.integration_id:
         intg = db.query(Integration).filter(Integration.id == cred.integration_id).first()
-    if not intg:
+    else:
         intg = db.query(Integration).filter(Integration.org_id == cred.org_id).first()
-    if not intg or not intg.is_enabled:
+    if (
+        not intg
+        or not intg.is_enabled
+        or str(intg.org_id or "") != str(cred.org_id or "")
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Integration is disabled for this organisation.")
 
     # Sliding-window rate limit check
@@ -429,7 +437,7 @@ def configure_webhook_endpoint(
     intg = _get_or_create_org_integration(db, org)
     clean_url = req.url.strip()
     if not _is_valid_webhook_url(clean_url):
-        raise HTTPException(status_code=422, detail="Webhook URL must be a valid HTTPS endpoint.")
+        raise HTTPException(status_code=422, detail="Webhook URL must be a public HTTPS endpoint.")
     events = [ev for ev in req.subscribed_events if ev in ALLOWED_WEBHOOK_EVENTS]
     if not events:
         events = ["rfq.created", "quote.received", "rfq.completed"]
@@ -501,7 +509,7 @@ def send_test_webhook(
             event_type="webhook.test",
             entity_type="integration",
             entity_id=intg.id,
-            extra_data={"message": "NanjilBuilds test webhook ping", "org_id": org.id},
+            extra_data={"message": "Connect and Builds test webhook ping", "org_id": org.id},
         )
     finally:
         if not was_enabled:
@@ -533,7 +541,26 @@ def retry_webhook_delivery(
     ep = db.query(WebhookEndpoint).filter(WebhookEndpoint.id == deliv.webhook_endpoint_id).first()
     if not ep:
         raise HTTPException(status_code=404, detail="Webhook endpoint no longer exists")
-    updated = _attempt_delivery(db, deliv, ep)
+
+    # 28H-A: atomic manual-retry ownership claim. Authorization and org isolation
+    # above are preserved; the claim only serializes the actual retry. Terminal
+    # delivered/cancelled rows and actively-leased (inline/scheduled/other manual)
+    # deliveries are not re-driven, and no outbound HTTP is attempted on conflict.
+    from apps.api.src.core.webhook_claims import claim_manual_retry
+    claim_token = claim_manual_retry(db, deliv.id, worker_id=f"manual:{user.id}")
+    if not claim_token:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This delivery is already being processed, was delivered/cancelled, or cannot be retried.",
+        )
+
+    updated = _attempt_delivery(
+        db,
+        deliv,
+        ep,
+        claim_id=claim_token["claim_id"],
+        lease_version=claim_token.get("lease_version"),
+    )
     log_audit_event(
         db,
         "WEBHOOK_DELIVERY_RETRIED",
@@ -929,7 +956,7 @@ def ingest_integration_requirement(
         db.add(RFQLineItem(rfq_id=new_rfq.id, requirement_line_item_id=rli.id))
         db.add(ActiveRFQLineItemClaim(requirement_line_item_id=rli.id, rfq_id=new_rfq.id))
 
-    # Invitations: NanjilBuilds directory vendors + External builder vendors
+    # Invitations: Connect and Builds directory vendors + External builder vendors
     invited_v_ids = set()
     for vid in req.nanjil_vendor_ids:
         v = db.query(Vendor).filter(Vendor.id == vid.strip(), Vendor.is_active == True, Vendor.is_public_directory == True).first()

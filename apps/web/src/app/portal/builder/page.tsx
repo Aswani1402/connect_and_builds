@@ -5,6 +5,7 @@ import Link from "next/link";
 import { API_BASE_URL, fetchApi } from "@/lib/api";
 import RequirementFormView from "@/components/procurement/RequirementFormView";
 import PurchaseOrderDetailModal from "@/components/procurement/PurchaseOrderDetailModal";
+import VendorInviteLinksPanel from "@/components/procurement/VendorInviteLinksPanel";
 
 type ActiveTab = "overview" | "projects" | "requests" | "rfqs" | "pos";
 
@@ -14,6 +15,7 @@ interface ProjectItem {
   project_code: string;
   site_address: string;
   town: string;
+  state?: string;
   pincode: string;
   budget_inr: string;
   status: string;
@@ -148,8 +150,6 @@ export default function BuilderPortalPage() {
   // Selected RFQ Detail View Modal
   const [selectedRfqDetail, setSelectedRfqDetail] = useState<any>(null);
   const [isLoadingRfqDetail, setIsLoadingRfqDetail] = useState<boolean>(false);
-  const [isGeneratingInvites, setIsGeneratingInvites] = useState<boolean>(false);
-  const [copiedInviteVendorId, setCopiedInviteVendorId] = useState<string | null>(null);
 
   useEffect(() => {
     const storedToken = localStorage.getItem("nb_token");
@@ -425,12 +425,8 @@ export default function BuilderPortalPage() {
         body: JSON.stringify({ line_item_ids: selectedLineItemIds }),
       });
       setMatchedVendors(res.vendors || []);
-      // Pre-select top verified vendors by default
-      const verifiedIds = (res.vendors || [])
-        .filter((v: any) => v.is_verified)
-        .slice(0, 5)
-        .map((v: any) => v.vendor_id);
-      setSelectedVendorIds(verifiedIds);
+      // Matching is a suggestion only; the builder must explicitly select suppliers to invite.
+      setSelectedVendorIds([]);
       setRfqStep(2);
     } catch (err: any) {
       setRfqError(err.message || "Failed to match suppliers for selected items.");
@@ -490,40 +486,6 @@ export default function BuilderPortalPage() {
       console.error("Error fetching RFQ detail:", err);
     } finally {
       setIsLoadingRfqDetail(false);
-    }
-  };
-
-  const generateInviteLinks = async (rfqId: string) => {
-    setIsGeneratingInvites(true);
-    try {
-      const res: any = await fetchApi(`/procurement/rfqs/${rfqId}/invite-links`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      setSelectedRfqDetail((prev: any) =>
-        prev
-          ? { ...prev, invited_vendors: res.invited_vendors || [], invites_count: (res.invited_vendors || []).length }
-          : prev
-      );
-    } catch (err: any) {
-      console.error("Error generating invite links:", err);
-    } finally {
-      setIsGeneratingInvites(false);
-    }
-  };
-
-  const inviteUrl = (signedPath: string) =>
-    typeof window !== "undefined" ? `${window.location.origin}${signedPath}` : signedPath;
-
-  const copyInviteLink = async (vendorId: string, signedPath: string) => {
-    const url = inviteUrl(signedPath);
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedInviteVendorId(vendorId);
-      setTimeout(() => setCopiedInviteVendorId(null), 2500);
-    } catch {
-      alert(`Vendor RFQ link: ${url}`);
     }
   };
 
@@ -719,15 +681,15 @@ export default function BuilderPortalPage() {
   };
 
   const towns = [
-    "Nagercoil",
-    "Thuckalay",
-    "Marthandam",
-    "Colachel",
-    "Karungal",
-    "Kottaram",
-    "Kanyakumari",
-    "Suchindram",
-    "Thingalnagar",
+    "Coimbatore",
+    "Chennai",
+    "Bengaluru",
+    "Hyderabad",
+    "Kochi",
+    "Madurai",
+    "Mumbai",
+    "Pune",
+    "Delhi NCR",
   ];
 
   if (!isLoggedIn && !loading) {
@@ -772,7 +734,7 @@ export default function BuilderPortalPage() {
               BUILDER PORTAL
             </span>
             <span className="text-xs font-black uppercase tracking-tight text-[#2C2624]">
-              ORGANIZATION: {user?.org_name || "KANYAKUMARI BUILDERS & INFRA LTD"}
+              ORGANIZATION: {user?.org_name || "Builder Organization"}
             </span>
           </div>
 
@@ -867,24 +829,23 @@ export default function BuilderPortalPage() {
                   Procurement Command Center
                 </h1>
                 <p className="text-xs sm:text-sm font-bold uppercase text-[#2C2624]/70 mt-1">
-                  Kanyakumari District &bull; Real-time Project Inquiries & Supplier Fulfillment
+                  Nationwide procurement workspace &bull; Requirements, RFQs, Quotations &amp; Purchase Orders
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
+                <Link
+                  href="/post-requirement"
+                  className="px-4 py-2.5 bg-[#B94D24] text-white font-black uppercase text-xs border-3 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none transition"
+                >
+                  + Post Requirement
+                </Link>
                 <button
                   type="button"
                   onClick={() => setShowCreateProject(true)}
-                  className="px-4 py-2.5 bg-[#B94D24] text-white font-black uppercase text-xs border-3 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none transition"
+                  className="px-4 py-2.5 bg-white text-[#2C2624] font-black uppercase text-xs border-3 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] hover:bg-[#FFE1C3] transition"
                 >
                   + Create Project
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateRequirement(true)}
-                  className="px-4 py-2.5 bg-[#B94D24] text-white font-black uppercase text-xs border-3 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none transition"
-                >
-                  + New Requirement
                 </button>
                 <Link
                   href="/catalogue"
@@ -1086,7 +1047,7 @@ export default function BuilderPortalPage() {
                               {req.requirement_code || req.id}
                             </span>
                             <span className="text-[9px] font-black uppercase border border-[#2C2624] px-1.5 py-0.2">
-                              {req.source}
+                              {req.source && req.source !== "portal" ? `External API • ${req.source}` : "Portal"}
                             </span>
                           </div>
                           <div className="font-bold text-xs uppercase text-[#2C2624]">
@@ -1119,7 +1080,7 @@ export default function BuilderPortalPage() {
                   Construction Projects
                 </h1>
                 <p className="text-xs sm:text-sm font-bold uppercase text-[#2C2624]/70 mt-1">
-                  Active job sites and permanent project references across Kanyakumari
+                  Active job sites and permanent project references nationwide
                 </p>
               </div>
               <button
@@ -1136,15 +1097,23 @@ export default function BuilderPortalPage() {
               <div className="border-4 border-[#2C2624] p-8 text-center bg-white shadow-[4px_4px_0px_#2C2624]">
                 <h3 className="text-lg font-black uppercase">No Projects Found</h3>
                 <p className="text-xs font-bold uppercase text-[#2C2624]/60 mt-1">
-                  Create your first project to start generating purchase requests and broadcasting RFQs.
+                  Create a project when you want to group requirements, or post a requirement directly without a project.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateProject(true)}
-                  className="mt-4 px-4 py-2 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624]"
-                >
-                  Create Project Now
-                </button>
+                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  <Link
+                    href="/post-requirement"
+                    className="px-4 py-2 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624]"
+                  >
+                    Post Requirement
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateProject(true)}
+                    className="px-4 py-2 bg-white text-[#2C2624] font-black uppercase text-xs border-2 border-[#2C2624]"
+                  >
+                    Create Project
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -1168,7 +1137,7 @@ export default function BuilderPortalPage() {
                       <p className="text-xs font-bold uppercase text-[#2C2624]/70 mt-2">
                         📍 {proj.site_address}
                         <br />
-                        {proj.town}, KANYAKUMARI &bull; PIN {proj.pincode}
+                        {proj.town}{proj.state ? `, ${proj.state}` : ", India"} &bull; PIN {proj.pincode || "—"}
                       </p>
 
                       <div className="mt-4 pt-3 border-t-2 border-[#2C2624] grid grid-cols-2 gap-2 text-xs">
@@ -1225,13 +1194,12 @@ export default function BuilderPortalPage() {
                 </p>
               </div>
               <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateRequirement(true)}
+                <Link
+                  href="/post-requirement"
                   className="px-4 py-2 bg-[#B94D24] text-white font-black uppercase text-xs border-3 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none transition"
                 >
-                  + New Purchase Request
-                </button>
+                  + Post Requirement
+                </Link>
                 <button
                   type="button"
                   onClick={() => {
@@ -1256,13 +1224,12 @@ export default function BuilderPortalPage() {
                 <p className="text-xs font-bold uppercase text-[#2C2624]/60 mt-1">
                   No material requirements have been drafted or submitted.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateRequirement(true)}
-                  className="mt-4 px-4 py-2 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624]"
+                <Link
+                  href="/post-requirement"
+                  className="inline-block mt-4 px-4 py-2 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624]"
                 >
-                  Create Requirement Now
-                </button>
+                  Post Requirement
+                </Link>
               </div>
             ) : (
               <div className="space-y-4">
@@ -1328,26 +1295,47 @@ export default function BuilderPortalPage() {
                       <button
                         type="button"
                         onClick={async () => {
-                          const path = req.vendor_form_path || (req.rfq_id ? `/quote/${req.rfq_id}` : `/quote/${req.id}`);
-                          const url = typeof window !== "undefined" ? `${window.location.origin}${path}` : path;
+                          if (!req.rfq_id) {
+                            openRequirementDetail(req.id);
+                            return;
+                          }
                           try {
-                            await navigator.clipboard.writeText(url);
-                            setCopiedReqId(req.id);
-                            setTimeout(() => setCopiedReqId(null), 2500);
-                          } catch {
-                            alert(`Vendor Form Link: ${url}`);
+                            const res: any = await fetchApi(
+                              `/procurement/rfqs/${encodeURIComponent(req.rfq_id)}/invite-links`,
+                              {
+                                method: "POST",
+                                headers: { Authorization: `Bearer ${token}` },
+                                body: JSON.stringify({ vendor_ids: [], auto_match: false }),
+                              }
+                            );
+                            const invs = res?.invited_vendors || [];
+                            if (invs.length === 1 && invs[0]?.signed_path) {
+                              const url = `${window.location.origin}${invs[0].signed_path}`;
+                              try {
+                                await navigator.clipboard.writeText(url);
+                                setCopiedReqId(req.id);
+                                setTimeout(() => setCopiedReqId(null), 2500);
+                              } catch {
+                                alert(`Signed vendor link for ${invs[0].vendor_name}: ${url}`);
+                              }
+                            } else {
+                              openRequirementDetail(req.id);
+                            }
+                          } catch (err: any) {
+                            alert(err?.message || "Could not load signed vendor links.");
                           }
                         }}
                         className="px-3 py-1.5 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none transition"
                       >
-                        {copiedReqId === req.id ? "✓ Link Copied!" : "📋 Copy Vendor Form"}
+                        {copiedReqId === req.id ? "✓ Signed Link Copied!" : "📋 Copy Signed Vendor Link"}
                       </button>
                       <Link
                         href={req.vendor_form_path || (req.rfq_id ? `/quote/${req.rfq_id}` : `/quote/${req.id}`)}
                         target="_blank"
                         className="px-3 py-1.5 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#B94D24] hover:text-white transition"
+                        title="Read-only preview of the generic form. Share signed vendor links instead."
                       >
-                        🔗 Open Form
+                        🔍 Preview
                       </Link>
                     </div>
                   </div>
@@ -1429,7 +1417,7 @@ export default function BuilderPortalPage() {
                         href={`/portal/builder/rfqs/${rfq.id}/compare`}
                         className="px-4 py-2 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#B94D24] hover:text-white transition"
                       >
-                        Compare Quotes &rarr;
+                        Compare Quotations &rarr;
                       </Link>
                     </div>
                   </div>
@@ -1486,6 +1474,11 @@ export default function BuilderPortalPage() {
                         <span className="font-mono font-black text-[#2C2624]">
                           {po.total_inr}
                         </span>
+                      </div>
+                      <div className="text-[10px] font-bold text-[#2C2624]/70 uppercase mt-1">
+                        Source: {po.order_origin === "external_api" ? `External API (${po.source_system || "API"})` : "Connect and Builds portal"}
+                        {po.external_po_id ? ` • External Ref: ${po.external_po_id}` : ""}
+                        {po.requirement_code ? ` • Requirement: ${po.requirement_code}` : ""}
                       </div>
                     </div>
 
@@ -1587,17 +1580,19 @@ export default function BuilderPortalPage() {
                   <label className="block text-xs font-black uppercase tracking-wider mb-1">
                     Locality / Town
                   </label>
-                  <select
+                  <input
+                    type="text"
                     value={newTown}
                     onChange={(e) => setNewTown(e.target.value)}
+                    list="builder-town-suggestions"
+                    placeholder="Enter town or city"
                     className="w-full bg-white border-3 border-[#2C2624] p-2.5 font-bold text-xs text-[#2C2624] focus:outline-none focus:border-[#B94D24]"
-                  >
+                  />
+                  <datalist id="builder-town-suggestions">
                     {towns.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
+                      <option key={t} value={t} />
                     ))}
-                  </select>
+                  </datalist>
                 </div>
 
                 <div>
@@ -1832,7 +1827,7 @@ export default function BuilderPortalPage() {
 
             <form onSubmit={handleAmalImport} className="space-y-4 text-xs">
               <div className="p-3 bg-white border-2 border-[#2C2624] text-[11px] font-bold uppercase text-[#2C2624]/80">
-                Notice: Simulates an inbound JSON requisition event from Amal ERP hitting <span className="font-mono text-[#2C2624] font-black">/api/v1/amal/webhook/indent</span>. Idempotent and mapped directly into canonical NanjilBuilds requirements.
+                Notice: Simulates an inbound JSON requisition event from Amal ERP hitting <span className="font-mono text-[#2C2624] font-black">/api/v1/amal/webhook/indent</span>. Idempotent and mapped directly into canonical Connect and Builds requirements.
               </div>
 
               <div>
@@ -2125,20 +2120,24 @@ export default function BuilderPortalPage() {
                   <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2 border-b-2 border-[#2C2624] pb-2">
                     <div>
                       <span className="text-xs font-black uppercase tracking-wider">
-                        Matched Kanyakumari District Suppliers ({matchedVendors.length})
+                        Matched Suppliers ({matchedVendors.length})
                       </span>
                       <p className="text-[11px] font-bold text-[#2C2624]/60 uppercase">
                         Matched via Catalogue Subcategories, Aliases, and Products Summaries
                       </p>
                     </div>
                     <div className="text-xs font-black uppercase">
-                      Invited: <span className="font-mono text-[#B94D24]">{selectedVendorIds.length}</span>
+                      Selected to invite: <span className="font-mono text-[#B94D24]">{selectedVendorIds.length}</span>
                     </div>
                   </div>
 
+                  <p className="text-[11px] font-bold text-[#2C2624]/75">
+                    Suggestions do not send anything. Tick only the suppliers you want to invite — each selected supplier gets a separate signed quotation link.
+                  </p>
+
                   {matchedVendors.length === 0 ? (
                     <div className="p-4 border-2 border-[#2C2624] text-center text-xs font-bold uppercase text-[#2C2624]/60">
-                      No automated vendor matches found for the selected material subcategories. You can proceed and broadcast to general district suppliers later.
+                      No automated supplier suggestions found for the selected items. You can create the RFQ and select suppliers manually afterwards.
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-72 overflow-y-auto p-1">
@@ -2418,90 +2417,21 @@ export default function BuilderPortalPage() {
               </div>
             </div>
 
-            {/* Invited Vendors */}
-            <div className="border-3 border-[#2C2624] bg-white">
-              <div className="p-3 bg-[#2C2624] text-white font-black uppercase tracking-wider text-xs flex flex-wrap items-center justify-between gap-2">
-                <span>Invited District Suppliers ({selectedRfqDetail.invited_vendors?.length || 0})</span>
-                <button
-                  type="button"
-                  onClick={() => generateInviteLinks(selectedRfqDetail.id)}
-                  disabled={isGeneratingInvites}
-                  className="px-2 py-1 bg-[#FFE1C3] text-[#2C2624] border border-[#2C2624] text-[10px] font-black uppercase disabled:opacity-60"
-                >
-                  {isGeneratingInvites ? "Generating…" : "Generate / Refresh Links"}
-                </button>
-              </div>
-              <div className="divide-y-2 divide-black">
-                {selectedRfqDetail.invited_vendors?.length === 0 ? (
-                  <div className="p-3 text-center text-xs font-bold uppercase text-[#2C2624]/60">
-                    No suppliers invited yet. Use Generate / Refresh Links to invite matching suppliers and create secure links.
-                  </div>
-                ) : (
-                  selectedRfqDetail.invited_vendors?.map((v: any, idx: number) => (
-                    <div key={v.invitation_id || idx} className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-black uppercase text-[#2C2624]">
-                            {idx + 1}. {v.vendor_name}
-                          </span>
-                          {v.is_verified && (
-                            <span className="text-[9px] font-black uppercase bg-[#B94D24] text-white px-1.5 py-0.2 border border-[#2C2624]">
-                              VERIFIED
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[10px] font-bold text-[#2C2624]/60 uppercase">
-                          📍 {v.town}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono font-black text-[10px] uppercase px-2 py-0.5 bg-[#2C2624] text-white">
-                          {v.status}
-                        </span>
-                        {v.signed_path && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => copyInviteLink(v.vendor_id, v.signed_path)}
-                              className="px-2 py-1 bg-[#B94D24] text-white border-2 border-[#2C2624] text-[10px] font-black uppercase"
-                            >
-                              {copiedInviteVendorId === v.vendor_id ? "✓ Copied" : "Copy Link"}
-                            </button>
-                            <a
-                              href={v.signed_path}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="px-2 py-1 bg-white text-[#2C2624] border-2 border-[#2C2624] text-[10px] font-black uppercase"
-                            >
-                              Open
-                            </a>
-                            {v.phone && (
-                              <a
-                                href={`https://wa.me/91${String(v.phone).split(/[;,]/)[0].replace(/\D/g, "").slice(-10)}?text=${encodeURIComponent(
-                                  `${selectedRfqDetail.rfq_number} — ${selectedRfqDetail.title}. Submit your quotation: ${inviteUrl(v.signed_path)}`
-                                )}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="px-2 py-1 bg-[#128C7E] text-white border-2 border-[#2C2624] text-[10px] font-black uppercase"
-                              >
-                                WhatsApp
-                              </a>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
+            {/* Vendor selection & signed invitations */}
+            <VendorInviteLinksPanel
+              rfqId={selectedRfqDetail.id}
+              rfqNumber={selectedRfqDetail.rfq_number}
+              title={selectedRfqDetail.title}
+              token={token}
+              initialInvitations={selectedRfqDetail.invited_vendors || []}
+            />
 
             <div className="pt-4 border-t-3 border-[#2C2624] flex justify-between items-center">
               <Link
                 href={`/portal/builder/rfqs/${selectedRfqDetail.id}/compare`}
                 className="px-5 py-2.5 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none transition"
               >
-                View Quotations & Compare &rarr;
+                Compare Quotations &rarr;
               </Link>
               <button
                 type="button"

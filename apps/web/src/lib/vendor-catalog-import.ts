@@ -3,6 +3,16 @@ import zlib from "node:zlib";
 export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 export const MAX_DECOMPRESSED_XML_BYTES = 20 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 1000;
+const MAX_SHEET_ROWS = 2000;
+const MAX_SHEET_COLS = 200;
+const MAX_CELLS = 200_000;
+const MAX_CELL_CHARS = 10_000;
+const MAX_ZIP_ENTRIES = 256;
+const MAX_ZIP_ENTRY_BYTES = 10 * 1024 * 1024;
+const MAX_ZIP_COMPRESSION_RATIO = 100;
+const MAX_PDF_STREAMS = 200;
+const MAX_SST_ITEMS = 50_000;
+const MAX_SST_CHARS = 2_000_000;
 const ALLOWED_EXT = new Set(["csv", "xlsx", "xls", "pdf"]);
 const ALLOWED_AVAIL = new Set(["in_stock", "made_to_order", "limited", "out_of_stock"]);
 
@@ -81,10 +91,33 @@ function splitCsvLine(line: string): string[] {
   return out;
 }
 
+function enforceMatrixLimits(rows: number, cols: number, cells: number) {
+  if (rows > MAX_SHEET_ROWS) throw new CatalogImportError("Worksheet exceeds the maximum supported row limit.", 422);
+  if (cols > MAX_SHEET_COLS) throw new CatalogImportError("Worksheet exceeds the maximum supported column limit.", 422);
+  if (cells > MAX_CELLS) throw new CatalogImportError("Worksheet exceeds the maximum supported cell count.", 422);
+}
+
 function rowsToDicts(matrix: string[][]): Record<string, string>[] {
-  const clean = matrix
-    .map((r) => r.map((c) => String(c ?? "").trim()))
-    .filter((r) => r.some((c) => c.length > 0));
+  enforceMatrixLimits(
+    matrix.length,
+    matrix.reduce((m, r) => Math.max(m, r.length), 0),
+    matrix.reduce((n, r) => n + r.length, 0)
+  );
+  const clean: string[][] = [];
+  for (const r of matrix) {
+    if (r.length > MAX_SHEET_COLS) throw new CatalogImportError("Worksheet exceeds the maximum supported column limit.", 422);
+    const row = r.map((c) => {
+      const text = String(c ?? "").trim();
+      if (text.length > MAX_CELL_CHARS) {
+        throw new CatalogImportError("Worksheet cell value exceeds the maximum supported length.", 422);
+      }
+      return text;
+    });
+    if (row.some((c) => c.length > 0)) clean.push(row);
+  }
+  if (clean.length > MAX_IMPORT_ROWS + 1) {
+    throw new CatalogImportError(`Uploaded file exceeds maximum allowed rows (${MAX_IMPORT_ROWS}).`, 422);
+  }
   if (clean.length < 2) {
     throw new CatalogImportError("Uploaded file contains no data rows below header.", 422);
   }
@@ -128,9 +161,17 @@ function unzipEntries(buf: Buffer): Record<string, Buffer> {
   if (eocd < 0) throw new CatalogImportError("Malformed XLSX ZIP central directory.", 400);
   const cdOffset = buf.readUInt32LE(eocd + 16);
   const cdCount = buf.readUInt16LE(eocd + 10);
+  if (cdCount > MAX_ZIP_ENTRIES) {
+    throw new CatalogImportError("XLSX archive contains too many entries.", 400);
+  }
   let pos = cdOffset;
+  let entryCount = 0;
+  let actualDecompressed = 0;
   for (let i = 0; i < cdCount && pos + 46 <= buf.length; i++) {
     if (buf.readUInt32LE(pos) !== 0x02014b50) break;
+    entryCount += 1;
+    const flags = buf.readUInt16LE(pos + 8);
+    if (flags & 0x1) throw new CatalogImportError("Encrypted XLSX archives are not supported.", 400);
     const compMethod = buf.readUInt16LE(pos + 10);
     const compSize = buf.readUInt32LE(pos + 20);
     const uncompSize = buf.readUInt32LE(pos + 24);
@@ -140,18 +181,57 @@ function unzipEntries(buf: Buffer): Record<string, Buffer> {
     const localOff = buf.readUInt32LE(pos + 42);
     const fname = buf.toString("utf8", pos + 46, pos + 46 + fnameLen);
     pos += 46 + fnameLen + extraLen + commentLen;
+    if (uncompSize > MAX_ZIP_ENTRY_BYTES) {
+      throw new CatalogImportError("XLSX archive entry exceeds safe size limit.", 400);
+    }
     totalUncomp += uncompSize;
     if (totalUncomp > MAX_DECOMPRESSED_XML_BYTES) {
       throw new CatalogImportError("XLSX archive exceeds safe decompressed size limit.", 400);
+    }
+    if (totalUncomp > Math.max(1024, buf.length * MAX_ZIP_COMPRESSION_RATIO)) {
+      throw new CatalogImportError("XLSX archive exceeds safe compression ratio limit.", 400);
     }
     if (localOff + 30 <= buf.length && buf.readUInt32LE(localOff) === 0x04034b50) {
       const lFnameLen = buf.readUInt16LE(localOff + 26);
       const lExtraLen = buf.readUInt16LE(localOff + 28);
       const dataStart = localOff + 30 + lFnameLen + lExtraLen;
+      if (dataStart + compSize > buf.length) {
+        throw new CatalogImportError("Malformed XLSX ZIP entry bounds.", 400);
+      }
       const slice = buf.subarray(dataStart, dataStart + compSize);
-      if (compMethod === 0) entries[fname] = slice;
-      else if (compMethod === 8) entries[fname] = zlib.inflateRawSync(slice);
+      if (compMethod === 0) {
+        if (slice.length > MAX_ZIP_ENTRY_BYTES) {
+          throw new CatalogImportError("XLSX archive entry exceeds safe size limit.", 400);
+        }
+        entries[fname] = slice;
+        actualDecompressed += slice.length;
+      } else if (compMethod === 8) {
+        try {
+          const inflated = zlib.inflateRawSync(slice, {
+            maxOutputLength: Math.min(MAX_DECOMPRESSED_XML_BYTES, MAX_ZIP_ENTRY_BYTES),
+          });
+          if (inflated.length > MAX_ZIP_ENTRY_BYTES) {
+            throw new CatalogImportError("XLSX archive entry exceeds safe size limit.", 400);
+          }
+          entries[fname] = inflated;
+          actualDecompressed += inflated.length;
+        } catch (err: any) {
+          if (err instanceof CatalogImportError) throw err;
+          throw new CatalogImportError("XLSX archive exceeds safe decompressed size limit.", 400);
+        }
+      } else {
+        throw new CatalogImportError("Unsupported XLSX archive compression method.", 400);
+      }
+      if (actualDecompressed > MAX_DECOMPRESSED_XML_BYTES) {
+        throw new CatalogImportError("XLSX archive exceeds safe decompressed size limit.", 400);
+      }
+      if (actualDecompressed > Math.max(1024, buf.length * MAX_ZIP_COMPRESSION_RATIO)) {
+        throw new CatalogImportError("XLSX archive exceeds safe compression ratio limit.", 400);
+      }
     }
+  }
+  if (entryCount > MAX_ZIP_ENTRIES) {
+    throw new CatalogImportError("XLSX archive contains too many entries.", 400);
   }
   return entries;
 }
@@ -173,27 +253,53 @@ function parseXlsx(buf: Buffer): Record<string, string>[] {
   if (!sheetKey) throw new CatalogImportError("XLSX file contains no readable worksheet.", 422);
 
   const shared: string[] = [];
-  if (entries["xl/sharedStrings.xml"]) {
-    const sstXml = entries["xl/sharedStrings.xml"].toString("utf8");
+  const sstXml = entries["xl/sharedStrings.xml"] ? entries["xl/sharedStrings.xml"].toString("utf8") : "";
+  if (/<!doctype|<!entity/i.test(sstXml.slice(0, 4096))) {
+    throw new CatalogImportError("XML documents with DTD or entity declarations are not permitted.", 400);
+  }
+  if (sstXml) {
     const siMatches = sstXml.match(/<si[\s>][\s\S]*?<\/si>/g) || [];
+    if (siMatches.length > MAX_SST_ITEMS) {
+      throw new CatalogImportError("XLSX shared strings table exceeds safe limit.", 400);
+    }
+    let sstChars = 0;
     for (const si of siMatches) {
       const tMatches = [...si.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((m) => decodeXmlEntities(m[1]));
-      shared.push(tMatches.join(""));
+      const joined = tMatches.join("");
+      sstChars += joined.length;
+      if (sstChars > MAX_SST_CHARS) {
+        throw new CatalogImportError("XLSX shared strings table exceeds safe limit.", 400);
+      }
+      shared.push(joined);
     }
   }
 
   const wsXml = entries[sheetKey].toString("utf8");
+  if (/<!doctype|<!entity/i.test(wsXml.slice(0, 4096))) {
+    throw new CatalogImportError("XML documents with DTD or entity declarations are not permitted.", 400);
+  }
   const matrix: string[][] = [];
+  let cellCount = 0;
   for (const rowMatch of wsXml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+    if (matrix.length >= MAX_SHEET_ROWS) {
+      throw new CatalogImportError("Worksheet exceeds the maximum supported row limit.", 422);
+    }
     const rowVals: Record<number, string> = {};
     let maxCol = -1;
     let seq = 0;
     for (const cMatch of rowMatch[1].matchAll(/<c([^>]*)>([\s\S]*?)<\/c>/g)) {
+      cellCount += 1;
+      if (cellCount > MAX_CELLS) {
+        throw new CatalogImportError("Worksheet exceeds the maximum supported cell count.", 422);
+      }
       const attrs = cMatch[1];
       const inner = cMatch[2];
       const rAttr = attrs.match(/\br="([^"]+)"/)?.[1] || "";
       const tAttr = attrs.match(/\bt="([^"]+)"/)?.[1] || "";
       const colIdx = rAttr ? colRefToIndex(rAttr) : seq;
+      if (colIdx < 0 || colIdx >= MAX_SHEET_COLS) {
+        throw new CatalogImportError("Worksheet exceeds the maximum supported column limit.", 422);
+      }
       seq = colIdx + 1;
       maxCol = Math.max(maxCol, colIdx);
       let val = "";
@@ -225,15 +331,32 @@ function parsePdf(buf: Buffer): Record<string, string>[] {
     throw new CatalogImportError("Encrypted PDFs cannot be imported.", 422);
   }
   const chunks: string[] = [];
-  for (const m of rawAscii.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+  const streamMatches = [...rawAscii.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)];
+  if (streamMatches.length > MAX_PDF_STREAMS) {
+    throw new CatalogImportError("PDF contains too many content streams.", 422);
+  }
+  let totalDecoded = 0;
+  for (const m of streamMatches) {
     const streamBuf = Buffer.from(m[1], "latin1");
+    let decoded: Buffer = streamBuf;
     if (streamBuf.length > 2 && streamBuf[0] === 0x78) {
+      const remaining = MAX_DECOMPRESSED_XML_BYTES - totalDecoded;
+      if (remaining <= 0) throw new CatalogImportError("PDF content exceeds safe decompressed size limit.", 400);
       try {
-        chunks.push(zlib.inflateSync(streamBuf).toString("latin1"));
-        continue;
-      } catch {}
+        const inflated = zlib.inflateSync(streamBuf, { maxOutputLength: remaining });
+        decoded = inflated;
+      } catch (err: any) {
+        if (err?.code === "ERR_BUFFER_TOO_LARGE" || String(err?.message || "").toLowerCase().includes("larger than")) {
+          throw new CatalogImportError("PDF content exceeds safe decompressed size limit.", 400);
+        }
+        decoded = streamBuf;
+      }
     }
-    chunks.push(m[1]);
+    totalDecoded += decoded.length;
+    if (totalDecoded > MAX_DECOMPRESSED_XML_BYTES) {
+      throw new CatalogImportError("PDF content exceeds safe decompressed size limit.", 400);
+    }
+    chunks.push(decoded.toString("latin1"));
   }
   if (chunks.length === 0) chunks.push(rawAscii);
   const lines: string[] = [];
@@ -268,9 +391,23 @@ function parsePdf(buf: Buffer): Record<string, string>[] {
 function parseXls(buf: Buffer): Record<string, string>[] {
   const txt = buf.toString("utf8").trimStart();
   if (txt.startsWith("<?xml") || txt.startsWith("<Workbook")) {
+    if (/<!doctype|<!entity/i.test(txt.slice(0, 4096))) {
+      throw new CatalogImportError("XML documents with DTD or entity declarations are not permitted.", 400);
+    }
     const matrix: string[][] = [];
+    let cellCount = 0;
     for (const rMatch of txt.matchAll(/<Row[^>]*>([\s\S]*?)<\/Row>/g)) {
+      if (matrix.length >= MAX_SHEET_ROWS) {
+        throw new CatalogImportError("Worksheet exceeds the maximum supported row limit.", 422);
+      }
       const cells = [...rMatch[1].matchAll(/<Data[^>]*>([\s\S]*?)<\/Data>/g)].map((c) => decodeXmlEntities(c[1].trim()));
+      if (cells.length > MAX_SHEET_COLS) {
+        throw new CatalogImportError("Worksheet exceeds the maximum supported column limit.", 422);
+      }
+      cellCount += cells.length;
+      if (cellCount > MAX_CELLS) {
+        throw new CatalogImportError("Worksheet exceeds the maximum supported cell count.", 422);
+      }
       if (cells.some(Boolean)) matrix.push(cells);
     }
     return rowsToDicts(matrix);
@@ -278,22 +415,38 @@ function parseXls(buf: Buffer): Record<string, string>[] {
   if (buf.length < 512 || !buf.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))) {
     throw new CatalogImportError("Invalid XLS OLE2 header.", 400);
   }
-  const sectorSize = 1 << buf.readUInt16LE(30);
+  const sectorShift = buf.readUInt16LE(30);
+  const sectorSize = 1 << sectorShift;
+  if (sectorSize !== 512 && sectorSize !== 4096) {
+    throw new CatalogImportError("Unsupported OLE2 sector size.", 400);
+  }
+  const sectorCount = Math.floor((buf.length - 512) / sectorSize);
+  if (sectorCount <= 0) throw new CatalogImportError("Malformed OLE2 container.", 400);
   const firstDirSec = buf.readUInt32LE(48);
   const fat: number[] = [];
-  const readSec = (s: number) => buf.subarray(512 + s * sectorSize, 512 + (s + 1) * sectorSize);
+  const readSec = (s: number) => {
+    if (!Number.isInteger(s) || s < 0 || s >= sectorCount) {
+      throw new CatalogImportError("Malformed OLE2 sector reference.", 400);
+    }
+    return buf.subarray(512 + s * sectorSize, 512 + (s + 1) * sectorSize);
+  };
   for (let i = 0; i < 109; i++) {
     const fsec = buf.readInt32LE(76 + i * 4);
     if (fsec < 0) continue;
     const sb = readSec(fsec);
-    for (let j = 0; j + 4 <= sb.length; j += 4) fat.push(sb.readInt32LE(j));
+    for (let j = 0; j + 4 <= sb.length; j += 4) {
+      if (fat.length >= 1_000_000) throw new CatalogImportError("OLE2 allocation table exceeds safe limit.", 400);
+      fat.push(sb.readInt32LE(j));
+    }
   }
   const readChain = (start: number, maxLen?: number) => {
     const parts: Buffer[] = [];
     let cur = start;
     const seen = new Set<number>();
     let total = 0;
-    while (cur >= 0 && !seen.has(cur) && total < MAX_DECOMPRESSED_XML_BYTES) {
+    const limit = maxLen !== undefined ? Math.min(maxLen, MAX_DECOMPRESSED_XML_BYTES) : MAX_DECOMPRESSED_XML_BYTES;
+    while (cur >= 0 && !seen.has(cur) && total < limit) {
+      if (cur >= sectorCount) throw new CatalogImportError("Malformed OLE2 sector chain.", 400);
       seen.add(cur);
       const sec = readSec(cur);
       parts.push(sec);
@@ -317,10 +470,26 @@ function parseXls(buf: Buffer): Record<string, string>[] {
   }
   if (!wb) throw new CatalogImportError("XLS file does not contain a readable Workbook stream.", 422);
   const sst: string[] = [];
+  let sstChars = 0;
   const cells = new Map<string, string>();
   let maxR = 0;
   let maxC = 0;
   let p = 0;
+  const putCell = (r: number, c: number, value: string) => {
+    if (r < 0 || r >= MAX_SHEET_ROWS || c < 0 || c >= MAX_SHEET_COLS) {
+      throw new CatalogImportError("Worksheet exceeds the maximum supported dimensions.", 422);
+    }
+    if (value.length > MAX_CELL_CHARS) {
+      throw new CatalogImportError("Worksheet cell value exceeds the maximum supported length.", 422);
+    }
+    const key = `${r},${c}`;
+    if (!cells.has(key) && cells.size >= MAX_CELLS) {
+      throw new CatalogImportError("Worksheet exceeds the maximum supported cell count.", 422);
+    }
+    cells.set(key, value);
+    maxR = Math.max(maxR, r);
+    maxC = Math.max(maxC, c);
+  };
   while (p + 4 <= wb.length) {
     const recId = wb.readUInt16LE(p);
     const recLen = wb.readUInt16LE(p + 2);
@@ -329,37 +498,36 @@ function parseXls(buf: Buffer): Record<string, string>[] {
     if (recId === 0x00fc && payload.length >= 8) {
       const uniq = payload.readUInt32LE(4);
       let sp = 8;
-      for (let i = 0; i < Math.min(uniq, 10000) && sp + 3 <= payload.length; i++) {
+      for (let i = 0; i < Math.min(uniq, MAX_SST_ITEMS) && sp + 3 <= payload.length; i++) {
         const clen = payload.readUInt16LE(sp);
         const flags = payload[sp + 2];
         sp += 3;
         const utf16 = Boolean(flags & 1);
         const rich = Boolean(flags & 8);
         const ext = Boolean(flags & 4);
-        const cruns = rich ? payload.readUInt16LE(sp) : 0;
+        const cruns = rich && sp + 2 <= payload.length ? payload.readUInt16LE(sp) : 0;
         if (rich) sp += 2;
-        const cext = ext ? payload.readUInt32LE(sp) : 0;
+        const cext = ext && sp + 4 <= payload.length ? payload.readUInt32LE(sp) : 0;
         if (ext) sp += 4;
-        const blen = clen * (utf16 ? 2 : 1);
-        sst.push(payload.subarray(sp, sp + blen).toString(utf16 ? "utf16le" : "latin1"));
+        const blen = Math.min(clen * (utf16 ? 2 : 1), Math.max(0, payload.length - sp));
+        const text = payload.subarray(sp, sp + blen).toString(utf16 ? "utf16le" : "latin1");
+        sstChars += text.length;
+        if (sstChars > MAX_SST_CHARS) {
+          throw new CatalogImportError("XLS shared strings table exceeds safe limit.", 400);
+        }
+        sst.push(text);
         sp += blen + cruns * 4 + cext;
       }
     } else if (recId === 0x00fd && payload.length >= 10) {
       const r = payload.readUInt16LE(0);
       const c = payload.readUInt16LE(2);
       const idx = payload.readUInt32LE(6);
-      if (idx < sst.length) {
-        cells.set(`${r},${c}`, sst[idx]);
-        maxR = Math.max(maxR, r);
-        maxC = Math.max(maxC, c);
-      }
+      if (idx < sst.length) putCell(r, c, sst[idx]);
     } else if (recId === 0x0203 && payload.length >= 14) {
       const r = payload.readUInt16LE(0);
       const c = payload.readUInt16LE(2);
       const num = payload.readDoubleLE(6);
-      cells.set(`${r},${c}`, String(Number.isInteger(num) ? num : Number(num.toFixed(4))));
-      maxR = Math.max(maxR, r);
-      maxC = Math.max(maxC, c);
+      putCell(r, c, String(Number.isInteger(num) ? num : Number(num.toFixed(4))));
     }
   }
   if (cells.size === 0) throw new CatalogImportError("XLS workbook yielded no extractable cells.", 422);
@@ -383,14 +551,30 @@ export function parseUploadedCatalogFile(filename: string, buf: Buffer): { ext: 
   if (buf.length > MAX_IMPORT_BYTES) {
     throw new CatalogImportError(`File exceeds maximum allowed size of ${MAX_IMPORT_BYTES / (1024 * 1024)} MB.`, 413);
   }
-  if (ext === "csv") {
-    if (buf.includes(0)) throw new CatalogImportError("Malformed CSV file: contains binary NUL bytes.", 400);
-    const text = buf.toString("utf8").replace(/^\uFEFF/, "");
-    return { ext, rows: rowsToDicts(text.split(/\r?\n/).map(splitCsvLine)) };
+  try {
+    if (ext === "csv") {
+      if (buf.includes(0)) throw new CatalogImportError("Malformed CSV file: contains binary NUL bytes.", 400);
+      const text = buf.toString("utf8").replace(/^\uFEFF/, "");
+      const lines = text.split(/\r?\n/);
+      if (lines.length > MAX_SHEET_ROWS) {
+        throw new CatalogImportError("CSV exceeds the maximum supported row limit.", 422);
+      }
+      const matrix = lines.map((line) => {
+        const cols = splitCsvLine(line);
+        if (cols.length > MAX_SHEET_COLS) {
+          throw new CatalogImportError("CSV exceeds the maximum supported column limit.", 422);
+        }
+        return cols;
+      });
+      return { ext, rows: rowsToDicts(matrix) };
+    }
+    if (ext === "xlsx") return { ext, rows: parseXlsx(buf) };
+    if (ext === "xls") return { ext, rows: parseXls(buf) };
+    return { ext, rows: parsePdf(buf) };
+  } catch (err: any) {
+    if (err instanceof CatalogImportError) throw err;
+    throw new CatalogImportError("Could not safely parse the uploaded file.", 422);
   }
-  if (ext === "xlsx") return { ext, rows: parseXlsx(buf) };
-  if (ext === "xls") return { ext, rows: parseXls(buf) };
-  return { ext, rows: parsePdf(buf) };
 }
 
 export function validateAndNormalizeImportRow(raw: Record<string, any>) {

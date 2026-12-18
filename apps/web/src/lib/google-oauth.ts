@@ -138,10 +138,7 @@ export function createGoogleOAuthState(role: "builder" | "vendor", nextRaw?: str
   });
 }
 
-export function verifyGoogleOAuthState(
-  stateRaw: string | null,
-  cookieState: string | null
-): GoogleOAuthState | null {
+function parseStrictState(stateRaw: string, cookieState: string | null): GoogleOAuthState | null {
   if (!stateRaw || !cookieState) return null;
   const cookieBuf = Buffer.from(cookieState);
   const stateBuf = Buffer.from(stateRaw);
@@ -157,11 +154,16 @@ export function verifyGoogleOAuthState(
   }
   try {
     const payload = JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
     if (payload.kind !== "google_oauth_state") return null;
     if (!payload.nonce || typeof payload.nonce !== "string") return null;
-    if (!payload.exp || Date.now() / 1000 > Number(payload.exp)) return null;
+    const now = Math.floor(Date.now() / 1000);
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || now > payload.exp) return null;
+    if (typeof payload.iat !== "number" || !Number.isFinite(payload.iat) || payload.iat > now + 60) return null;
+    if (payload.exp - payload.iat > GOOGLE_STATE_TTL_SECONDS + 60) return null;
+    if (payload.role !== "builder" && payload.role !== "vendor") return null;
     return {
-      role: payload.role === "vendor" ? "vendor" : "builder",
+      role: payload.role,
       next: sanitizeGoogleNextPath(payload.next),
       nonce: String(payload.nonce),
       exp: Number(payload.exp),
@@ -169,6 +171,90 @@ export function verifyGoogleOAuthState(
   } catch {
     return null;
   }
+}
+
+export function verifyGoogleOAuthState(
+  stateRaw: string | null,
+  cookieState: string | null
+): GoogleOAuthState | null {
+  if (!stateRaw || !cookieState) return null;
+  return parseStrictState(stateRaw, cookieState);
+}
+
+const AUTH_HANDOFF_TTL_SECONDS = 120;
+
+function authHandoffKey(): Buffer {
+  return crypto
+    .createHmac("sha256", getJwtSigningSecret())
+    .update("nanjilbuilds:auth_handoff:v1")
+    .digest();
+}
+
+function encryptHandoffPayload(payload: Record<string, any>): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", authHandoffKey(), iv);
+  const ciphertext = Buffer.concat([
+    cipher.update(Buffer.from(JSON.stringify(payload), "utf8")),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("base64url")}.${tag.toString("base64url")}.${ciphertext.toString("base64url")}`;
+}
+
+function decryptHandoffPayload(value: string): Record<string, any> | null {
+  try {
+    const parts = String(value || "").split(".");
+    if (parts.length !== 3) return null;
+    const decipher = crypto.createDecipheriv(
+      "aes-256-gcm",
+      authHandoffKey(),
+      Buffer.from(parts[0], "base64url")
+    );
+    decipher.setAuthTag(Buffer.from(parts[1], "base64url"));
+    const plaintext = Buffer.concat([
+      decipher.update(Buffer.from(parts[2], "base64url")),
+      decipher.final(),
+    ]).toString("utf8");
+    const parsed = JSON.parse(plaintext);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function hashHandoffCode(code: string): string {
+  return crypto.createHash("sha256").update(code, "utf8").digest("hex");
+}
+
+export async function createAuthHandoff(payload: Record<string, any>): Promise<string> {
+  const code = crypto.randomBytes(32).toString("base64url");
+  const id = newId("aho");
+  const ciphertext = encryptHandoffPayload(payload);
+  await sql(
+    `insert into auth_handoffs
+       (id, code_hash, payload_ciphertext, expires_at, consumed_at, created_at, updated_at)
+     values ($1, $2, $3, now() + ($4 || ' seconds')::interval, null, now(), now())`,
+    [id, hashHandoffCode(code), ciphertext, String(AUTH_HANDOFF_TTL_SECONDS)]
+  );
+  return code;
+}
+
+export async function consumeAuthHandoff(codeRaw: unknown): Promise<Record<string, any> | null> {
+  const code = String(codeRaw || "").trim();
+  if (!/^[A-Za-z0-9_-]{32,200}$/.test(code)) return null;
+  const row = await sqlOne<any>(
+    `update auth_handoffs
+        set consumed_at = now(), updated_at = now()
+      where code_hash = $1 and consumed_at is null and expires_at > now()
+      returning payload_ciphertext`,
+    [hashHandoffCode(code)]
+  );
+  if (!row) return null;
+  const payload = decryptHandoffPayload(String(row.payload_ciphertext || ""));
+  if (!payload) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== "number" || payload.exp <= nowSec) return null;
+  return payload;
 }
 
 export function googleStateCookieOptions(request: NextRequest) {
@@ -212,6 +298,7 @@ type GoogleCallbackStage =
   | "database_create_user"
   | "role_validation"
   | "session_sign"
+  | "session_handoff"
   | "unexpected";
 
 function sanitizeProviderError(value: unknown): string {
@@ -293,6 +380,10 @@ export async function handleGoogleCallback(request: NextRequest) {
     clearGoogleStateCookie(NextResponse.redirect(authUrl(errorCode, extra)), request);
 
   try {
+    if (!verifiedState) {
+      logGoogleCallbackFailure("state_verification");
+      return fail("google_state_invalid");
+    }
     if (oauthError) {
       const providerError = sanitizeProviderError(oauthError);
       logGoogleCallbackFailure("provider_error", { provider_error: providerError });
@@ -301,16 +392,12 @@ export async function handleGoogleCallback(request: NextRequest) {
       if (providerError === "invalid_client") return fail("google_client_rejected");
       return fail("google_failed");
     }
-    if (!verifiedState) {
-      logGoogleCallbackFailure("state_verification");
-      return fail("google_state_invalid");
-    }
 
     const googleConfig = readGoogleOAuthConfig();
     const clientId = googleConfig.clientId;
     const clientSecret = googleConfig.clientSecret;
 
-    if (!code || !googleConfig.configured || !clientId || !clientSecret) {
+    if (!code || code.length > 2048 || !googleConfig.configured || !clientId || !clientSecret) {
       logGoogleCallbackFailure("config", {
         missing_variables: googleConfig.missingVariables.join(",") || undefined,
         has_code: Boolean(code),
@@ -362,6 +449,10 @@ export async function handleGoogleCallback(request: NextRequest) {
         });
         return fail("google_profile");
       }
+      if (profile?.email_verified !== true) {
+        logGoogleCallbackFailure("userinfo", { result: "email_unverified", http_status: profileRes.status });
+        return fail("google_email_unverified");
+      }
     } catch (error) {
       logGoogleCallbackFailure("userinfo", { result: "exception", error_name: safeErrorName(error) });
       return fail("google_profile");
@@ -378,8 +469,8 @@ export async function handleGoogleCallback(request: NextRequest) {
     try {
       user = await sqlOne<any>(
         `select u.id, u.email, u.full_name, u.role, u.org_id, u.token_version, o.name as org_name, o.org_type
-         from users u left join organizations o on o.id = u.org_id
-         where lower(u.email) = $1 and u.is_active = true`,
+         from users u join organizations o on o.id = u.org_id
+         where lower(u.email) = $1 and u.is_active = true and o.is_active = true`,
         [email]
       );
     } catch (error) {
@@ -433,8 +524,15 @@ export async function handleGoogleCallback(request: NextRequest) {
         logGoogleCallbackFailure("role_validation", { result: "admin_restricted" });
         return fail("google_admin_restricted");
       }
-      const registeredRole =
-        user.org_type === "vendor" || user.role === "vendor" || user.role === "vendor_admin" ? "vendor" : "builder";
+      const validVendor = user.org_type === "vendor" && (user.role === "vendor" || user.role === "vendor_admin");
+      const validBuilder =
+        user.org_type === "builder" &&
+        ["buyer", "approver", "builder", "viewer"].includes(String(user.role || ""));
+      const registeredRole = validVendor ? "vendor" : "builder";
+      if (!validVendor && !validBuilder) {
+        logGoogleCallbackFailure("role_validation", { result: "invalid_role_org" });
+        return fail("google_role_mismatch", { registered: registeredRole });
+      }
       if (role !== registeredRole) {
         logGoogleCallbackFailure("role_validation", {
           result: "mismatch",
@@ -453,8 +551,9 @@ export async function handleGoogleCallback(request: NextRequest) {
       return fail("google_session_error");
     }
 
-    const payload = Buffer.from(
-      JSON.stringify({
+    let handoffCode: string;
+    try {
+      handoffCode = await createAuthHandoff({
         access_token: token,
         token_type: "bearer",
         user_id: user.id,
@@ -464,12 +563,16 @@ export async function handleGoogleCallback(request: NextRequest) {
         org_id: user.org_id,
         org_name: user.org_name,
         org_type: user.org_type,
-      })
-    ).toString("base64url");
+        exp: Math.floor(Date.now() / 1000) + AUTH_HANDOFF_TTL_SECONDS,
+      });
+    } catch (error) {
+      logGoogleCallbackFailure("session_handoff", { error_name: safeErrorName(error) });
+      return fail("google_session_error");
+    }
 
     const nextQuery = nextPath ? `&next=${encodeURIComponent(nextPath)}` : "";
     return clearGoogleStateCookie(
-      NextResponse.redirect(`${origin}/auth/complete?payload=${payload}${nextQuery}`),
+      NextResponse.redirect(`${origin}/auth/complete?code=${encodeURIComponent(handoffCode)}${nextQuery}`),
       request
     );
   } catch (error) {

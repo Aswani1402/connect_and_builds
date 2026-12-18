@@ -1,6 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbConfigured, newId, sql, sqlOne } from "@/lib/neon";
 import { hashPassword, signToken } from "@/lib/server-auth";
+import {
+  AuthOtpError,
+  consumeAuthOtpProof,
+  isValidAuthPhone,
+  normalizeAuthPhone,
+  verifyAuthOtp,
+  verifyAuthOtpProof,
+} from "@/lib/auth-otp";
 
 export const dynamic = "force-dynamic";
 
@@ -26,12 +34,14 @@ export async function POST(request: NextRequest) {
     const email = String(body.email || "").trim().toLowerCase();
     const fullName = String(body.full_name || "").trim();
     const password = String(body.password || "");
-    const phone = body.phone ? String(body.phone).trim() : null;
+    const phone = normalizeAuthPhone(body.phone);
     const orgType = body.org_type === "vendor" ? "vendor" : "builder";
     const requestedOrgName = String(body.business_name || body.org_name || "").trim();
     const address = body.address ? String(body.address).trim() : null;
-    const town = String(body.town || "").trim() || "Nagercoil";
-    const pincode = String(body.pincode || "").trim() || "629001";
+    const town = String(body.town || "").trim() || "Not specified";
+    const pincode = String(body.pincode || "").trim();
+    const district = String(body.district || "").trim();
+    const state = String(body.state || "").trim();
     const productsSummary = body.products_summary ? String(body.products_summary).trim() : null;
     const whatsappOptIn = Boolean(body.whatsapp_opt_in);
 
@@ -44,6 +54,12 @@ export async function POST(request: NextRequest) {
     if (password.length < 8) {
       return NextResponse.json({ detail: "Password must be at least 8 characters." }, { status: 400 });
     }
+    if (!isValidAuthPhone(phone)) {
+      return NextResponse.json(
+        { detail: "A verified mobile number is required for registration." },
+        { status: 400 }
+      );
+    }
     if (!dbConfigured()) {
       return NextResponse.json(
         {
@@ -54,13 +70,42 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    let proof = body.otp_proof || body.otp_token || "";
+    if (!proof && body.otp_code) {
+      let verified: Record<string, any> | null = null;
+      try {
+        verified = await verifyAuthOtp({ phoneRaw: phone, code: body.otp_code, purpose: "registration" });
+      } catch (error) {
+        if (error instanceof AuthOtpError) {
+          try {
+            verified = await verifyAuthOtp({
+              phoneRaw: phone,
+              code: body.otp_code,
+              purpose: "phone_verification",
+            });
+          } catch {
+            verified = null;
+          }
+        }
+      }
+      proof = verified?.otp_proof || "";
+    }
+    if (!verifyAuthOtpProof(proof, phone)) {
+      return NextResponse.json(
+        { detail: "Phone verification is required before registration." },
+        { status: 400 }
+      );
+    }
+
     const existing = await sqlOne<any>(`select id from users where lower(email) = $1`, [email]);
     if (existing) {
       return NextResponse.json(
-        { detail: "An account with this email already exists. Please sign in instead." },
-        { status: 409 }
+        { detail: "Unable to complete registration with these details. Please sign in or try a different email." },
+        { status: 400 }
       );
     }
+
+    await consumeAuthOtpProof(proof, phone);
 
     const orgId = newId("org");
     const userId = newId("usr");
@@ -69,7 +114,7 @@ export async function POST(request: NextRequest) {
       requestedOrgName || `${fullName}'s ${orgType === "vendor" ? "Vendor Group" : "Builder Group"}`;
     const slug = `${slugify(orgName)}-${orgId.slice(-8).toLowerCase()}`;
 
-    if (orgType === "vendor" && phone) {
+    if (orgType === "vendor") {
       const dupVendor = await sqlOne<any>(
         `select id from vendors where lower(name) = lower($1) and phone = $2 and org_id is not null`,
         [orgName, phone]
@@ -89,8 +134,8 @@ export async function POST(request: NextRequest) {
     );
 
     await sql(
-      `insert into users (id, org_id, email, phone, hashed_password, full_name, role, is_active, is_verified, created_at, updated_at)
-       values ($1, $2, $3, $4, $5, $6, $7, true, $8, now(), now())`,
+      `insert into users (id, org_id, email, phone, hashed_password, full_name, role, is_active, is_verified, token_version, created_at, updated_at)
+       values ($1, $2, $3, $4, $5, $6, $7, true, $8, 0, now(), now())`,
       [userId, orgId, email, phone, hashPassword(password), fullName, role, orgType !== "vendor"]
     );
 
@@ -105,7 +150,7 @@ export async function POST(request: NextRequest) {
            claimed_by_user_id, claimed_at, created_at, updated_at
          ) values (
            $1, $2, $3, $4, $5, $6, $7, $8,
-           'Kanyakumari', 'Tamil Nadu', $9, false, 'pending',
+           $12, $13, $9, false, 'pending',
            $10, true, false, 'self_registered',
            $11, now(), now(), now()
          )`,
@@ -113,7 +158,7 @@ export async function POST(request: NextRequest) {
           vendorId,
           orgId,
           orgName,
-          phone || "Pending update",
+          phone,
           fullName,
           address,
           town,
@@ -121,6 +166,8 @@ export async function POST(request: NextRequest) {
           productsSummary,
           whatsappOptIn,
           userId,
+          district,
+          state,
         ]
       );
 
@@ -152,8 +199,11 @@ export async function POST(request: NextRequest) {
       vendor_id: vendorId,
     });
   } catch (error: any) {
+    if (error instanceof AuthOtpError) {
+      return NextResponse.json({ detail: error.message }, { status: error.status });
+    }
     return NextResponse.json(
-      { detail: error?.message || "Registration error" },
+      { detail: "Registration could not be completed. Please try again." },
       { status: 500 }
     );
   }

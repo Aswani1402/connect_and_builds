@@ -105,7 +105,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
           state.tokenVersion = Number(state.tokenVersion || 0) + 1;
           return { id: params[0], token_version: state.tokenVersion };
         }
-        if (q.includes("from users") && q.includes("left join organizations")) {
+        if (q.includes("from users") && q.includes("organizations")) {
           if (!state.user || !state.user.is_active || state.user.id !== params[0]) {
             return null;
           }

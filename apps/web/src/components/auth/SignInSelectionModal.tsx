@@ -75,7 +75,7 @@ export default function SignInSelectionModal({
                 Builder & Developer
               </h3>
               <p className="text-xs font-bold text-[#2C2624] leading-relaxed mb-4">
-                For contractors, civil engineers, architects, and project managers procuring construction materials and services in Kanyakumari.
+                For contractors, civil engineers, architects, and project managers procuring construction materials and services.
               </p>
               <ul className="text-[11px] font-bold text-[#2C2624] space-y-1 mb-5">
                 <li>✓ Post purchase requirements</li>

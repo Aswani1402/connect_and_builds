@@ -3,6 +3,7 @@ import vendorsJson from "../data/vendors.json";
 import servicesJson from "../data/services.json";
 import serviceCategoriesJson from "../data/service-categories.json";
 import { num } from "@/lib/neon";
+import { maskVendorPhone } from "@/lib/public-vendor";
 
 /**
  * Read-only bundled directory used only when the deployment database is not
@@ -45,9 +46,10 @@ function paginate<T>(items: T[], page: number, limit: number) {
   };
 }
 
-function maskPhone(phone: unknown, verified: boolean) {
-  const value = String(phone || "");
-  return verified ? value : `${value.slice(0, 4)}******`;
+function isPublicSnapshotRow(vendor: AnyRecord) {
+  // The bundled snapshot predates the visibility flags, so only explicit
+  // negatives are excluded here.
+  return vendor.is_active !== false && vendor.is_public_directory !== false;
 }
 
 function serializeMaterial(material: AnyRecord) {
@@ -153,8 +155,6 @@ function serializeVendor(vendor: AnyRecord) {
   return {
     id: vendor.id,
     name: vendor.name,
-    phone: maskPhone(vendor.phone, Boolean(vendor.is_verified)),
-    contact_person: vendor.contact_person || null,
     address: vendor.address || null,
     town: vendor.town || null,
     pincode: vendor.pincode || null,
@@ -162,10 +162,7 @@ function serializeVendor(vendor: AnyRecord) {
     state: vendor.state || null,
     products_summary: vendor.products_summary || null,
     is_verified: Boolean(vendor.is_verified),
-    verification_status: vendor.verification_status || "unverified",
-    whatsapp_opt_in: Boolean(vendor.whatsapp_opt_in),
-    lead_origin: vendor.lead_origin || "bundled_directory",
-    duplicate_review_status: vendor.duplicate_review_status || "clear",
+    phone: maskVendorPhone(vendor.phone),
   };
 }
 
@@ -178,6 +175,7 @@ export function fallbackVendors(params: URLSearchParams) {
 
   const filtered = vendors
     .filter((vendor) => {
+      if (!isPublicSnapshotRow(vendor)) return false;
       if (verifiedOnly && !vendor.is_verified) return false;
       if (town && !includesTerm(vendor.town, town)) return false;
       if (!q) return true;
@@ -191,16 +189,12 @@ export function fallbackVendors(params: URLSearchParams) {
 }
 
 export function fallbackVendorDetail(vendorId: string) {
-  const vendor = vendors.find((item) => String(item.id) === String(vendorId));
+  const vendor = vendors.find(
+    (item) => String(item.id) === String(vendorId) && isPublicSnapshotRow(item)
+  );
   if (!vendor) return null;
   return {
     ...serializeVendor(vendor),
-    org_id: null,
-    source_url: vendor.source_url || null,
-    is_active: true,
-    claimed_by_user_id: null,
-    claimed_at: null,
-    latest_verification: null,
     categories: [],
     material_mappings: [],
     service_mappings: [],

@@ -41,8 +41,8 @@ export default function SiteFooter() {
               href={instagramUrl}
               target="_blank"
               rel="noreferrer noopener"
-              aria-label="NanjilBuilds on Instagram"
-              title="NanjilBuilds on Instagram"
+              aria-label="Connect and Builds on Instagram"
+              title="Connect and Builds on Instagram"
               className="inline-flex h-10 w-10 items-center justify-center border-2 border-white/70 bg-white/10 text-white shadow-[3px_3px_0px_0_#2C2624] transition hover:bg-white hover:text-[#7D301A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#7D301A]"
             >
               <InstagramIcon />
@@ -63,8 +63,8 @@ export default function SiteFooter() {
               href={youtubeUrl}
               target="_blank"
               rel="noreferrer noopener"
-              aria-label="NanjilBuilds on YouTube"
-              title="NanjilBuilds on YouTube"
+              aria-label="Connect and Builds on YouTube"
+              title="Connect and Builds on YouTube"
               className="inline-flex h-10 w-10 items-center justify-center border-2 border-white/70 bg-white/10 text-white shadow-[3px_3px_0px_0_#2C2624] transition hover:bg-white hover:text-[#7D301A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#7D301A]"
             >
               <YouTubeIcon />
@@ -87,7 +87,7 @@ export default function SiteFooter() {
             Privacy Policy
           </Link>
 
-          <span className="text-xs font-bold text-[#FEF7EC]/85">© 2026 NanjilBuilds.in</span>
+          <span className="text-xs font-bold text-[#FEF7EC]/85">© 2026 Connect and Builds</span>
         </div>
       </div>
     </footer>

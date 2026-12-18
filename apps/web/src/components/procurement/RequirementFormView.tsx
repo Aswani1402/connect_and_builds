@@ -22,6 +22,8 @@ export interface RequirementLineInput {
   unit: string;
   duration_text?: string;
   capacity_or_workers?: string;
+  size_dimensions?: string;
+  grade_type?: string;
   spec_notes: string;
   search_query: string;
   search_results: any[];
@@ -67,6 +69,8 @@ const DEFAULT_ROW: RequirementLineInput = {
   unit: "Bags",
   duration_text: "",
   capacity_or_workers: "",
+  size_dimensions: "",
+  grade_type: "",
   spec_notes: "",
   search_query: "",
   search_results: [],
@@ -155,8 +159,9 @@ export default function RequirementFormView({
   });
 
   const [createReqError, setCreateReqError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [reviewStep, setReviewStep] = useState<boolean>(false);
   const [isCreatingReq, setIsCreatingReq] = useState<boolean>(false);
-  const [copiedLink, setCopiedLink] = useState<boolean>(false);
   const [showBulkPanel, setShowBulkPanel] = useState<boolean>(false);
   const [bulkText, setBulkText] = useState<string>("");
   const [bulkNotice, setBulkNotice] = useState<string | null>(null);
@@ -264,7 +269,7 @@ export default function RequirementFormView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "nanjilbuilds-requirement-template.csv";
+    a.download = "connect-and-build-requirement-template.csv";
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -402,33 +407,34 @@ export default function RequirementFormView({
     if (isView) return;
     setCreateReqError(null);
 
-    if (!reqTitle.trim()) {
-      setCreateReqError("Requirement title is required.");
-      return;
-    }
-    if (!reqDeliveryAddress.trim()) {
-      setCreateReqError("Delivery site address is required.");
-      return;
+    const errors: Record<string, string> = {};
+    if (!reqTitle.trim()) errors.title = "Enter a short requirement title.";
+    if (!reqDeliveryAddress.trim()) errors.delivery_address = "Enter the site delivery address.";
+    if (!reqDeliveryDate) {
+      errors.delivery_date = "Choose the required delivery date.";
+    } else if (reqDeliveryDate < todayInputValue()) {
+      errors.delivery_date = "Delivery date cannot be in the past.";
     }
     if (reqItems.length === 0) {
-      setCreateReqError("Add at least one material line item.");
+      setCreateReqError("Add at least one material or service line item.");
       return;
     }
-
-    for (let i = 0; i < reqItems.length; i++) {
-      const it = reqItems[i];
-      if (!it.material_name.trim()) {
-        setCreateReqError(`Line item #${i + 1}: Material name is required.`);
-        return;
+    reqItems.forEach((it, i) => {
+      if (!it.material_name.trim()) errors[`item_${i}_name`] = "Enter or select a material/service name.";
+      if (!Number.isFinite(Number(it.quantity)) || Number(it.quantity) <= 0 || !Number.isInteger(Number(it.quantity))) {
+        errors[`item_${i}_quantity`] = "Quantity must be a whole number greater than zero.";
       }
-      if (it.quantity <= 0) {
-        setCreateReqError(`Line item #${i + 1}: Quantity must be greater than zero.`);
-        return;
-      }
-      if (!it.unit.trim()) {
-        setCreateReqError(`Line item #${i + 1}: Unit is required.`);
-        return;
-      }
+      if (!it.unit.trim()) errors[`item_${i}_unit`] = "Select a unit.";
+    });
+    setFieldErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      setReviewStep(false);
+      setCreateReqError("Please fix the highlighted fields before continuing.");
+      return;
+    }
+    if (!reviewStep) {
+      setReviewStep(true);
+      return;
     }
 
     setIsCreatingReq(true);
@@ -441,19 +447,26 @@ export default function RequirementFormView({
         instructions: reqInstructions.trim() || null,
         eligibility_mode: eligibilityMode,
         eligibility_location: eligibilityLocation.trim() || null,
-        items: reqItems.map((it) => ({
-          material_id: it.material_id || null,
-          service_id: it.service_id || null,
-          service_category_id: it.service_category_id || null,
-          requirement_kind: it.requirement_kind || (it.service_id ? "service" : "material"),
-          material_name: it.material_name.trim(),
-          subcategory_name: it.subcategory_name.trim() || "General",
-          quantity: Number(it.quantity),
-          unit: it.unit.trim(),
-          duration_text: it.duration_text?.trim() || null,
-          capacity_or_workers: it.capacity_or_workers?.trim() || null,
-          spec_notes: it.spec_notes.trim() || null,
-        })),
+        items: reqItems.map((it) => {
+          const specParts = [
+            it.size_dimensions?.trim() ? `Size/Dimensions: ${it.size_dimensions.trim()}` : "",
+            it.grade_type?.trim() ? `Grade/Type: ${it.grade_type.trim()}` : "",
+            it.spec_notes.trim(),
+          ].filter(Boolean);
+          return {
+            material_id: it.material_id || null,
+            service_id: it.service_id || null,
+            service_category_id: it.service_category_id || null,
+            requirement_kind: it.requirement_kind || (it.service_id ? "service" : "material"),
+            material_name: it.material_name.trim(),
+            subcategory_name: it.subcategory_name.trim() || "General",
+            quantity: Number(it.quantity),
+            unit: it.unit.trim(),
+            duration_text: it.duration_text?.trim() || null,
+            capacity_or_workers: it.capacity_or_workers?.trim() || null,
+            spec_notes: specParts.join(" | ") || null,
+          };
+        }),
       };
 
       const res: any = await fetchApi("/procurement/requirements", {
@@ -482,6 +495,13 @@ export default function RequirementFormView({
   };
 
   const selectedProjectObj = projects.find((p) => p.id === reqProjectId);
+  function todayInputValue() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
   const displayProjectLabel = isView
     ? requirementData?.project_code
       ? `[${requirementData.project_code}] ${requirementData.project_name || ""}`
@@ -490,29 +510,6 @@ export default function RequirementFormView({
   const displayProjectCode = isView
     ? requirementData?.project_code || ""
     : selectedProjectObj?.project_code || "";
-
-  const vendorFormPath =
-    requirementData?.vendor_form_path ||
-    (requirementData?.rfq_id
-      ? `/quote/${requirementData.rfq_id}`
-      : requirementData?.id
-      ? `/quote/${requirementData.id}`
-      : "");
-  const fullVendorFormUrl =
-    typeof window !== "undefined" && vendorFormPath
-      ? `${window.location.origin}${vendorFormPath}`
-      : vendorFormPath;
-
-  const handleCopyVendorLink = async () => {
-    if (!fullVendorFormUrl) return;
-    try {
-      await navigator.clipboard.writeText(fullVendorFormUrl);
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 3000);
-    } catch {
-      alert(`Vendor Form Link: ${fullVendorFormUrl}`);
-    }
-  };
 
   return (
     <div className="bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] w-full p-6 sm:p-8 space-y-6">
@@ -523,7 +520,7 @@ export default function RequirementFormView({
             <span className="bg-[#B94D24] text-white font-black uppercase text-[10px] px-2 py-0.5 border border-[#2C2624]">
               {isView
                 ? requirementData?.requirement_code || requirementData?.id || "REQUIREMENT"
-                : "PHASE 3 WORKFLOW"}
+                : "NEW REQUIREMENT"}
             </span>
             {isView && requirementData?.rfq_number && (
               <span className="bg-[#2C2624] text-white font-mono font-black uppercase text-[10px] px-2 py-0.5">
@@ -537,7 +534,7 @@ export default function RequirementFormView({
             )}
           </div>
           <h2 className="text-xl sm:text-2xl font-black uppercase tracking-tight mt-1 text-[#2C2624]">
-            {isView ? "Purchase Requirement Details" : "Create Purchase Requirement"}
+            {isView ? "Purchase Requirement Details" : "Post Requirement"}
           </h2>
         </div>
         {onClose && (
@@ -558,7 +555,52 @@ export default function RequirementFormView({
         </div>
       )}
 
+      {!isView && (
+        <p className="text-xs font-bold text-[#2C2624]/80">
+          Fields marked <span className="text-[#B94D24] font-black">*</span> are mandatory. <span>* Required field</span>
+        </p>
+      )}
+
       <form onSubmit={handleCreateRequirement} className="space-y-6">
+        {!isView && reviewStep ? (
+          <div className="space-y-5">
+            <div className="p-4 bg-[#FEF7EC] border-2 border-[#2C2624] space-y-3">
+              <h3 className="text-sm font-black uppercase text-[#2C2624]">Review Your Requirement</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Title</span><span className="font-bold">{reqTitle}</span></div>
+                <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Project</span><span className="font-bold">{selectedProjectObj ? `[${selectedProjectObj.project_code}] ${selectedProjectObj.name}` : "No project (direct requirement)"}</span></div>
+                <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Delivery Address</span><span className="font-bold">{reqDeliveryAddress}</span></div>
+                <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Required Delivery Date</span><span className="font-bold">{reqDeliveryDate}</span></div>
+                <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Supplier Distribution</span><span className="font-bold">{eligibilityMode === "all_eligible" ? "All eligible verified vendors" : "Selected vendors only (invite links)"}</span></div>
+              </div>
+              {reqInstructions.trim() && (
+                <div className="text-xs">
+                  <span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Instructions</span>
+                  <span className="font-bold whitespace-pre-wrap">{reqInstructions}</span>
+                </div>
+              )}
+            </div>
+            <div className="space-y-3">
+              {reqItems.map((it, idx) => (
+                <div key={it.id || idx} className="p-3 bg-white border-2 border-[#2C2624] text-xs space-y-1">
+                  <div className="font-black uppercase text-[#2C2624]">
+                    Item #{idx + 1} — {it.material_name} ({it.quantity} {it.unit})
+                  </div>
+                  <div className="text-[11px] font-bold text-[#2C2624]/80">
+                    Type: {it.requirement_kind || "material"}
+                    {it.size_dimensions?.trim() ? ` • Size/Dimensions: ${it.size_dimensions.trim()}` : ""}
+                    {it.grade_type?.trim() ? ` • Grade/Type: ${it.grade_type.trim()}` : ""}
+                    {it.spec_notes.trim() ? ` • Notes: ${it.spec_notes.trim()}` : ""}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] text-xs font-bold text-[#2C2624]">
+              Check the details above. Use <strong>Edit Requirement</strong> to make changes, or <strong>Confirm &amp; Submit Requirement</strong> to save it and generate the RFQ.
+            </div>
+          </div>
+        ) : (
+        <>
         {/* Project Selection & Title (Exact Screenshot 2 2-col layout) */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
@@ -669,10 +711,16 @@ export default function RequirementFormView({
               type="text"
               readOnly={isView}
               value={reqTitle}
-              onChange={(e) => !isView && setReqTitle(e.target.value)}
+              onChange={(e) => {
+                if (isView) return;
+                setReqTitle(e.target.value);
+                if (fieldErrors.title) setFieldErrors((prev) => ({ ...prev, title: "" }));
+              }}
               placeholder="e.g. Foundation Concrete & Rebar Batch 1"
+              required={!isView}
               className="w-full bg-white border-3 border-[#2C2624] p-2.5 font-bold text-xs text-[#2C2624] focus:outline-none focus:border-[#B94D24]"
             />
+            {fieldErrors.title && <p className="mt-1 text-[11px] font-bold text-[#7D301A]">{fieldErrors.title}</p>}
           </div>
         </div>
 
@@ -706,15 +754,21 @@ export default function RequirementFormView({
               type="text"
               readOnly={isView}
               value={reqDeliveryAddress}
-              onChange={(e) => !isView && setReqDeliveryAddress(e.target.value)}
-              placeholder="e.g. Plot 14, Asaripallam Road, Vadasery"
+              onChange={(e) => {
+                if (isView) return;
+                setReqDeliveryAddress(e.target.value);
+                if (fieldErrors.delivery_address) setFieldErrors((prev) => ({ ...prev, delivery_address: "" }));
+              }}
+              placeholder="e.g. Plot 14, Main Road, Vadasery"
+              required={!isView}
               className="w-full bg-white border-3 border-[#2C2624] p-2.5 font-bold text-xs text-[#2C2624] focus:outline-none focus:border-[#B94D24]"
             />
+            {fieldErrors.delivery_address && <p className="mt-1 text-[11px] font-bold text-[#7D301A]">{fieldErrors.delivery_address}</p>}
           </div>
 
           <div>
             <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">
-              Required Delivery Date
+              Required Delivery Date <span className="text-[#B94D24]">*</span>
             </label>
             {isView ? (
               <div className="w-full bg-white border-3 border-[#2C2624] p-2.5 font-bold text-xs text-[#2C2624]">
@@ -723,11 +777,17 @@ export default function RequirementFormView({
             ) : (
               <input
                 type="date"
+                min={todayInputValue()}
+                required
                 value={reqDeliveryDate}
-                onChange={(e) => setReqDeliveryDate(e.target.value)}
+                onChange={(e) => {
+                  setReqDeliveryDate(e.target.value);
+                  if (fieldErrors.delivery_date) setFieldErrors((prev) => ({ ...prev, delivery_date: "" }));
+                }}
                 className="w-full bg-white border-3 border-[#2C2624] p-2 font-bold text-xs text-[#2C2624] focus:outline-none focus:border-[#B94D24]"
               />
             )}
+            {fieldErrors.delivery_date && <p className="mt-1 text-[11px] font-bold text-[#7D301A]">{fieldErrors.delivery_date}</p>}
           </div>
         </div>
 
@@ -910,7 +970,11 @@ export default function RequirementFormView({
                     type="text"
                     readOnly={isView}
                     value={isView ? item.material_name : item.search_query}
-                    onChange={(e) => handleMaterialSearch(idx, e.target.value)}
+                    onChange={(e) => {
+                      handleMaterialSearch(idx, e.target.value);
+                      if (fieldErrors[`item_${idx}_name`]) setFieldErrors((prev) => ({ ...prev, [`item_${idx}_name`]: "" }));
+                    }}
+                    aria-required={!isView}
                     placeholder={
                       (item.requirement_kind || "material") === "material"
                         ? "Type 'cement', 'steel', 'brick', 'sand', 'paint'..."
@@ -918,6 +982,7 @@ export default function RequirementFormView({
                     }
                     className="w-full bg-white border-2 border-[#2C2624] p-2 font-bold text-xs text-[#2C2624] focus:outline-none focus:border-[#B94D24]"
                   />
+                  {fieldErrors[`item_${idx}_name`] && <p className="mt-1 text-[11px] font-bold text-[#7D301A]">{fieldErrors[`item_${idx}_name`]}</p>}
 
                   {!isView && item.search_results && item.search_results.length > 0 && (
                     <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-white border-3 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] max-h-48 overflow-y-auto">
@@ -947,6 +1012,7 @@ export default function RequirementFormView({
                     <input
                       type="number"
                       min="1"
+                      step="1"
                       readOnly={isView}
                       value={item.quantity}
                       onChange={(e) => {
@@ -954,9 +1020,11 @@ export default function RequirementFormView({
                         const updated = [...reqItems];
                         updated[idx].quantity = parseInt(e.target.value) || 0;
                         setReqItems(updated);
+                        if (fieldErrors[`item_${idx}_quantity`]) setFieldErrors((prev) => ({ ...prev, [`item_${idx}_quantity`]: "" }));
                       }}
                       className="w-full bg-white border-2 border-[#2C2624] p-1.5 font-bold text-xs text-[#2C2624]"
                     />
+                    {fieldErrors[`item_${idx}_quantity`] && <p className="mt-1 text-[11px] font-bold text-[#7D301A]">{fieldErrors[`item_${idx}_quantity`]}</p>}
                   </div>
 
                   <div>
@@ -994,6 +1062,7 @@ export default function RequirementFormView({
                         <option value="Unit">Unit</option>
                       </select>
                     )}
+                    {fieldErrors[`item_${idx}_unit`] && <p className="mt-1 text-[11px] font-bold text-[#7D301A]">{fieldErrors[`item_${idx}_unit`]}</p>}
                   </div>
 
                   <div>
@@ -1057,7 +1126,43 @@ export default function RequirementFormView({
                   </div>
                 )}
 
-                {/* Technical Specs & Notes */}
+                {/* Size / Grade / Technical Specs & Notes */}
+                {!isView && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-black uppercase tracking-wider mb-0.5 text-[#2C2624]">
+                        Size / Dimensions
+                      </label>
+                      <input
+                        type="text"
+                        value={item.size_dimensions || ""}
+                        onChange={(e) => {
+                          const updated = [...reqItems];
+                          updated[idx].size_dimensions = e.target.value;
+                          setReqItems(updated);
+                        }}
+                        placeholder="e.g. 12mm dia x 12m length, 600x200x100mm"
+                        className="w-full bg-white border-2 border-[#2C2624] p-1.5 font-bold text-xs text-[#2C2624]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-black uppercase tracking-wider mb-0.5 text-[#2C2624]">
+                        Grade / Type
+                      </label>
+                      <input
+                        type="text"
+                        value={item.grade_type || ""}
+                        onChange={(e) => {
+                          const updated = [...reqItems];
+                          updated[idx].grade_type = e.target.value;
+                          setReqItems(updated);
+                        }}
+                        placeholder="e.g. OPC 53 Grade, Fe550D, M25"
+                        className="w-full bg-white border-2 border-[#2C2624] p-1.5 font-bold text-xs text-[#2C2624]"
+                      />
+                    </div>
+                  </div>
+                )}
                 <div>
                   <label className="block text-[10px] font-black uppercase tracking-wider mb-0.5 text-[#2C2624]">
                     Technical Specifications & Notes (Optional)
@@ -1125,51 +1230,6 @@ export default function RequirementFormView({
           </div>
         )}
 
-        {/* Shareable Vendor Form Link Box (Mode === View) */}
-        {isView && vendorFormPath && (
-          <div className="p-4 bg-[#FEF7EC] border-3 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <span className="text-[10px] font-black uppercase bg-[#B94D24] text-white px-2 py-0.5 border border-[#2C2624]">
-                  SHAREABLE VENDOR QUOTATION FORM LINK
-                </span>
-                <p className="text-xs font-bold text-[#2C2624] mt-1">
-                  Send this direct form link to any vendor/supplier. When clicked, it opens the quotation form to enter material rates &amp; details.
-                </p>
-              </div>
-              {requirementData?.rfq_number && (
-                <span className="font-mono text-xs font-black bg-[#2C2624] text-white px-2.5 py-1">
-                  {requirementData.rfq_number}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
-              <input
-                type="text"
-                readOnly
-                value={fullVendorFormUrl}
-                onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="flex-1 bg-white border-2 border-[#2C2624] p-2 font-mono text-xs font-bold text-[#2C2624]"
-              />
-              <button
-                type="button"
-                onClick={handleCopyVendorLink}
-                className="px-4 py-2 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none transition whitespace-nowrap"
-              >
-                {copiedLink ? "✓ Link Copied!" : "📋 Copy Vendor Link"}
-              </button>
-              <Link
-                href={vendorFormPath}
-                target="_blank"
-                className="px-4 py-2 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#B94D24] hover:text-white transition text-center whitespace-nowrap"
-              >
-                🔗 Open Form &rarr;
-              </Link>
-            </div>
-          </div>
-        )}
-
         {/* Per-Vendor Signed Deep Links & Status Tracking (Mode === View) */}
         {isView && requirementData?.rfq_id && (
           <VendorInviteLinksPanel
@@ -1202,11 +1262,12 @@ export default function RequirementFormView({
           ) : (
             <>
               Notice: A permanent requirement ID (e.g.{" "}
-              <span className="font-mono font-black text-[#2C2624]">REQ-YYYYMMDD-XXX</span>) and a shareable{" "}
-              <span className="font-mono font-black text-[#2C2624]">Vendor Quote Form Link</span> will be automatically created on submission.
+              <span className="font-mono font-black text-[#2C2624]">REQ-YYYYMMDD-XXX</span>) and an RFQ will be created on submission. You can then generate signed vendor invitation links to share with suppliers.
             </>
           )}
         </div>
+        </>
+        )}
 
         {/* Footer Buttons */}
         <div className="pt-2 flex flex-wrap justify-between items-center gap-3">
@@ -1215,7 +1276,7 @@ export default function RequirementFormView({
               href={`/portal/builder/rfqs/${requirementData.rfq_id}/compare`}
               className="px-5 py-2.5 bg-[#FFE1C3] text-[#2C2624] font-black uppercase text-xs border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] transition"
             >
-              ⚖️ View &amp; Compare Vendor Quotes ({requirementData.quotes_count || 0}) &rarr;
+              Compare Quotations ({requirementData.quotes_count || 0}) &rarr;
             </Link>
           ) : (
             <div />
@@ -1231,13 +1292,27 @@ export default function RequirementFormView({
                 {isView ? "Close View" : "Cancel"}
               </button>
             )}
+            {!isView && reviewStep && (
+              <button
+                type="button"
+                onClick={() => setReviewStep(false)}
+                disabled={isCreatingReq}
+                className="px-5 py-2.5 bg-white text-[#2C2624] font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#FEF7EC]"
+              >
+                Edit Requirement
+              </button>
+            )}
             {!isView && (
               <button
                 type="submit"
                 disabled={isCreatingReq}
                 className="px-6 py-2.5 bg-[#B94D24] text-white font-black uppercase text-xs border-3 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none disabled:opacity-50"
               >
-                {isCreatingReq ? "Submitting..." : "Submit Purchase Requirement"}
+                {isCreatingReq
+                  ? "Submitting..."
+                  : reviewStep
+                  ? "Confirm & Submit Requirement"
+                  : "Review Requirement"}
               </button>
             )}
           </div>

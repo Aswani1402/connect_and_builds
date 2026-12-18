@@ -70,7 +70,7 @@ export default function RFQDetailPage() {
         <div className="flex justify-between items-start">
           <div>
             <h1 className="text-2xl font-extrabold text-[#2C2624]">Procurement RFQ Summary</h1>
-            <p className="text-xs text-[#2C2624] mt-1">Dispatched to regional suppliers across Kanyakumari</p>
+            <p className="text-xs text-[#2C2624] mt-1">Dispatched to selected suppliers</p>
           </div>
           <span className="px-3 py-1 bg-[#FFE1C3] text-[#7D301A] text-xs font-bold rounded-full uppercase">
             {rfq.status}
@@ -99,7 +99,7 @@ export default function RFQDetailPage() {
             href={`/portal/builder/rfqs/${rfq.id}/compare`}
             className="px-6 py-2.5 bg-[#2C2624] text-white text-xs font-bold rounded-lg hover:bg-[#2C2624] shadow"
           >
-            Open Side-by-Side Comparison Matrix →
+            Compare Quotations →
           </Link>
         </div>
       </div>

@@ -14,6 +14,7 @@ from apps.api.src.main import app
 from apps.api.src.core.config import settings
 from apps.api.src.modules import auth as auth_module
 from apps.api.src.core import webhooks as wh
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -31,13 +32,13 @@ def _admin_headers():
 def _register_builder(suffix: str):
     res = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"sec_{suffix}@example.com",
             "password": "BuilderPass!2026",
             "full_name": "Security Builder",
             "org_type": "builder",
             "org_name": f"Security Builders {suffix}",
-        },
+        }),
     )
     assert res.status_code == 200, res.text
     return res.json()
@@ -109,13 +110,13 @@ def test_password_reset_mock_flow():
     email = f"sec_reset_{suffix}@example.com"
     reg = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": email,
             "password": "BuilderPass!2026",
             "full_name": "Reset Builder",
             "org_type": "builder",
             "org_name": f"Reset Builders {suffix}",
-        },
+        }),
     )
     assert reg.status_code == 200, reg.text
 

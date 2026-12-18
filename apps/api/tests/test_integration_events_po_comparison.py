@@ -32,7 +32,7 @@ def _configure_webhook(headers: dict, suffix: str, window_minutes: int) -> dict:
     resp = client.put(
         "/api/v1/integrations/webhook",
         json={
-            "url": f"https://erp.example.com/hooks/{suffix}",
+            "url": f"https://example.com/hooks/{suffix}",
             "subscribed_events": [
                 "rfq.created",
                 "quote.received",

@@ -443,7 +443,7 @@ export default function VendorPortalPage() {
     if (!rfq) return "#";
     const appUrl = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
     const path = rfq.vendor_form_path || `/quote/${rfq.id}`;
-    const text = `*NANJILBUILDS RFQ NOTICE*%0A%0A*RFQ No:* ${rfq.rfq_number || rfq.id}%0A*Project:* ${rfq.project_name || "General Procurement"}%0A*Delivery Town:* ${rfq.delivery_address || "Kanyakumari District"}%0A*Items:* ${rfq.line_items_count || (rfq.items ? rfq.items.length : 1)} materials requested%0A%0A👉 *Submit Quotation online:*%0A${encodeURIComponent(`${appUrl}${path}`)}`;
+    const text = `*CONNECT AND BUILDS RFQ NOTICE*%0A%0A*RFQ No:* ${rfq.rfq_number || rfq.id}%0A*Project:* ${rfq.project_name || "General Procurement"}%0A*Delivery Location:* ${rfq.delivery_address || "As specified in RFQ"}%0A*Items:* ${rfq.line_items_count || (rfq.items ? rfq.items.length : 1)} items requested%0A%0A👉 *Submit Quotation online:*%0A${encodeURIComponent(`${appUrl}${path}`)}`;
     return `https://wa.me/?text=${text}`;
   };
 
@@ -460,7 +460,7 @@ export default function VendorPortalPage() {
           <p className="text-xs font-bold text-[#2C2624]">
             {authUser
               ? `You are currently signed in as ${authUser.email} (${authUser.org_type || authUser.role}). Sign in with a Vendor account to manage your supplier profile and RFQ quotes.`
-              : "Sign in with your Supplier / Vendor account to view invited RFQs, submit rates, and manage your Kanyakumari store profile."}
+              : "Sign in with your Supplier / Vendor account to view invited RFQs, submit rates, and manage your supplier profile."}
           </p>
           <div className="space-y-2.5">
             <Link
@@ -489,7 +489,7 @@ export default function VendorPortalPage() {
           <div className="inline-flex items-center gap-2 bg-[#FFE1C3] text-[#2C2624] px-3 py-1 text-xs font-black uppercase tracking-wider border-2 border-[#2C2624] mb-2 shadow-[2px_2px_0px_#2C2624]">
             <span>🚛 SUPPLIER & VENDOR WORKSPACE</span>
             <span>•</span>
-            <span>KANYAKUMARI B2B</span>
+            <span>INDIA B2B</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black uppercase tracking-tight text-[#2C2624]">
             Vendor Quotations & Store Management
@@ -665,7 +665,7 @@ export default function VendorPortalPage() {
                         </div>
 
                         <div className="text-[11px] font-bold text-[#2C2624] mt-2 space-y-0.5">
-                          <div>📍 {rfq.delivery_address || "Kanyakumari Site"}</div>
+                          <div>📍 {rfq.delivery_address || "Delivery location in RFQ"}</div>
                           {rfq.project_name && <div>🏗️ Project: {rfq.project_name}</div>}
                           {rfq.requirement_code && (
                             <div>🔖 Requisition: <span className="font-mono">{rfq.requirement_code}</span></div>
@@ -991,7 +991,7 @@ export default function VendorPortalPage() {
                   Manage Store Listing & Products
                 </h2>
                 <p className="text-xs font-bold text-[#2C2624] mt-0.5">
-                  Update your contact phone, WhatsApp link, and list of supplied materials visible to builders in Kanyakumari.
+                  Update your contact phone, WhatsApp link, and list of supplied materials visible to builders across India.
                 </p>
               </div>
               <span className={`text-[10px] font-black uppercase px-2 py-0.5 border border-[#2C2624] ${storeData.is_verified ? "bg-[#FFE1C3]" : "bg-[#FFE1C3]"}`}>
@@ -1084,7 +1084,7 @@ export default function VendorPortalPage() {
                   className="w-full px-3 py-2.5 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] text-xs"
                 />
                 <p className="text-[11px] font-bold text-[#2C2624] mt-1">
-                  Builders searching for these keywords in Kanyakumari will see your supplier profile and direct RFQs to you.
+                  Builders searching for these keywords will see your supplier profile and direct RFQs to you.
                 </p>
               </div>
             </div>

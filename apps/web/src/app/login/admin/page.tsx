@@ -95,7 +95,7 @@ export default function AdminLoginPage() {
               autoComplete="username"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="admin@nanjilbuilds.in"
+              placeholder="Admin email address"
               className="w-full border-2 border-[#2C2624] bg-white p-2.5 text-xs font-bold text-[#2C2624] shadow-[2px_2px_0px_#2C2624] focus:outline-none focus:ring-2 focus:ring-[#B94D24]"
             />
           </div>

@@ -27,7 +27,7 @@ DATABASE_ENV = "NANJIL_TEST_DATABASE_URL"
 REPO_ROOT = Path(__file__).resolve().parent
 ALEMBIC_INI = REPO_ROOT / "packages" / "db" / "alembic.ini"
 ALEMBIC_SCRIPT_LOCATION = REPO_ROOT / "packages" / "db" / "alembic"
-EXPECTED_HEAD = "0021_private_upload_objects"
+EXPECTED_HEAD = "0025_auth_security"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 DATABASE_URL_ALIASES = (
     "DATABASE_URL",

@@ -27,6 +27,7 @@ function compileTargetFiles() {
     path.join(WEB_ROOT, "src", "lib", "neon.ts"),
     path.join(WEB_ROOT, "src", "lib", "server-auth.ts"),
     path.join(WEB_ROOT, "src", "lib", "po-pdf.ts"),
+    path.join(WEB_ROOT, "src", "lib", "ssrf.ts"),
     path.join(WEB_ROOT, "src", "lib", "integrations.ts"),
     path.join(WEB_ROOT, "src", "lib", "services-catalogue.ts"),
     path.join(WEB_ROOT, "src", "lib", "vendor-catalog-import.ts"),
@@ -147,7 +148,421 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     webhook_deliveries: [],
     webhook_scheduled_jobs: [],
     inbound_idempotency_records: [],
+    amal_sync_logs: [],
     external_vendor_references: [],
+    whatsapp_consents: [],
+  };
+
+  const inboundSnapshot = () =>
+    JSON.parse(
+      JSON.stringify({
+        projects: state.projects,
+        requirements: state.requirements,
+        requirement_line_items: state.requirement_line_items,
+        rfqs: state.rfqs,
+        rfq_line_items: state.rfq_line_items,
+        active_rfq_line_item_claims: state.active_rfq_line_item_claims,
+        rfq_vendor_invitations: state.rfq_vendor_invitations,
+        vendors: state.vendors,
+        external_vendor_references: state.external_vendor_references,
+        inbound_idempotency_records: state.inbound_idempotency_records,
+        amal_sync_logs: state.amal_sync_logs,
+        audit_logs: state.audit_logs,
+      })
+    );
+  const restoreInbound = (snap) => {
+    for (const key of Object.keys(snap)) state[key] = snap[key];
+  };
+  const newInviteRow = (id, rfqId, vendorId) => ({
+    id,
+    rfq_id: rfqId,
+    vendor_id: vendorId,
+    status: "invited",
+    token_nonce: crypto.randomBytes(24).toString("hex"),
+    revoked_at: null,
+    token_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+    created_at: nextIso(),
+    updated_at: nextIso(),
+  });
+  const runInboundCreateMock = (p) => {
+    const existingIdem = state.inbound_idempotency_records.find(
+      (r) => r.integration_id === p.integration_id && r.idempotency_key === p.idempotency_key
+    );
+    if (existingIdem) {
+      return { outcome: "existing", existing: { ...existingIdem } };
+    }
+    const existingExt = state.requirements.find(
+      (r) => r.org_id === p.org_id && r.external_id === p.builder_ref
+    );
+    if (existingExt) {
+      const existingRfq = state.rfqs
+        .filter((r) => r.requirement_id === existingExt.id)
+        .sort((a, b) => Number(b.revision || 1) - Number(a.revision || 1))[0];
+      return {
+        outcome: "duplicate_ref",
+        requirement_code: existingExt.requirement_code,
+        requirement_id: existingExt.id,
+        rfq_number: existingRfq?.rfq_number || null,
+        rfq_id: existingRfq?.id || null,
+        status: existingExt.status,
+      };
+    }
+    const snap = inboundSnapshot();
+    try {
+      state.inbound_idempotency_records.push({
+        id: p.claim_id,
+        integration_id: p.integration_id,
+        org_id: p.org_id,
+        idempotency_key: p.idempotency_key,
+        external_ref: p.builder_ref,
+        request_hash: p.request_hash,
+        response_status: 102,
+        response_body: "{}",
+        created_at: nextIso(),
+        updated_at: nextIso(),
+      });
+      let projectId = p.project_id;
+      if (!projectId) {
+        const proj = p.project || {};
+        projectId = proj.id;
+        state.projects.push({
+          id: proj.id,
+          org_id: p.org_id,
+          name: proj.name,
+          project_code: proj.project_code,
+          site_address: proj.site_address || "",
+          town: proj.town || "",
+          pincode: proj.pincode || "",
+          status: "active",
+        });
+      } else {
+        const found = state.projects.find((x) => x.id === projectId && x.org_id === p.org_id);
+        if (!found) throw new Error("project not found for organisation");
+      }
+      const ts = nextIso();
+      const reqRow = {
+        id: p.requirement_id,
+        requirement_code: p.requirement_code,
+        org_id: p.org_id,
+        project_id: projectId,
+        title: p.title,
+        source: p.provider,
+        integration_id: p.integration_id,
+        external_id: p.builder_ref,
+        status: "rfq_created",
+        delivery_address: p.delivery_location,
+        delivery_date: p.delivery_date || null,
+        created_by: p.created_by,
+        created_at: ts,
+        updated_at: ts,
+      };
+      state.requirements.push(reqRow);
+      for (const item of p.items || []) {
+        state.requirement_line_items.push({
+          id: item.id,
+          requirement_id: p.requirement_id,
+          material_id: item.material_id || null,
+          service_id: item.service_id || null,
+          material_name: item.material_name,
+          subcategory_name: item.subcategory_name,
+          quantity: Number(item.quantity),
+          unit: item.unit,
+          spec_notes: item.spec_notes || null,
+          duration_text: item.duration_text || null,
+          capacity_or_workers: item.capacity_or_workers || null,
+          target_price_paise:
+            item.target_price_paise === undefined || item.target_price_paise === null
+              ? null
+              : Number(item.target_price_paise),
+        });
+      }
+      const rfqRow = {
+        id: p.rfq_id,
+        org_id: p.org_id,
+        requirement_id: p.requirement_id,
+        rfq_number: p.rfq_number,
+        revision: 1,
+        title: p.rfq_title,
+        status: "open",
+        submission_deadline: p.submission_deadline || null,
+        delivery_address: p.delivery_location || null,
+        instructions: p.instructions || null,
+        created_at: ts,
+        updated_at: ts,
+      };
+      if (
+        p.comparison_window_minutes !== null &&
+        p.comparison_window_minutes !== undefined &&
+        p.comparison_window_minutes !== ""
+      ) {
+        rfqRow.comparison_window_minutes = Number(p.comparison_window_minutes);
+      }
+      state.rfqs.push(rfqRow);
+      for (const item of p.items || []) {
+        state.rfq_line_items.push({
+          id: item.rfq_line_item_id,
+          rfq_id: p.rfq_id,
+          requirement_line_item_id: item.id,
+        });
+        if (
+          !state.active_rfq_line_item_claims.some(
+            (c) => c.requirement_line_item_id === item.id
+          )
+        ) {
+          state.active_rfq_line_item_claims.push({
+            requirement_line_item_id: item.id,
+            rfq_id: p.rfq_id,
+          });
+        }
+      }
+      let invited = 0;
+      for (const nv of p.nanjil_vendors || []) {
+        const vendor = state.vendors.find(
+          (v) => v.id === nv.vendor_id && v.is_active === true && v.is_public_directory === true
+        );
+        if (!vendor) continue;
+        if (
+          !state.rfq_vendor_invitations.some(
+            (i) => i.rfq_id === p.rfq_id && i.vendor_id === vendor.id
+          )
+        ) {
+          state.rfq_vendor_invitations.push(newInviteRow(nv.invitation_id, p.rfq_id, vendor.id));
+          invited += 1;
+        }
+      }
+      for (const ext of p.external_vendors || []) {
+        let shadowId = state.external_vendor_references.find(
+          (e) => e.org_id === p.org_id && e.external_vendor_ref === ext.vendor_ref
+        )?.shadow_vendor_id;
+        if (!shadowId) {
+          shadowId = ext.shadow_vendor_id;
+          state.vendors.push({
+            id: shadowId,
+            org_id: null,
+            name: ext.vendor_name,
+            phone: ext.contact_hint || "0000000000",
+            contact_person: ext.vendor_name,
+            town: "",
+            is_verified: false,
+            is_active: true,
+            is_public_directory: false,
+            verification_status: "unverified",
+            lead_origin: "builder_external",
+            duplicate_review_status: "clear",
+            created_at: ts,
+            updated_at: ts,
+          });
+          state.external_vendor_references.push({
+            id: ext.evr_id,
+            org_id: p.org_id,
+            integration_id: p.integration_id,
+            external_vendor_ref: ext.vendor_ref,
+            vendor_name: ext.vendor_name,
+            contact_hint: ext.contact_hint || null,
+            shadow_vendor_id: shadowId,
+            created_at: ts,
+            updated_at: ts,
+          });
+        }
+        if (
+          !state.rfq_vendor_invitations.some(
+            (i) => i.rfq_id === p.rfq_id && i.vendor_id === shadowId
+          )
+        ) {
+          state.rfq_vendor_invitations.push(newInviteRow(ext.invitation_id, p.rfq_id, shadowId));
+          invited += 1;
+        }
+      }
+      const resp = {
+        nanjil_requirement_id: p.requirement_code,
+        requirement_id: p.requirement_id,
+        nanjil_rfq_id: p.rfq_number,
+        rfq_id: p.rfq_id,
+        revision: 1,
+        status: "rfq_created",
+        invited_vendors_count: invited,
+        internal_id: p.requirement_id,
+        external_po_id: p.external_po_id,
+        external_builder_reference: p.builder_ref,
+        external_project_id: p.external_project_id || null,
+        po_number: p.po_number || null,
+        source_system: p.source_system,
+        received_at: p.received_at,
+        unmapped_fields: p.unmapped_fields || [],
+      };
+      if (state.failInboundAmalLog) {
+        throw new Error("simulated amal_sync_logs write failure");
+      }
+      state.amal_sync_logs.push({
+        id: p.amal_log_id,
+        org_id: p.org_id,
+        external_indent_id: String(p.builder_ref || "").slice(0, 100),
+        status: "processed",
+        requirement_id: p.requirement_id,
+        request_payload: JSON.stringify(p.raw_payload),
+        response_payload: JSON.stringify(resp),
+        error_message:
+          (p.unmapped_fields || []).length > 0
+            ? `Unmapped fields reported: ${p.unmapped_fields.join(", ")}`
+            : null,
+        created_at: ts,
+        updated_at: ts,
+      });
+      const claim = state.inbound_idempotency_records.find((r) => r.id === p.claim_id);
+      claim.external_ref = p.builder_ref;
+      claim.requirement_id = p.requirement_id;
+      claim.rfq_id = p.rfq_id;
+      claim.response_status = 200;
+      claim.response_body = JSON.stringify(resp);
+      claim.updated_at = nextIso();
+      state.audit_logs.push({
+        id: p.audit_id,
+        org_id: p.org_id,
+        user_id: null,
+        action: "INTEGRATION_REQUIREMENT_CREATED",
+        entity_type: "requirement",
+        entity_id: p.requirement_id,
+        details: JSON.stringify({
+          builder_reference: p.builder_ref,
+          rfq_number: p.rfq_number,
+          invited,
+        }),
+      });
+      return {
+        outcome: "created",
+        response: resp,
+        requirement: reqRow,
+        rfq: rfqRow,
+        project: state.projects.find((x) => x.id === projectId),
+        req_title: p.title,
+        invited_count: invited,
+      };
+    } catch (e) {
+      restoreInbound(snap);
+      throw e;
+    }
+  };
+  const runReviseRfqMock = (p) => {
+    const old = state.rfqs.find((r) => r.id === p.old_rfq_id && r.org_id === p.org_id);
+    if (!old) return { outcome: "not_found" };
+    if (["awarded", "cancelled"].includes(String(old.status || "").toLowerCase())) {
+      return { outcome: "invalid_status", status: old.status };
+    }
+    const req = state.requirements.find((r) => r.id === old.requirement_id);
+    if (!req) return { outcome: "requirement_not_found" };
+    const snap = inboundSnapshot();
+    try {
+      const ts = nextIso();
+      const newItems = Array.isArray(p.items) ? p.items : [];
+      if (newItems.length > 0) {
+        for (const item of newItems) {
+          state.requirement_line_items.push({
+            id: item.id,
+            requirement_id: req.id,
+            material_id: item.material_id || null,
+            service_id: item.service_id || null,
+            material_name: item.material_name,
+            subcategory_name: item.subcategory_name,
+            quantity: Number(item.quantity),
+            unit: item.unit,
+            spec_notes: item.spec_notes || null,
+          });
+        }
+      }
+      const oldRliIds = state.rfq_line_items
+        .filter((x) => x.rfq_id === old.id)
+        .map((x) => x.requirement_line_item_id);
+      state.active_rfq_line_item_claims = state.active_rfq_line_item_claims.filter(
+        (c) => c.rfq_id !== old.id
+      );
+      old.status = "closed";
+      old.updated_at = ts;
+      const newRfq = {
+        id: p.new_rfq_id,
+        org_id: p.org_id,
+        requirement_id: req.id,
+        rfq_number: p.rfq_number,
+        revision: Number(p.revision),
+        parent_rfq_id: old.id,
+        title: p.title,
+        status: "open",
+        submission_deadline: p.submission_deadline || null,
+        delivery_address: p.delivery_address || null,
+        instructions: p.instructions || null,
+        created_at: ts,
+        updated_at: ts,
+      };
+      if (
+        p.comparison_window_minutes !== null &&
+        p.comparison_window_minutes !== undefined &&
+        p.comparison_window_minutes !== ""
+      ) {
+        newRfq.comparison_window_minutes = Number(p.comparison_window_minutes);
+      }
+      state.rfqs.push(newRfq);
+      if (newItems.length > 0) {
+        newItems.forEach((item, idx) => {
+          state.rfq_line_items.push({
+            id: (p.rfq_line_item_ids || [])[idx] || `rfl_${crypto.randomBytes(12).toString("hex")}`,
+            rfq_id: newRfq.id,
+            requirement_line_item_id: item.id,
+          });
+          if (
+            !state.active_rfq_line_item_claims.some(
+              (c) => c.requirement_line_item_id === item.id
+            )
+          ) {
+            state.active_rfq_line_item_claims.push({
+              requirement_line_item_id: item.id,
+              rfq_id: newRfq.id,
+            });
+          }
+        });
+      } else {
+        for (const rliId of oldRliIds) {
+          state.rfq_line_items.push({
+            id: `rfl_${crypto.randomBytes(12).toString("hex")}`,
+            rfq_id: newRfq.id,
+            requirement_line_item_id: rliId,
+          });
+          if (
+            !state.active_rfq_line_item_claims.some(
+              (c) => c.requirement_line_item_id === rliId
+            )
+          ) {
+            state.active_rfq_line_item_claims.push({
+              requirement_line_item_id: rliId,
+              rfq_id: newRfq.id,
+            });
+          }
+        }
+      }
+      for (const inv of state.rfq_vendor_invitations.filter((i) => i.rfq_id === old.id)) {
+        if (["declined", "revoked"].includes(String(inv.status || "").toLowerCase())) continue;
+        if (
+          !state.rfq_vendor_invitations.some(
+            (i) => i.rfq_id === newRfq.id && i.vendor_id === inv.vendor_id
+          )
+        ) {
+          state.rfq_vendor_invitations.push(
+            newInviteRow(`rvi_${crypto.randomBytes(12).toString("hex")}`, newRfq.id, inv.vendor_id)
+          );
+        }
+      }
+      if (state.failReviseAfterClose) {
+        throw new Error("simulated revision failure after closing old RFQ");
+      }
+      return {
+        outcome: "revised",
+        rfq: newRfq,
+        previous_rfq_id: old.id,
+        revision: Number(p.revision),
+        requirement: req,
+      };
+    } catch (e) {
+      restoreInbound(snap);
+      throw e;
+    }
   };
 
   async function sql(rawQuery, params = []) {
@@ -169,10 +584,66 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       state.audit_logs.push({ id: params[0], org_id: params[1], user_id: params[2], action: params[3], entity_type: params[4], entity_id: params[5], details: params[6] });
       return [];
     }
+    if (q === "select nanjil_inbound_create_requirement($1::jsonb) as result") {
+      return [{ result: runInboundCreateMock(JSON.parse(params[0])) }];
+    }
+    if (q === "select nanjil_revise_rfq($1::jsonb) as result") {
+      return [{ result: runReviseRfqMock(JSON.parse(params[0])) }];
+    }
     if (q === "select * from rfqs where id = $1") return state.rfqs.filter((r) => r.id === params[0]);
     if (q === "select * from rfqs where rfq_number = $1") return state.rfqs.filter((r) => r.rfq_number === params[0]);
     if (q === "select * from rfqs where id = $1 or rfq_number = $1") return state.rfqs.filter((r) => r.id === params[0] || r.rfq_number === params[0]);
+    if (q === "select id, org_id, rfq_number, status from rfqs where id = $1 or rfq_number = $1") {
+      return state.rfqs
+        .filter((r) => r.id === params[0] || r.rfq_number === params[0])
+        .map((r) => ({ id: r.id, org_id: r.org_id, rfq_number: r.rfq_number, status: r.status }));
+    }
     if (q === "select * from requirements where id = $1") return state.requirements.filter((r) => r.id === params[0]);
+    if (q === "select id, org_id from requirements where id = $1") {
+      return state.requirements.filter((r) => r.id === params[0]).map((r) => ({ id: r.id, org_id: r.org_id }));
+    }
+    if (q.startsWith("select id, rfq_id, vendor_id, status, token_nonce, revoked_at, token_expires_at from rfq_vendor_invitations where id = $1 and rfq_id = $2 and vendor_id = $3")) {
+      return state.rfq_vendor_invitations.filter(
+        (i) => i.id === params[0] && i.rfq_id === params[1] && i.vendor_id === params[2]
+      );
+    }
+    if (q.startsWith("select id, status, revoked_at, token_expires_at from rfq_vendor_invitations where rfq_id = $1 and vendor_id = $2")) {
+      return state.rfq_vendor_invitations
+        .filter((i) => i.rfq_id === params[0] && i.vendor_id === params[1])
+        .map((i) => ({
+          id: i.id,
+          status: i.status,
+          revoked_at: i.revoked_at || null,
+          token_expires_at: i.token_expires_at || null,
+        }));
+    }
+    if (q.startsWith("select id, status, revoked_at, token_nonce, token_expires_at from rfq_vendor_invitations where rfq_id = $1 and vendor_id = $2")) {
+      return state.rfq_vendor_invitations
+        .filter((i) => i.rfq_id === params[0] && i.vendor_id === params[1])
+        .map((i) => ({
+          id: i.id,
+          status: i.status,
+          revoked_at: i.revoked_at || null,
+          token_nonce: i.token_nonce || null,
+          token_expires_at: i.token_expires_at || null,
+        }));
+    }
+    if (q.startsWith("select id, status, revoked_at from rfq_vendor_invitations where rfq_id = $1 and vendor_id = $2")) {
+      return state.rfq_vendor_invitations.filter((i) => i.rfq_id === params[0] && i.vendor_id === params[1]);
+    }
+    if (q.startsWith("update rfq_vendor_invitations set status = 'revoked'")) {
+      const inv = state.rfq_vendor_invitations.find((i) => i.id === params[0] && i.rfq_id === params[1]);
+      if (!inv) return [];
+      inv.status = "revoked";
+      inv.revoked_at = inv.revoked_at || nextIso();
+      inv.updated_at = nextIso();
+      return [inv];
+    }
+    if (q.startsWith("select id, rfq_id, vendor_id, status, revoked_at from rfq_vendor_invitations where rfq_id = $1")) {
+      return state.rfq_vendor_invitations.filter(
+        (i) => i.rfq_id === params[0] && (i.id === params[1] || i.vendor_id === params[1])
+      );
+    }
     if (q.startsWith("select r.*, p.name as project_name, p.project_code from requirements r")) {
       return state.requirements
         .filter((r) => r.id === params[0])
@@ -434,12 +905,20 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select count(*)::int as c from quotes where rfq_id = $1 and vendor_id = $2")) {
       return [{ c: state.quotes.filter((x) => x.rfq_id === params[0] && x.vendor_id === params[1]).length }];
     }
-    if (q.startsWith("select r.*, req.requirement_code, p.name as project_name, inv.status as my_invitation_status")) {
+    if (q.startsWith("select r.*, req.requirement_code, p.name as project_name, inv.id as invitation_id, inv.status as my_invitation_status")) {
       const vid = params[0];
+      const now = Date.now();
       return state.rfqs
         .filter((r) => ["issued", "active", "submitted", "open"].includes(String(r.status).toLowerCase()))
         .map((r) => {
-          const inv = state.rfq_vendor_invitations.find((x) => x.rfq_id === r.id && x.vendor_id === vid && x.status !== "declined");
+          const inv = state.rfq_vendor_invitations.find(
+            (x) =>
+              x.rfq_id === r.id &&
+              x.vendor_id === vid &&
+              !["declined", "revoked"].includes(String(x.status || "").toLowerCase()) &&
+              !x.revoked_at &&
+              (!x.token_expires_at || new Date(x.token_expires_at).getTime() > now)
+          );
           if (!inv) return null;
           const req = state.requirements.find((x) => x.id === r.requirement_id);
           const pr = state.projects.find((x) => x.id === req?.project_id);
@@ -447,7 +926,11 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
             ...r,
             requirement_code: req?.requirement_code || null,
             project_name: pr?.name || null,
+            invitation_id: inv.id,
             my_invitation_status: inv.status,
+            my_invite_nonce: inv.token_nonce || null,
+            my_invite_revoked_at: inv.revoked_at || null,
+            my_invite_expires_at: inv.token_expires_at || null,
             access_type: "invited",
             line_items_count: state.rfq_line_items.filter((x) => x.rfq_id === r.id).length,
             invites_count: 1,
@@ -496,7 +979,13 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       const exists = state.rfq_vendor_invitations.find((x) => x.rfq_id === params[1] && x.vendor_id === params[2]);
       if (!exists) {
         const ts = nextIso();
-        const rec = { id: params[0], rfq_id: params[1], vendor_id: params[2], status: "invited", created_at: ts, updated_at: ts };
+        const rec = {
+          id: params[0], rfq_id: params[1], vendor_id: params[2], status: "invited",
+          token_nonce: q.includes("token_nonce") ? params[3] : crypto.randomBytes(24).toString("hex"),
+          revoked_at: null,
+          token_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          created_at: ts, updated_at: ts,
+        };
         if (state.lifecycleColumnsPresent) {
           rec.first_opened_at = null;
           rec.first_responded_at = null;
@@ -561,6 +1050,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
             status: i.status,
             created_at: i.created_at,
             updated_at: i.updated_at,
+            token_nonce: i.token_nonce || null,
+            revoked_at: i.revoked_at || null,
+            token_expires_at: i.token_expires_at || null,
             vendor_id: v.id,
             vendor_name: v.name,
             town: v.town,
@@ -646,18 +1138,34 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       const rfqRow = state.rfqs.find((x) => x.id === params[0]);
       if (!rfqRow) return [];
       const reqRow = state.requirements.find((x) => x.id === rfqRow.requirement_id) || null;
-      const invRow = state.rfq_vendor_invitations.find((x) => x.rfq_id === rfqRow.id && x.vendor_id === params[1]) || null;
+      const allowUninvited = params[17] === true;
+      const expectedInvId = String(params[18] || "");
+      const expectedNonce = String(params[19] || "");
+      const invCandidates = state.rfq_vendor_invitations.filter(
+        (x) =>
+          x.rfq_id === rfqRow.id &&
+          x.vendor_id === params[1] &&
+          (!expectedInvId || (x.id === expectedInvId && (!expectedNonce || x.token_nonce === expectedNonce)))
+      );
+      const invRow = invCandidates[0] || null;
       const todayUtc = new Date().toISOString().slice(0, 10);
       const rfqOpen = ["open", "issued", "active", "submitted"].includes(String(rfqRow.status).toLowerCase());
       const deadlineOk = !rfqRow.submission_deadline || String(rfqRow.submission_deadline).slice(0, 10) >= todayUtc;
       const reqOk = !reqRow || ["submitted", "rfq_created", "quoted"].includes(String(reqRow.status).toLowerCase());
-      const invOk = invRow && String(invRow.status || "invited").toLowerCase() !== "declined";
+      const invActiveOk =
+        invRow &&
+        !["declined", "revoked"].includes(String(invRow.status || "invited").toLowerCase()) &&
+        !invRow.revoked_at &&
+        (!invRow.token_expires_at || new Date(invRow.token_expires_at).getTime() > Date.now());
+      const invOk = invRow ? invActiveOk : allowUninvited;
       if (!rfqOpen || !deadlineOk || !reqOk || !invOk) {
         return [{
           rfq_status: rfqRow.status,
           rfq_deadline: rfqRow.submission_deadline,
           req_status: reqRow?.status || null,
           inv_status: invRow?.status || null,
+          inv_revoked_at: invRow?.revoked_at || null,
+          inv_token_expires_at: invRow?.token_expires_at || null,
           quote_id: null,
           quote_number: null,
           payment_terms: null,
@@ -690,41 +1198,84 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         err.constraint = "ix_quotes_quote_number";
         throw err;
       }
+      const fingerprint = params[16];
+      if (
+        fingerprint &&
+        state.quotes.some(
+          (x) =>
+            x.rfq_id === rfqRow.id &&
+            x.vendor_id === params[1] &&
+            x.submission_fingerprint === fingerprint &&
+            !["rejected", "cancelled", "withdrawn"].includes(String(x.status || "").toLowerCase())
+        )
+      ) {
+        const err = new Error('duplicate key value violates unique constraint "uq_quotes_rfq_vendor_fingerprint"');
+        err.code = "23505";
+        err.constraint = "uq_quotes_rfq_vendor_fingerprint";
+        throw err;
+      }
       const lineItems = JSON.parse(params[11] || "[]");
+      const snapshot = {
+        quotes: [...state.quotes],
+        quote_line_items: [...state.quote_line_items],
+        invitations: state.rfq_vendor_invitations.map((x) => ({ ...x })),
+        requirements: state.requirements.map((x) => ({ ...x })),
+      };
       const qRow = {
         id: params[2], rfq_id: rfqRow.id, vendor_id: params[1], quote_number: qNumber,
         status: "submitted", subtotal_paise: params[4], tax_paise: params[5],
         delivery_paise: params[6], total_paise: params[7], valid_until: params[8] || null,
-        payment_terms: params[9], notes: params[10], created_at: nextIso(), updated_at: nextIso(),
+        payment_terms: params[9], delivery_timeline: params[15] || null, notes: params[10],
+        submission_fingerprint: fingerprint || null,
+        created_at: nextIso(), updated_at: nextIso(),
       };
-      // Emulate single-statement atomicity via deep snapshot on failure
-      const linesSnapshot = [...state.quote_line_items];
-      const quotesSnapshot = [...state.quotes];
+      let updatedInv = invRow;
       try {
         state.quotes.push(qRow);
         for (const li of lineItems) {
           state.quote_line_items.push({ quote_id: qRow.id, ...li });
         }
         const ts = nextIso();
-        invRow.status = "quoted";
-        if (state.lifecycleColumnsPresent) {
-          invRow.first_opened_at = invRow.first_opened_at || ts;
-          invRow.first_responded_at = invRow.first_responded_at || ts;
+        if (invRow) {
+          invRow.status = "quoted";
+          if (state.lifecycleColumnsPresent) {
+            invRow.first_opened_at = invRow.first_opened_at || ts;
+            invRow.first_responded_at = invRow.first_responded_at || ts;
+          }
+          invRow.updated_at = ts;
+          updatedInv = invRow;
+        } else {
+          const rec = {
+            id: params[12], rfq_id: rfqRow.id, vendor_id: params[1], status: "quoted",
+            token_nonce: params[20],
+            revoked_at: null,
+            token_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+            created_at: ts, updated_at: ts,
+          };
+          if (state.lifecycleColumnsPresent) {
+            rec.first_opened_at = ts;
+            rec.first_responded_at = ts;
+          }
+          state.rfq_vendor_invitations.push(rec);
+          updatedInv = rec;
         }
-        invRow.updated_at = ts;
         if (reqRow && ["submitted", "rfq_created"].includes(String(reqRow.status).toLowerCase())) {
           reqRow.status = "quoted";
         }
       } catch (e) {
-        state.quotes = quotesSnapshot;
-        state.quote_line_items = lineItemsSnapshot;
+        state.quotes = snapshot.quotes;
+        state.quote_line_items = snapshot.quote_line_items;
+        state.rfq_vendor_invitations = snapshot.invitations;
+        state.requirements = snapshot.requirements;
         throw e;
       }
       return [{
         rfq_status: rfqRow.status,
         rfq_deadline: rfqRow.submission_deadline,
         req_status: reqRow?.status || null,
-        inv_status: invRow.status,
+        inv_status: updatedInv?.status || null,
+        inv_revoked_at: updatedInv?.revoked_at || null,
+        inv_token_expires_at: updatedInv?.token_expires_at || null,
         quote_id: qRow.id,
         quote_number: qRow.quote_number,
         payment_terms: qRow.payment_terms,
@@ -1354,13 +1905,22 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       );
     }
     if (q.startsWith("insert into inbound_idempotency_records")) {
-      const rec = {
-        id: params[0], integration_id: params[1], org_id: params[2], idempotency_key: params[3],
-        request_hash: params[4],
-        entity_type: q.includes("'purchase_order'") ? "purchase_order" : "requirement",
-        entity_id: params[5], response_status: 200, response_body: params[6],
-        created_at: nowIso(), updated_at: nowIso(),
-      };
+      let rec;
+      if (q.includes("external_ref")) {
+        rec = {
+          id: params[0], integration_id: params[1], org_id: params[2], idempotency_key: params[3],
+          external_ref: params[4], request_hash: params[5], requirement_id: params[6],
+          rfq_id: params[7], response_status: 200, response_body: params[8],
+          created_at: nowIso(), updated_at: nowIso(),
+        };
+      } else {
+        rec = {
+          id: params[0], integration_id: params[1], org_id: params[2], idempotency_key: params[3],
+          request_hash: params[4], requirement_id: params[5], rfq_id: params[6],
+          response_status: 200, response_body: params[7],
+          created_at: nowIso(), updated_at: nowIso(),
+        };
+      }
       state.inbound_idempotency_records.push(rec);
       return [];
     }
@@ -1470,7 +2030,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
           const ext = state.external_vendor_references.find(
             (e) => e.org_id === params[1] && e.shadow_vendor_id === x.vendor_id
           );
-          return { ...x, vendor_name: v?.name || "Supplier", vendor_town: v?.town || null, is_verified: v?.is_verified ?? false, external_vendor_ref: ext?.external_vendor_ref || null };
+          return { ...x, vendor_name: v?.name || "Supplier", vendor_town: v?.town || null, vendor_contact_person: v?.contact_person || null, vendor_phone: v?.phone || null, is_verified: v?.is_verified ?? false, external_vendor_ref: ext?.external_vendor_ref || null };
         });
     }
     if (q.startsWith("select id, po_number, status from purchase_orders where org_id = $1")) {
@@ -1505,7 +2065,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         });
     }
     if (q.startsWith("insert into active_rfq_line_item_claims")) {
-      state.active_rfq_line_item_claims.push({ id: params[0], requirement_line_item_id: params[1], rfq_id: params[2] });
+      if (!state.active_rfq_line_item_claims.some((c) => c.requirement_line_item_id === params[0] && c.rfq_id === params[1])) {
+        state.active_rfq_line_item_claims.push({ requirement_line_item_id: params[0], rfq_id: params[1] });
+      }
       return [];
     }
     if (q.startsWith("delete from active_rfq_line_item_claims where rfq_id = $1")) {
@@ -1514,7 +2076,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     }
     if (q.startsWith("insert into vendors")) {
       const rec = {
-        id: params[0], org_id: params[1], name: params[2], phone: params[3], contact_person: params[2],
+        id: params[0], org_id: null, name: params[1], phone: params[2], contact_person: params[1],
         town: "Nagercoil", is_verified: false, is_active: true, is_public_directory: false,
         verification_status: "unverified", created_at: nowIso(), updated_at: nowIso(),
       };
@@ -1536,6 +2098,12 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         .filter((e) => e.org_id === params[0] && e.shadow_vendor_id === params[1])
         .map((e) => ({ external_vendor_ref: e.external_vendor_ref }));
     }
+    if (q.startsWith("select external_vendor_ref from external_vendor_references where shadow_vendor_id = $1 limit 1")) {
+      return state.external_vendor_references
+        .filter((e) => e.shadow_vendor_id === params[0])
+        .slice(0, 1)
+        .map((e) => ({ external_vendor_ref: e.external_vendor_ref }));
+    }
     if (q.startsWith("select * from users where org_id = $1 order by created_at asc limit 1")) {
       return state.users.filter((u) => u.org_id === params[0]).slice(0, 1);
     }
@@ -1545,8 +2113,34 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select id from users where org_id = $1 and is_active = true order by created_at asc limit 1")) {
       return state.users.filter((u) => u.org_id === params[0] && u.is_active).slice(0, 1).map((u) => ({ id: u.id }));
     }
-    if (q.startsWith("select name from vendors where id = $1") || q.startsWith("select id from vendors where id = $1 and is_active = true and is_public_directory = true")) {
-      return state.vendors.filter((v) => v.id === params[0]).map((v) => ({ id: v.id, name: v.name }));
+    if (q.startsWith("update vendors set name = $1, contact_person = $2")) {
+      const hasPhone = q.includes("phone = $3");
+      const v = state.vendors.find((x) => x.id === (hasPhone ? params[3] : params[2]));
+      if (v) {
+        v.name = params[0];
+        v.contact_person = params[1];
+        if (hasPhone) v.phone = params[2];
+        v.updated_at = nowIso();
+      }
+      return v ? [v] : [];
+    }
+    if (q.startsWith("select i.id, i.org_id, i.provider, i.display_name, i.is_enabled, i.created_at, i.updated_at, o.name as builder_name from integrations i")) {
+      return state.integrations.map((i) => ({
+        ...i,
+        builder_name: state.organizations.find((o) => o.id === i.org_id)?.name || null,
+      }));
+    }
+    if (q.startsWith("select id, org_id, integration_id, is_active, revoked_at, last_used_at, created_at from integration_credentials order by created_at desc")) {
+      return [...state.integration_credentials].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    }
+    if (q.startsWith("select id, org_id, integration_id, is_enabled, created_at, updated_at from webhook_endpoints order by created_at desc")) {
+      return [...state.webhook_endpoints].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    }
+    if (q.startsWith("select id, org_id, integration_id, status, delivered_at, created_at from webhook_deliveries order by created_at desc limit 500")) {
+      return [...state.webhook_deliveries].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    }
+    if (q.startsWith("select name, contact_person from vendors where id = $1") || q.startsWith("select name from vendors where id = $1") || q.startsWith("select id from vendors where id = $1 and is_active = true and is_public_directory = true")) {
+      return state.vendors.filter((v) => v.id === params[0]).map((v) => ({ id: v.id, name: v.name, contact_person: v.contact_person || null }));
     }
     throw new Error(`Unhandled mock SQL query: ${rawQuery}`);
   }
@@ -1575,12 +2169,14 @@ Module._load = function (request, parent, isMain) {
   if (request === "@/lib/purchase-award") return require(path.join(TMP_COMPILED_DIR, "lib", "purchase-award.js"));
   if (request === "@/lib/server-auth") return require(path.join(TMP_COMPILED_DIR, "lib", "server-auth.js"));
   if (request === "@/lib/po-pdf") return require(path.join(TMP_COMPILED_DIR, "lib", "po-pdf.js"));
+  if (request === "@/lib/ssrf") return require(path.join(TMP_COMPILED_DIR, "lib", "ssrf.js"));
   if (request === "@/lib/integrations") return require(path.join(TMP_COMPILED_DIR, "lib", "integrations.js"));
   if (request === "@/lib/services-catalogue") return require(path.join(TMP_COMPILED_DIR, "lib", "services-catalogue.js"));
   if (request === "@/lib/vendor-catalog-import") return require(path.join(TMP_COMPILED_DIR, "lib", "vendor-catalog-import.js"));
   if (request === "@/lib/whatsapp") return require(path.join(TMP_COMPILED_DIR, "lib", "whatsapp.js"));
   if (request === "@/lib/units") return require(path.join(TMP_COMPILED_DIR, "lib", "units.js"));
   if (request === "@/lib/public-fallback") return require(path.join(TMP_COMPILED_DIR, "lib", "public-fallback.js"));
+  if (request === "@/lib/public-vendor") return require(path.join(TMP_COMPILED_DIR, "lib", "public-vendor.js"));
   if (request === "next/server") {
     return {
       NextRequest: globalThis.Request,
@@ -1841,8 +2437,13 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     assert.equal(config.body.api_keys[0].key_prefix, created.key_prefix);
     assert.equal(
       config.body.api_keys[0].api_key,
-      created.api_key,
-      "active keys expose the AES-GCM encrypted copy so builders can copy them again"
+      null,
+      "full API key is never re-exposed after creation; regenerate if lost"
+    );
+    assert.equal(
+      JSON.stringify(config.body).includes(created.api_key),
+      false,
+      "config response must never contain the raw API key"
     );
 
     const invalid = await callRoute("GET", "/api/v1/integrations/requirements/ER-X", {
@@ -1892,6 +2493,13 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
       headers: { "idempotency-key": "idem-badqty" },
     });
     assert.equal(badQty.status, 422);
+    const fractionalQty = await callRoute("POST", "/api/v1/integrations/requirements", {
+      apiKey: created.api_key,
+      body: { ...body, builder_reference: "ER-FRAC-QTY", items: [{ material: "OPC 53 Cement", quantity: 12.5, unit: "Bags" }] },
+      headers: { "idempotency-key": "idem-fracqty" },
+    });
+    assert.equal(fractionalQty.status, 422, "fractional quantity must be rejected rather than silently rounded");
+    assert.match(String(fractionalQty.body.detail || ""), /whole number/i);
 
     const first = await callRoute("POST", "/api/v1/integrations/requirements", {
       apiKey: created.api_key,
@@ -1903,6 +2511,11 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     assert.match(first.body.nanjil_rfq_id, /^RFQ-NGL-\d{4}-\d{4}$/);
     assert.equal(first.body.status, "rfq_created");
     assert.equal(first.body.invited_vendors_count, 1);
+    assert.equal(first.body.external_po_id, "ER-IND-1042");
+    assert.deepEqual(first.body.unmapped_fields, []);
+    const importedLine = activeMockDb.state.requirement_line_items.find((li) => li.requirement_id === first.body.requirement_id);
+    assert.equal(Number(importedLine.quantity), 100, "incoming quantity must be stored without rounding");
+    assert.equal(importedLine.unit, "Bags", "incoming unit must be preserved exactly");
 
     const reqRow = activeMockDb.state.requirements.find((r) => r.id === first.body.requirement_id);
     assert.equal(reqRow.external_id, "ER-IND-1042");
@@ -1945,10 +2558,21 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
 
     const withOverride = await callRoute("POST", "/api/v1/integrations/requirements", {
       apiKey: created.api_key,
-      body: inboundRequirementBody({ builder_reference: "ER-IND-1043", comparison_window_minutes: 45 }),
+      body: {
+        ...inboundRequirementBody({
+          builder_reference: "ER-IND-1043",
+          external_po_id: "PO-EXT-777",
+          external_project_id: "ERP-PRJ-45",
+          comparison_window_minutes: 45,
+        }),
+        unmapped_erp_flag: "kept-in-payload-report",
+      },
       headers: { "idempotency-key": "idem-3" },
     });
     assert.equal(withOverride.status, 200);
+    assert.equal(withOverride.body.external_po_id, "PO-EXT-777");
+    assert.equal(withOverride.body.external_project_id, "ERP-PRJ-45");
+    assert.deepEqual(withOverride.body.unmapped_fields, ["unmapped_erp_flag"]);
     const overrideRfq = activeMockDb.state.rfqs.find((r) => r.id === withOverride.body.rfq_id);
     assert.equal(overrideRfq.comparison_window_minutes, 45);
     const overrideJob = activeMockDb.state.webhook_scheduled_jobs.find((j) => j.rfq_id === overrideRfq.id);
@@ -1971,7 +2595,7 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     const crossOrg = await callRoute("GET", `/api/v1/integrations/requirements/${first.body.nanjil_requirement_id}`, {
       apiKey: otherRaw,
     });
-    assert.equal(crossOrg.status, 404);
+    assert.equal(crossOrg.status, 403);
     const ownRead = await callRoute("GET", `/api/v1/integrations/requirements/${first.body.nanjil_requirement_id}`, {
       apiKey: created.api_key,
     });
@@ -1985,7 +2609,7 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
 
     const saved = await callRoute("PUT", "/api/v1/integrations/webhook", {
       token,
-      body: { url: "https://builder.example.com/hooks/procurement" },
+      body: { url: "https://example.com/hooks/procurement" },
     });
     assert.equal(saved.status, 200);
     assert.ok(saved.body.signing_secret.startsWith("whsec_"));
@@ -2059,7 +2683,7 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     const created = await issueBuilderKey(token);
     const saved = await callRoute("PUT", "/api/v1/integrations/webhook", {
       token,
-      body: { url: "https://builder.example.com/hooks/po" },
+      body: { url: "https://example.com/hooks/po" },
     });
     assert.equal(saved.status, 200);
     assert.ok(saved.body.signing_secret.startsWith("whsec_"));
@@ -2152,7 +2776,7 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     await issueBuilderKey(token4);
     const saved2 = await callRoute("PUT", "/api/v1/integrations/webhook", {
       token: token4,
-      body: { url: "https://builder.example.com/hooks/comparison" },
+      body: { url: "https://example.com/hooks/comparison" },
     });
     assert.equal(saved2.status, 200);
     const comparisonCaptured = [];
@@ -2385,7 +3009,7 @@ describe("Next.js signing secrets & security regression suite", () => {
     assert.equal(invA.first_responded_at, null);
     const tokenA = decodeURIComponent(invA.signed_path.split("t=")[1]);
 
-    // First signed link visit records first_opened_at
+    // Signed link preview is strictly read-only: GET must not mutate invitation state
     const open1 = await callRoute("GET", `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(tokenA)}`);
     assert.equal(open1.status, 200);
     assert.equal(open1.body.can_submit, true);
@@ -2393,22 +3017,23 @@ describe("Next.js signing secrets & security regression suite", () => {
     assert.equal(open1.body.invited_vendor.id, "vnd_a");
 
     const invRecordA = activeMockDb.state.rfq_vendor_invitations.find((x) => x.rfq_id === "rfq_1" && x.vendor_id === "vnd_a");
-    assert.equal(invRecordA.status, "viewed");
-    const firstOpened = invRecordA.first_opened_at;
-    assert.ok(firstOpened);
-    assert.equal(invRecordA.first_responded_at, null);
+    assert.equal(invRecordA.status, "invited", "public preview GET must not mark invitation viewed");
+    assert.equal(invRecordA.first_opened_at ?? null, null);
+    assert.equal(invRecordA.first_responded_at ?? null, null);
 
-    // Repeat link open preserves original first_opened_at
+    // Repeat link open remains read-only
     await callRoute("GET", `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(tokenA)}`);
-    assert.equal(invRecordA.first_opened_at, firstOpened);
+    assert.equal(invRecordA.status, "invited");
+    assert.equal(invRecordA.first_opened_at ?? null, null);
 
-    // Quote submission via signed token (no vendor_id supplied) sets first_responded_at
+    // Quote submission via signed token (no vendor_id supplied) sets lifecycle timestamps
     const subA1 = await callRoute("POST", "/api/v1/procurement/quotes", {
       body: sampleQuoteBody("rfq_1", { invite_token: tokenA }),
     });
     assert.equal(subA1.status, 200);
     assert.equal(activeMockDb.state.quotes[0].vendor_id, "vnd_a");
     assert.equal(invRecordA.status, "quoted");
+    assert.ok(invRecordA.first_opened_at);
     const firstResponded = invRecordA.first_responded_at;
     assert.ok(firstResponded);
 
@@ -2507,7 +3132,7 @@ describe("Next.js signing secrets & security regression suite", () => {
     assert.equal(builderDetail.body.invited_vendors.length, 2);
 
     const vaDetail = await callRoute("GET", "/api/v1/procurement/rfqs/rfq_1", { token: vendorATok });
-    assert.equal(vaDetail.status, 200);
+    assert.equal(vaDetail.status, 200, JSON.stringify(vaDetail.body));
     assert.equal(vaDetail.body.invited_vendors.length, 1);
     assert.equal(vaDetail.body.invited_vendors[0].vendor_id, "vnd_a");
     assert.ok(vaDetail.body.invited_vendors[0].signed_path.includes("t="));
@@ -2818,7 +3443,8 @@ describe("Next.js signing secrets & security regression suite", () => {
     assert.equal(vbList.body.length, 0);
 
     // Vendor B blocked from rfq_1 detail & quote submit
-    assert.equal((await callRoute("GET", "/api/v1/procurement/rfqs/rfq_1", { token: vbTok })).status, 403);
+    const vbDetailFail = await callRoute("GET", "/api/v1/procurement/rfqs/rfq_1", { token: vbTok });
+    assert.equal(vbDetailFail.status, 403, JSON.stringify(vbDetailFail.body));
     assert.equal(
       (
         await callRoute("POST", "/api/v1/procurement/quotes", {
@@ -2842,7 +3468,7 @@ describe("Next.js signing secrets & security regression suite", () => {
       token: vaTok,
       body: { rfq_id: "rfq_1", items: [{ material_name: "OPC 53 Cement", quantity: 100, unit: "Bags", unit_price_paise: 39500 }] },
     });
-    assert.equal(qRes.status, 200);
+    assert.equal(qRes.status, 200, JSON.stringify(qRes.body));
     // Single invitation record created (no duplicates)
     assert.equal(
       activeMockDb.state.rfq_vendor_invitations.filter((x) => x.rfq_id === "rfq_1" && x.vendor_id === "vnd_a").length,
@@ -3101,5 +3727,386 @@ describe("Next.js signing secrets & security regression suite", () => {
       "/api/v1/catalogue/units/convert?quantity=10&from_unit=Bags&to_unit=Tonnes&material=bauxite"
     );
     assert.equal(unknown.status, 400);
+  });
+
+  it("Batch 14: warned Next-owned endpoints enforce auth and role boundaries with a sanitized admin overview", async () => {
+    activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
+    const adminTok = serverAuth.signToken({ sub: "usr_admin", role: "admin", org_id: "org_admin", email: "admin@nanjilbuilds.in" });
+    const buyerTok = serverAuth.signToken({ sub: "usr_buyer", role: "buyer", org_id: "org_builder", email: "buyer@kbuilders.in" });
+
+    assert.equal((await callRoute("GET", "/api/v1/notifications/whatsapp/provider-status")).status, 401);
+    const providerStatus = await callRoute("GET", "/api/v1/notifications/whatsapp/provider-status", { token: buyerTok });
+    assert.equal(providerStatus.status, 200);
+    assert.equal(providerStatus.body.provider, "mock");
+    assert.equal(providerStatus.body.mock, true);
+    assert.equal("access_token" in providerStatus.body, false);
+
+    assert.equal((await callRoute("GET", "/api/v1/notifications/whatsapp/consent")).status, 401);
+    const noPhoneConsent = await callRoute("GET", "/api/v1/notifications/whatsapp/consent", { token: buyerTok });
+    assert.equal(noPhoneConsent.status, 400);
+    const crossPhoneConsent = await callRoute("GET", "/api/v1/notifications/whatsapp/consent?phone=9842100001", { token: buyerTok });
+    assert.equal(crossPhoneConsent.status, 403);
+
+    assert.equal((await callRoute("GET", "/api/v1/vendors/me/quotes", { token: buyerTok })).status, 403);
+
+    assert.equal((await callRoute("GET", "/api/v1/admin/integrations")).status, 401);
+    assert.equal((await callRoute("GET", "/api/v1/admin/integrations", { token: buyerTok })).status, 403);
+
+    activeMockDb.state.integrations.push({
+      id: "intg_admin_view", org_id: "org_builder", provider: "generic", display_name: "Acme ERP",
+      is_enabled: true, created_at: "2026-12-01T10:00:00.000Z", updated_at: "2026-12-01T10:05:00.000Z",
+    });
+    activeMockDb.state.integration_credentials.push({
+      id: "cred_admin_view", org_id: "org_builder", integration_id: "intg_admin_view",
+      is_active: true, revoked_at: null, last_used_at: "2026-12-02T09:00:00.000Z",
+      created_at: "2026-12-01T10:00:00.000Z", api_key_hash: "hashsecretvalue",
+    });
+    activeMockDb.state.webhook_endpoints.push({
+      id: "whk_admin_view", org_id: "org_builder", integration_id: "intg_admin_view",
+      is_enabled: true, created_at: "2026-12-01T10:01:00.000Z", updated_at: "2026-12-01T10:01:00.000Z",
+    });
+    activeMockDb.state.webhook_deliveries.push({
+      id: "whd_admin_view", org_id: "org_builder", integration_id: "intg_admin_view",
+      status: "retrying", delivered_at: null, created_at: "2026-12-02T10:00:00.000Z",
+    });
+
+    const overview = await callRoute("GET", "/api/v1/admin/integrations", { token: adminTok });
+    assert.equal(overview.status, 200);
+    assert.equal(overview.body.integrations.length, 1);
+    const item = overview.body.integrations[0];
+    assert.equal(item.integration_id, "intg_admin_view");
+    assert.equal(item.builder_name, "KBuilders Constructions");
+    assert.equal(item.connection_status, "connected");
+    assert.equal(item.is_active, true);
+    assert.equal(item.created_at, "2026-12-01T10:00:00.000Z");
+    assert.equal(item.last_successful_api_request, "2026-12-02T09:00:00.000Z");
+    assert.equal(item.last_successful_webhook_delivery, null);
+    assert.equal(item.failed_delivery_count, 1);
+    const serialized = JSON.stringify(overview.body).toLowerCase();
+    for (const forbidden of ["hashsecretvalue", "api_key_hash", "signing_secret", "akgcm_", "enc_v1:"]) {
+      assert.equal(serialized.includes(forbidden), false, `admin overview leaked ${forbidden}`);
+    }
+  });
+
+  it("TASK 28D: public quotation GET is read-only and unsigned preview exposes no sensitive data", async () => {
+    activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
+    const buyerTok = serverAuth.signToken({ sub: "usr_buyer" });
+    const invRes = await callRoute("POST", "/api/v1/procurement/rfqs/rfq_1/invite-links", {
+      token: buyerTok,
+      body: { vendor_ids: ["vnd_a", "vnd_b"], auto_match: false },
+    });
+    assert.equal(invRes.status, 200, JSON.stringify(invRes.body));
+    seedQuoteForRfq1({
+      id: "qte_existing_preview",
+      quoteNumber: "QTE-NGL-2026-0099",
+      subtotal: 3800000,
+      tax: 684000,
+      delivery: 100000,
+      total: 4584000,
+    });
+    const state = activeMockDb.state;
+    const snapshot = () =>
+      JSON.stringify({
+        requirements: state.requirements,
+        rfqs: state.rfqs,
+        rfq_line_items: state.rfq_line_items,
+        requirement_line_items: state.requirement_line_items,
+        rfq_vendor_invitations: state.rfq_vendor_invitations,
+        quotes: state.quotes,
+        quote_line_items: state.quote_line_items,
+        audit_logs: state.audit_logs,
+        document_counters: state.document_counters,
+      });
+    const before = snapshot();
+
+    const first = await callRoute("GET", "/api/v1/procurement/public-form/rfq_1");
+    assert.equal(first.status, 200);
+    assert.equal(first.body.is_preview, true);
+    assert.equal(first.body.can_submit, false);
+    assert.equal(first.body.submission_mode, "read_only");
+    assert.equal(first.body.invited_vendor, null);
+    assert.deepEqual(first.body.line_items, []);
+    assert.deepEqual(first.body.vendors, []);
+    const serialized = JSON.stringify(first.body).toLowerCase();
+    for (const forbidden of [
+      "rfq_1",
+      "rfq_number",
+      "rfq-ngl",
+      "qte-ngl",
+      "kbuilders",
+      "vadasery",
+      "vnd_a",
+      "vnd_b",
+      "9842100001",
+      "9842100002",
+      "prj_1",
+      "rli_1",
+      "quotes_count",
+      "invited_vendors_count",
+      "requirement_line_item_id",
+    ]) {
+      assert.equal(serialized.includes(forbidden), false, `unsigned preview leaked ${forbidden}: ${serialized}`);
+    }
+    assert.equal(snapshot(), before, "unsigned preview GET must not mutate any procurement state");
+
+    const second = await callRoute("GET", "/api/v1/procurement/public-form/rfq_1");
+    assert.equal(second.status, 200);
+    assert.equal(second.body.can_submit, false);
+    assert.equal(snapshot(), before, "repeat unsigned preview GET must remain read-only");
+
+    const byReq = await callRoute("GET", "/api/v1/procurement/public-form/req_1");
+    assert.equal(byReq.status, 200);
+    assert.equal(byReq.body.can_submit, false);
+    assert.equal(byReq.body.submission_mode, "read_only");
+    assert.equal(byReq.body.invited_vendor, null);
+    assert.equal(snapshot(), before, "requirement-ref preview GET must remain read-only");
+  });
+
+  it("TASK 28D: bound invitation tokens enforce binding, expiry, revocation, decline and cross-vendor isolation", async () => {
+    activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
+    const buyerTok = serverAuth.signToken({ sub: "usr_buyer" });
+    const vendorATok = serverAuth.signToken({ sub: "usr_va" });
+    const vendorBTok = serverAuth.signToken({ sub: "usr_vb" });
+    const invRes = await callRoute("POST", "/api/v1/procurement/rfqs/rfq_1/invite-links", {
+      token: buyerTok,
+      body: { vendor_ids: ["vnd_a", "vnd_b"], auto_match: false },
+    });
+    assert.equal(invRes.status, 200, JSON.stringify(invRes.body));
+    const invA = invRes.body.invited_vendors.find((x) => x.vendor_id === "vnd_a");
+    const invB = invRes.body.invited_vendors.find((x) => x.vendor_id === "vnd_b");
+    assert.ok(invA?.signed_path && invB?.signed_path);
+    const tokenA = decodeURIComponent(invA.signed_path.split("t=")[1]);
+    const tokenB = decodeURIComponent(invB.signed_path.split("t=")[1]);
+    const state = activeMockDb.state;
+    const recA = state.rfq_vendor_invitations.find((x) => x.rfq_id === "rfq_1" && x.vendor_id === "vnd_a");
+    const recB = state.rfq_vendor_invitations.find((x) => x.rfq_id === "rfq_1" && x.vendor_id === "vnd_b");
+    assert.ok(recA?.id && recA?.token_nonce);
+    assert.ok(recB?.id && recB?.token_nonce);
+    assert.notEqual(recA.token_nonce, recB.token_nonce);
+    assert.equal(invA.signed_path.includes(recA.token_nonce), false, "signed path must not expose raw invitation nonce");
+
+    // Valid unauthenticated recipient view: works, is supplier-specific, and remains read-only
+    const view = await callRoute("GET", `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(tokenA)}`);
+    assert.equal(view.status, 200);
+    assert.equal(view.body.can_submit, true);
+    assert.equal(view.body.submission_mode, "signed_link");
+    assert.equal(view.body.invited_vendor.id, "vnd_a");
+    assert.equal(view.body.invited_vendor.locked, true);
+    assert.equal(view.body.rfq_id, "rfq_1");
+    assert.equal(view.body.line_items.length, 1);
+    assert.equal(view.body.line_items[0].material_name, "OPC 53 Cement");
+    const viewJson = JSON.stringify(view.body);
+    assert.equal(viewJson.includes(recA.token_nonce), false);
+    assert.equal(viewJson.includes(recA.id), false);
+    assert.equal(viewJson.includes("token_nonce"), false);
+    assert.equal(viewJson.includes("vnd_b"), false);
+    assert.equal(viewJson.includes("9842100002"), false);
+    assert.deepEqual(view.body.vendors, []);
+    assert.equal(recA.status, "invited");
+    assert.equal(recA.first_opened_at ?? null, null);
+    assert.equal(recA.first_responded_at ?? null, null);
+    const quoteCountBefore = state.quotes.length;
+
+    // Tampered signature is rejected and only yields a sanitized read-only preview
+    const tampered = tokenA.slice(0, -2) + (tokenA.slice(-2) === "aa" ? "bb" : "aa");
+    assert.notEqual(tampered, tokenA);
+    const tamperedView = await callRoute("GET", `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(tampered)}`);
+    assert.equal(tamperedView.status, 200);
+    assert.equal(tamperedView.body.is_preview, true);
+    assert.equal(tamperedView.body.can_submit, false);
+    assert.equal(tamperedView.body.submission_mode, "read_only");
+    assert.equal(tamperedView.body.invited_vendor, null);
+    assert.deepEqual(tamperedView.body.line_items, []);
+    assert.deepEqual(tamperedView.body.vendors, []);
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        body: sampleQuoteBody("rfq_1", { invite_token: tampered }),
+      })).status,
+      403
+    );
+
+    // Validly signed tokens with stale nonce or another vendor's invitation id are rejected against DB binding
+    const wrongNonceToken = serverAuth.signVendorInviteToken(
+      "rfq_1",
+      "vnd_a",
+      recA.id,
+      "wrong-nonce-value",
+      Math.floor(Date.now() / 1000) + 3600
+    );
+    const wrongNonceView = await callRoute(
+      "GET",
+      `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(wrongNonceToken)}`
+    );
+    assert.equal(wrongNonceView.status, 200);
+    assert.equal(wrongNonceView.body.can_submit, false);
+    assert.equal(wrongNonceView.body.submission_mode, "read_only");
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        body: sampleQuoteBody("rfq_1", { invite_token: wrongNonceToken }),
+      })).status,
+      403
+    );
+    const wrongInviteIdToken = serverAuth.signVendorInviteToken(
+      "rfq_1",
+      "vnd_a",
+      recB.id,
+      recA.token_nonce,
+      Math.floor(Date.now() / 1000) + 3600
+    );
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        body: sampleQuoteBody("rfq_1", { invite_token: wrongInviteIdToken }),
+      })).status,
+      403
+    );
+
+    // Wrong vendor, token swap, wrong RFQ, and signed-token/session mismatch are rejected
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        body: sampleQuoteBody("rfq_1", { invite_token: tokenA, vendor_id: "vnd_b" }),
+      })).status,
+      403
+    );
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        body: sampleQuoteBody("rfq_1", { invite_token: tokenB, vendor_id: "vnd_a" }),
+      })).status,
+      403
+    );
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        body: sampleQuoteBody("rfq_2", { invite_token: tokenA }),
+      })).status,
+      403
+    );
+    const wrongRfqView = await callRoute(
+      "GET",
+      `/api/v1/procurement/public-form/rfq_2?t=${encodeURIComponent(tokenA)}`
+    );
+    assert.equal(wrongRfqView.status, 200);
+    assert.equal(wrongRfqView.body.can_submit, false);
+    assert.equal(wrongRfqView.body.submission_mode, "read_only");
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        token: vendorATok,
+        body: sampleQuoteBody("rfq_1", { invite_token: tokenB }),
+      })).status,
+      403
+    );
+    const mismatchView = await callRoute(
+      "GET",
+      `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(tokenB)}`,
+      { token: vendorATok }
+    );
+    assert.equal(mismatchView.status, 200);
+    assert.equal(mismatchView.body.can_submit, false);
+    assert.equal(mismatchView.body.submission_mode, "read_only");
+    assert.equal(state.quotes.length, quoteCountBefore);
+
+    // Expired JWT claim is rejected
+    const expiredJwt = serverAuth.signVendorInviteToken(
+      "rfq_1",
+      "vnd_a",
+      recA.id,
+      recA.token_nonce,
+      Math.floor(Date.now() / 1000) - 120
+    );
+    const expiredJwtView = await callRoute(
+      "GET",
+      `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(expiredJwt)}`
+    );
+    assert.equal(expiredJwtView.status, 200);
+    assert.equal(expiredJwtView.body.can_submit, false);
+    assert.equal(expiredJwtView.body.submission_mode, "read_only");
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        body: sampleQuoteBody("rfq_1", { invite_token: expiredJwt }),
+      })).status,
+      403
+    );
+
+    // DB-backed expiry is enforced even for a still-valid JWT and hides the signed path from builder detail
+    recA.token_expires_at = new Date(Date.now() - 60 * 1000).toISOString();
+    const dbExpiredView = await callRoute(
+      "GET",
+      `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(tokenA)}`
+    );
+    assert.equal(dbExpiredView.status, 200);
+    assert.equal(dbExpiredView.body.can_submit, false);
+    assert.equal(dbExpiredView.body.submission_mode, "read_only");
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        body: sampleQuoteBody("rfq_1", { invite_token: tokenA }),
+      })).status,
+      403
+    );
+    const expiredDetail = await callRoute("GET", "/api/v1/procurement/rfqs/rfq_1", { token: buyerTok });
+    assert.equal(expiredDetail.status, 200);
+    const expiredInv = expiredDetail.body.invited_vendors.find((x) => x.vendor_id === "vnd_a");
+    assert.equal(expiredInv.status, "invited");
+    assert.equal(expiredInv.signed_path, null);
+    recA.token_expires_at = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    // Revocation immediately invalidates the bound token and hides it from detail/list views
+    const revRes = await callRoute("POST", "/api/v1/procurement/rfqs/rfq_1/invitations/vnd_b/revoke", {
+      token: buyerTok,
+    });
+    assert.equal(revRes.status, 200, JSON.stringify(revRes.body));
+    assert.equal(revRes.body.status, "revoked");
+    assert.equal(recB.status, "revoked");
+    assert.ok(recB.revoked_at);
+    const revokedView = await callRoute(
+      "GET",
+      `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(tokenB)}`
+    );
+    assert.equal(revokedView.status, 200);
+    assert.equal(revokedView.body.can_submit, false);
+    assert.equal(revokedView.body.submission_mode, "read_only");
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        body: sampleQuoteBody("rfq_1", { invite_token: tokenB }),
+      })).status,
+      403
+    );
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        token: vendorBTok,
+        body: sampleQuoteBody("rfq_1"),
+      })).status,
+      403
+    );
+    const revokedDetail = await callRoute("GET", "/api/v1/procurement/rfqs/rfq_1", { token: buyerTok });
+    assert.equal(revokedDetail.status, 200);
+    const revokedInv = revokedDetail.body.invited_vendors.find((x) => x.vendor_id === "vnd_b");
+    assert.equal(revokedInv.status, "revoked");
+    assert.equal(revokedInv.signed_path, null);
+    const vendorBList = await callRoute("GET", "/api/v1/procurement/rfqs", { token: vendorBTok });
+    assert.equal(vendorBList.status, 200);
+    assert.equal(vendorBList.body.some((x) => x.id === "rfq_1"), false);
+
+    // Declined invitation is rejected for both signed-link and authenticated vendor flows
+    recA.status = "declined";
+    const declinedView = await callRoute(
+      "GET",
+      `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(tokenA)}`
+    );
+    assert.equal(declinedView.status, 200);
+    assert.equal(declinedView.body.can_submit, false);
+    assert.equal(declinedView.body.submission_mode, "read_only");
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        body: sampleQuoteBody("rfq_1", { invite_token: tokenA }),
+      })).status,
+      403
+    );
+    assert.equal(
+      (await callRoute("POST", "/api/v1/procurement/quotes", {
+        token: vendorATok,
+        body: sampleQuoteBody("rfq_1"),
+      })).status,
+      403
+    );
+    assert.equal(state.quotes.length, quoteCountBefore);
+    assert.equal(state.rfq_vendor_invitations.find((x) => x.id === recA.id).status, "declined");
   });
 });

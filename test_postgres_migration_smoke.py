@@ -22,7 +22,7 @@ from test_postgres_migrations_safe import (
     verify_actual_target,
 )
 
-EXPECTED_HEAD = "0021_private_upload_objects"
+EXPECTED_HEAD = "0025_auth_security"
 
 REQUIRED_TABLES = {
     "whatsapp_consents",

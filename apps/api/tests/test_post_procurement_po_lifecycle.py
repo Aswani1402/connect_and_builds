@@ -9,6 +9,7 @@ from apps.api.src.main import app
 from packages.db.models import User, Vendor
 from apps.api.src.core.security import create_access_token, hash_password
 from packages.db.session import SessionLocal
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -17,7 +18,7 @@ def _register_and_verify_vendor(name: str, phone: str, admin_headers: dict):
     suf = uuid.uuid4().hex[:8]
     reg = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"vpo_{suf}@example.com",
             "password": "VendorPass@2026",
             "full_name": f"{name} Rep",
@@ -27,7 +28,7 @@ def _register_and_verify_vendor(name: str, phone: str, admin_headers: dict):
             "pincode": "629001",
             "address": "Main Market, Nagercoil",
             "org_type": "vendor",
-        },
+        }),
     ).json()
     vh = {"Authorization": f"Bearer {reg['access_token']}"}
     q = client.get("/api/v1/admin/verifications?status=pending", headers=admin_headers).json()
@@ -56,7 +57,7 @@ def test_post_procurement_po_lifecycle_grn_invoices_payments():
 
         b_reg_res = client.post(
             "/api/v1/auth/register",
-            json={
+            json=registration_payload({
                 "email": f"b_po_{suf}@example.com",
                 "password": "BuilderPass@2026",
                 "full_name": "PO Builder",
@@ -66,7 +67,7 @@ def test_post_procurement_po_lifecycle_grn_invoices_payments():
                 "pincode": "629001",
                 "address": "Vadasery Site",
                 "org_type": "builder",
-            },
+            }),
         ).json()
         b_h = {"Authorization": f"Bearer {b_reg_res['access_token']}"}
         db = SessionLocal()

@@ -186,6 +186,7 @@ os.environ["UPLOAD_STORAGE_SIGNING_SECRET"] = "pytest_private_upload_signing_sec
 os.environ.setdefault("JWT_SECRET_KEY", "pytest_isolated_session_signing_secret")
 os.environ.setdefault("SECRET_KEY", os.environ["JWT_SECRET_KEY"])
 os.environ.setdefault("RFQ_INVITE_SECRET", "pytest_isolated_rfq_invite_hmac")
+os.environ.setdefault("WHATSAPP_APP_SECRET", "pytest_isolated_whatsapp_app_secret")
 
 
 def _get_test_db():
@@ -223,3 +224,4 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 atexit.register(_cleanup)
+

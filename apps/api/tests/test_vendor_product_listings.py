@@ -6,6 +6,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 from fastapi.testclient import TestClient
 from apps.api.src.main import app
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -14,7 +15,7 @@ def _register_and_verify_vendor(name: str, phone: str, admin_headers: dict):
     email = f"vcat_{uuid.uuid4().hex[:8]}@example.com"
     reg = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": email,
             "password": "VendorPass@2026",
             "full_name": f"{name} Manager",
@@ -24,7 +25,7 @@ def _register_and_verify_vendor(name: str, phone: str, admin_headers: dict):
             "pincode": "629001",
             "address": "10 College Road",
             "org_type": "vendor",
-        },
+        }),
     ).json()
     vh = {"Authorization": f"Bearer {reg['access_token']}"}
     q = client.get("/api/v1/admin/verifications?status=pending", headers=admin_headers).json()

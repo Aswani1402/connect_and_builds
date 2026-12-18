@@ -10,7 +10,7 @@ from typing import Optional
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from apps.api.src.core.config import settings
@@ -19,11 +19,13 @@ from apps.api.src.core.security import (
     get_current_user, log_audit_event,
     check_login_rate_limit, register_login_failure, clear_login_failures,
     bump_token_version, get_jwt_signing_secret,
+    active_org_for_user, role_allowed_for_org, verify_otp_proof,
 )
+from apps.api.src.core.whatsapp import OTPError, normalize_phone, verify_otp
 from packages.db.session import get_db
 from packages.db.models import (
     User, Organization, Vendor, VendorVerification,
-    PasswordResetToken, AdminTwoFactorChallenge,
+    PasswordResetToken, AdminTwoFactorChallenge, WhatsAppOTP,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -46,6 +48,9 @@ class RegisterRequest(BaseModel):
     pincode: Optional[str] = None
     products_summary: Optional[str] = None
     whatsapp_opt_in: bool = False
+    otp_proof: Optional[str] = None
+    otp_token: Optional[str] = None
+    otp_code: Optional[str] = None
 
 class TokenResponse(BaseModel):
     access_token: str
@@ -175,7 +180,10 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
         db.commit()
 
     clear_login_failures(rate_key)
-    org = db.query(Organization).filter(Organization.id == user.org_id).first()
+    org = active_org_for_user(db, user)
+    if org is None:
+        register_login_failure(rate_key)
+        raise HTTPException(status_code=403, detail="Account is not active.")
 
     # Administrator two-factor authentication (mock OTP delivery; no external message).
     if user.role in {"admin", "platform_admin"} and settings.ADMIN_2FA_ENABLED:
@@ -227,7 +235,9 @@ def login_two_factor(req: TwoFactorVerifyRequest, request: Request, db: Session 
     user = db.query(User).filter(User.id == challenge.user_id, User.is_active == True).first()
     if not user:
         raise HTTPException(status_code=401, detail="Account is not active.")
-    org = db.query(Organization).filter(Organization.id == user.org_id).first()
+    org = active_org_for_user(db, user)
+    if org is None:
+        raise HTTPException(status_code=403, detail="Account is not active.")
     log_audit_event(db, "ADMIN_2FA_SUCCESS", "user", user.id, user=user)
     return _build_token_response(user, org)
 
@@ -324,9 +334,16 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
     if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", normalized_email):
         raise HTTPException(status_code=400, detail="Please enter a valid email address")
 
+    cleaned_phone = normalize_phone(req.phone)
+    if not cleaned_phone or not re.match(r"^\+\d{10,15}$", cleaned_phone):
+        raise HTTPException(status_code=400, detail="A verified mobile number is required for registration.")
+
     existing = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if existing:
-        raise HTTPException(status_code=400, detail="Email is already registered")
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to complete registration with these details. Please sign in or try a different email.",
+        )
 
     # Determine role & org name if omitted
     assigned_role = req.role or ("vendor_admin" if effective_org_type == "vendor" else "buyer")
@@ -335,12 +352,47 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
     if effective_org_type == "builder" and assigned_role not in {"buyer", "approver", "viewer"}:
         assigned_role = "buyer"
 
+    # Registration is only allowed after a verified, single-use phone OTP proof.
+    proof_token = (req.otp_proof or req.otp_token or "").strip()
+    if proof_token:
+        proof_payload = verify_otp_proof(proof_token, cleaned_phone, expected_purpose=None)
+        if not proof_payload:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+        otp_row = db.query(WhatsAppOTP).filter(WhatsAppOTP.id == proof_payload.get("otp_id")).first()
+        if not otp_row or otp_row.phone != cleaned_phone or otp_row.purpose not in {"registration", "phone_verification"}:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+        if proof_payload.get("purpose") != otp_row.purpose:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+        if otp_row.delivery_status != "verified" or otp_row.consumed_at is None:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+    else:
+        code = (req.otp_code or "").strip()
+        if not code:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+        try:
+            otp_row = verify_otp(db, cleaned_phone, code, purpose="registration")
+        except OTPError:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+        proof_payload = {"otp_id": otp_row.id}
+    consumed = db.execute(
+        update(WhatsAppOTP)
+        .where(
+            WhatsAppOTP.id == otp_row.id,
+            WhatsAppOTP.phone == cleaned_phone,
+            WhatsAppOTP.delivery_status == "verified",
+            WhatsAppOTP.consumed_at.isnot(None),
+        )
+        .values(delivery_status="registration_used")
+    )
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Phone verification has already been used.")
+
     effective_org_name = (
         (req.business_name or "").strip()
         or (req.org_name or "").strip()
         or f"{req.full_name.strip()}'s {effective_org_type.capitalize()} Group"
     )
-    cleaned_phone = (req.phone or "").strip()
 
     if effective_org_type == "vendor" and cleaned_phone:
         dup_vendor = (

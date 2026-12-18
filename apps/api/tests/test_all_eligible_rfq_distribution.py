@@ -17,6 +17,7 @@ from packages.db.models import (
     VendorServiceMapping,
 )
 from packages.db.session import SessionLocal
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -25,7 +26,7 @@ def _register_verified_vendor(name: str, phone: str, town: str, admin_headers: d
     suf = uuid.uuid4().hex[:8]
     reg = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"v_elig_{suf}@example.com",
             "password": "VendorPass@2026",
             "full_name": f"{name} Manager",
@@ -35,7 +36,7 @@ def _register_verified_vendor(name: str, phone: str, town: str, admin_headers: d
             "pincode": "629001",
             "address": f"Main Road, {town}",
             "org_type": "vendor",
-        },
+        }),
     )
     assert reg.status_code == 200, reg.text
     rj = reg.json()
@@ -163,7 +164,7 @@ def test_all_eligible_rfq_distribution_and_eligibility_guards():
         # 4. Unverified vendor in Nagercoil (even if seeded approved listing directly) MUST be blocked
         reg_unv = client.post(
             "/api/v1/auth/register",
-            json={
+            json=registration_payload({
                 "email": f"v_unv_{suf}@example.com",
                 "password": "VendorPass@2026",
                 "full_name": "Unverified Mgr",
@@ -173,7 +174,7 @@ def test_all_eligible_rfq_distribution_and_eligibility_guards():
                 "pincode": "629001",
                 "address": "Nagercoil",
                 "org_type": "vendor",
-            },
+            }),
         ).json()
         v_unv_h = {"Authorization": f"Bearer {reg_unv['access_token']}"}
         created_vids.append(reg_unv["vendor_id"])
@@ -209,7 +210,7 @@ def test_all_eligible_rfq_distribution_and_eligibility_guards():
         # Builder creates Requirement -> all_eligible RFQ (location Nagercoil) AND invite_only RFQ
         b_reg = client.post(
             "/api/v1/auth/register",
-            json={
+            json=registration_payload({
                 "email": f"b_elig_{suf}@example.com",
                 "password": "BuilderPass@2026",
                 "full_name": "Elig Builder",
@@ -219,7 +220,7 @@ def test_all_eligible_rfq_distribution_and_eligibility_guards():
                 "pincode": "629001",
                 "address": "Site X",
                 "org_type": "builder",
-            },
+            }),
         ).json()
         b_h = {"Authorization": f"Bearer {b_reg['access_token']}"}
         proj = client.post(

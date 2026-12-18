@@ -306,6 +306,13 @@ export default function PurchaseOrderDetailModal({
                 Vendor: {po.vendor?.name} • Status: <span className="uppercase text-[#2C2624] font-black">{po.status}</span> • Revision: <span className="font-black">{po.revision || 1}</span> • Value: {po.total_inr}
               </p>
             )}
+            {po && (
+              <p className="text-[11px] font-bold text-[#2C2624]/75 mt-1">
+                {po.requirement_code ? `Requirement: ${po.requirement_code}` : "Requirement: —"} • RFQ: {po.rfq_number || "—"} • Source:{" "}
+                {po.order_origin === "external_api" ? `External API (${po.source_system || "API"})` : "Connect and Builds portal"}
+                {po.external_po_id ? ` • External PO Reference: ${po.external_po_id}` : ""}
+              </p>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button

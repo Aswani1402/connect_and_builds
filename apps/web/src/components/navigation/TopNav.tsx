@@ -28,7 +28,7 @@ export default function TopNav() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
   const [locationModalOpen, setLocationModalOpen] = useState(false);
-  const [currentLocation, setCurrentLocation] = useState("Kanyakumari, Tamil Nadu");
+  const [currentLocation, setCurrentLocation] = useState("India");
 
   const [signInModalOpen, setSignInModalOpen] = useState(false);
   const [signInPrompt, setSignInPrompt] = useState<string | undefined>(undefined);
@@ -178,7 +178,7 @@ export default function TopNav() {
         <div className="mx-auto flex w-full max-w-[1600px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6 lg:px-8">
           {/* Left: logo + primary navigation in the same horizontal bar */}
           <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 xl:gap-x-6">
-            <Link href={isAuthorizedBuilder ? "/portal/builder" : isVendorUser ? "/portal/vendor" : "/"} aria-label="NanjilBuilds home" className={`shrink-0 ${focusRing}`}>
+            <Link href={isAuthorizedBuilder ? "/portal/builder" : isVendorUser ? "/portal/vendor" : "/"} aria-label="Connect and Builds home" className={`shrink-0 ${focusRing}`}>
               <NanjilBuildsLogo size="md" variant="onDark" />
             </Link>
 
@@ -218,7 +218,7 @@ export default function TopNav() {
               suppressHydrationWarning
               aria-haspopup="dialog"
               className={`inline-flex items-center gap-1.5 border-2 border-[#2C2624] bg-[#FFE1C3] px-2.5 py-2 text-[11px] font-black uppercase tracking-wide text-[#2C2624] shadow-nb-sm transition hover:bg-white hover:shadow-nb-xs active:translate-x-[2px] active:translate-y-[2px] active:shadow-none xl:px-3 xl:text-xs ${focusRing}`}
-              title="Click to detect or change region"
+              title="Search saved locations or enter a town / PIN code"
             >
               <span aria-hidden="true">📍</span>
               <span className="max-w-[96px] truncate" suppressHydrationWarning>

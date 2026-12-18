@@ -12,7 +12,6 @@ export default function PostRequirementPage() {
   const [user, setUser] = useState<any>(null);
   const [projects, setProjects] = useState<any[]>([]);
   const [submittedResult, setSubmittedResult] = useState<any>(null);
-  const [copied, setCopied] = useState(false);
   const [prefillTitle, setPrefillTitle] = useState<string>("");
   const [prefillItems, setPrefillItems] = useState<RequirementLineInput[] | undefined>(undefined);
   const [prefillEligibilityMode, setPrefillEligibilityMode] = useState<"invite_only" | "all_eligible">("invite_only");
@@ -149,7 +148,7 @@ export default function PostRequirementPage() {
           </div>
           <h1 className="text-2xl font-black uppercase text-[#2C2624]">Builder Sign In Required</h1>
           <p className="text-xs font-bold text-[#2C2624]">
-            Sign in as a Builder or Admin to post a purchase requirement and generate a shareable vendor quotation form link.
+            Sign in as a Builder or Admin to post a purchase requirement and generate signed vendor quotation links.
           </p>
           <div className="space-y-3">
             <Link
@@ -189,23 +188,6 @@ export default function PostRequirementPage() {
     );
   }
 
-  const vendorFormPath = submittedResult?.vendor_form_path || (submittedResult?.rfq_id ? `/quote/${submittedResult.rfq_id}` : "");
-  const fullVendorUrl =
-    typeof window !== "undefined" && vendorFormPath
-      ? `${window.location.origin}${vendorFormPath}`
-      : vendorFormPath;
-
-  const handleCopy = async () => {
-    if (!fullVendorUrl) return;
-    try {
-      await navigator.clipboard.writeText(fullVendorUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 3000);
-    } catch {
-      alert(fullVendorUrl);
-    }
-  };
-
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-6">
       {submittedResult ? (
@@ -231,48 +213,8 @@ export default function PostRequirementPage() {
             </div>
           </div>
 
-          <div className="p-5 bg-[#FEF7EC] border-3 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] space-y-3">
-            <h2 className="text-sm font-black uppercase text-[#2C2624]">
-              🔗 Shareable Vendor Quotation Form Link
-            </h2>
-            <p className="text-xs font-bold text-[#2C2624]">
-              Send this link directly to your suppliers via WhatsApp, SMS, or Email. Clicking it opens the form where they fill in their unit rates, GST %, and delivery charges.
-            </p>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                readOnly
-                value={fullVendorUrl}
-                onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="flex-1 bg-white border-2 border-[#2C2624] p-2.5 font-mono text-xs font-bold text-[#2C2624]"
-              />
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="px-4 py-2.5 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624]"
-              >
-                {copied ? "✓ Copied!" : "📋 Copy Link"}
-              </button>
-              <Link
-                href={vendorFormPath}
-                target="_blank"
-                className="px-4 py-2.5 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624] text-center hover:bg-[#B94D24] hover:text-white transition"
-              >
-                Open Vendor Form ↗
-              </Link>
-            </div>
-            <div className="pt-1">
-              <a
-                href={`https://wa.me/?text=${encodeURIComponent(
-                  `Please submit your quotation for ${submittedResult.title} (${submittedResult.requirement_code}) on NanjilBuilds: ${fullVendorUrl}`
-                )}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#FFE1C3] text-[#2C2624] font-black uppercase text-[11px] border-2 border-[#2C2624]"
-              >
-                💬 Share Link via WhatsApp
-              </a>
-            </div>
+          <div className="p-4 bg-[#FEF7EC] border-3 border-[#2C2624] text-xs font-bold text-[#2C2624]">
+            Share a <strong>signed vendor link</strong> from the section below with each supplier (Copy Signed Link / WhatsApp). The vendor opens that link, enters unit rates and GST, and submits the quote back — the generic <code>/quote/&lt;rfq&gt;</code> URL is a read-only preview only.
           </div>
 
           {submittedResult.rfq_id && (
@@ -307,8 +249,8 @@ export default function PostRequirementPage() {
           mode="create"
           token={token}
           projects={projects}
-          initialProjectId={projects[0]?.id || ""}
-          initialDeliveryAddress={projects[0]?.site_address || ""}
+          initialProjectId=""
+          initialDeliveryAddress=""
           initialTitle={prefillTitle}
           initialItems={prefillItems}
           initialEligibilityMode={prefillEligibilityMode}

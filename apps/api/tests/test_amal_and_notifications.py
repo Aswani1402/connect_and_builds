@@ -11,6 +11,7 @@ from apps.api.src.main import app
 client = TestClient(app)
 
 import uuid
+from apps.api.tests.security_test_helpers import whatsapp_webhook_headers
 
 def test_amal_indent_intake_and_idempotency():
     test_id = f"AMAL-IND-{uuid.uuid4().hex[:8]}"
@@ -120,6 +121,8 @@ def test_whatsapp_opt_out_compliance():
         "from_phone": "9629628252",
         "text": "STOP"
     }
-    resp = client.post("/api/v1/notifications/whatsapp/webhook", json=webhook_payload)
+    import json as _json
+    raw_webhook = _json.dumps(webhook_payload).encode("utf-8")
+    resp = client.post("/api/v1/notifications/whatsapp/webhook", content=raw_webhook, headers=whatsapp_webhook_headers(raw_webhook))
     assert resp.status_code == 200
     assert resp.json()["status"] == "success"

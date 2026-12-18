@@ -12,8 +12,10 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote as url_quote
 
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from apps.api.src.core.security import create_vendor_invite_token, get_jwt_signing_secret
+from apps.api.src.core.ssrf import OutboundUrlError, post_webhook_safely, validate_outbound_webhook_url
 from packages.db.models import (
     ExternalVendorReference,
     Integration,
@@ -144,7 +146,7 @@ def verify_webhook_signature(
     tolerance_seconds: int = 300,
     now: Optional[int] = None,
 ) -> bool:
-    """Validate an inbound NanjilBuilds webhook signature and reject stale replay attempts.
+    """Validate an inbound Connect and Builds webhook signature and reject stale replay attempts.
 
     Consumers should call this with the raw request body *before* JSON parsing. The
     signed value is ``<unix_timestamp>.<raw_body>`` using HMAC-SHA256. Timestamps outside
@@ -164,14 +166,7 @@ def verify_webhook_signature(
 
 
 def _default_http_post(url: str, body_bytes: bytes, headers: Dict[str, str], timeout: float = 5.0) -> tuple[int, str]:
-    req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            resp_body = resp.read(512).decode("utf-8", errors="replace")
-            return int(resp.status), resp_body
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read(512).decode("utf-8", errors="replace") if exc.fp else str(exc)
-        return int(exc.code), err_body
+    return post_webhook_safely(url, body_bytes, headers, timeout)
 
 
 # Monkeypatchable transport hook for deterministic tests
@@ -179,7 +174,7 @@ http_post_transport: Callable[[str, bytes, Dict[str, str], float], tuple[int, st
 
 
 def _public_base_url() -> str:
-    return (os.getenv("NANJIL_PUBLIC_BASE_URL") or "https://nanjilbuilds.in").rstrip("/")
+    return (os.getenv("NANJIL_PUBLIC_BASE_URL") or "https://connectandbuilds.vercel.app").rstrip("/")
 
 
 def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
@@ -426,11 +421,19 @@ def _build_purchase_order_payload(
     return payload
 
 
-def _attempt_delivery(db: Session, delivery: WebhookDelivery, endpoint: WebhookEndpoint) -> WebhookDelivery:
+def _attempt_delivery(
+    db: Session,
+    delivery: WebhookDelivery,
+    endpoint: WebhookEndpoint,
+    *,
+    claim_id: Optional[str] = None,
+    lease_version: Optional[int] = None,
+) -> WebhookDelivery:
     now = datetime.now(timezone.utc)
     ts = int(now.timestamp())
     body_bytes = delivery.payload_json.encode("utf-8")
     try:
+        validate_outbound_webhook_url(endpoint.url, resolve_dns=True)
         secret = decrypt_webhook_secret(endpoint.signing_secret_encrypted)
         sig = sign_webhook_payload(secret, ts, body_bytes)
         headers = {
@@ -458,10 +461,10 @@ def _attempt_delivery(db: Session, delivery: WebhookDelivery, endpoint: WebhookE
             else:
                 delivery.status = "failed"
                 delivery.next_retry_at = None
-    except Exception as exc:
+    except OutboundUrlError:
         delivery.attempt_count = int(delivery.attempt_count or 0) + 1
         delivery.last_http_status = None
-        delivery.last_error = str(exc)[:400]
+        delivery.last_error = "Webhook endpoint URL is not permitted."
         idx = delivery.attempt_count - 1
         if idx < len(RETRY_DELAYS_SECONDS):
             delivery.status = "retrying"
@@ -469,8 +472,85 @@ def _attempt_delivery(db: Session, delivery: WebhookDelivery, endpoint: WebhookE
         else:
             delivery.status = "failed"
             delivery.next_retry_at = None
+    except Exception:
+        delivery.attempt_count = int(delivery.attempt_count or 0) + 1
+        delivery.last_http_status = None
+        delivery.last_error = "Webhook delivery failed due to a transport error."
+        idx = delivery.attempt_count - 1
+        if idx < len(RETRY_DELAYS_SECONDS):
+            delivery.status = "retrying"
+            delivery.next_retry_at = now + timedelta(seconds=RETRY_DELAYS_SECONDS[idx])
+        else:
+            delivery.status = "failed"
+            delivery.next_retry_at = None
+
+    # 28H-A optional claim-aware stale-worker guard. Direct callers (claim_id is
+    # None) preserve the legacy unconditional commit exactly. Queued workers that
+    # claimed the row pass their claim token/version; if the lease expired and another
+    # worker reclaimed ownership, this stale result must NOT overwrite the newer state.
+    if claim_id is not None:
+        from packages.db.session import SessionLocal as _ClaimCheckSession
+
+        chk = _ClaimCheckSession()
+        try:
+            current = (
+                chk.query(WebhookDelivery.claim_id, WebhookDelivery.lease_version)
+                .filter(WebhookDelivery.id == delivery.id)
+                .first()
+            )
+        finally:
+            chk.close()
+        is_owner = (
+            current is not None
+            and current[0] == claim_id
+            and (lease_version is None or current[1] == lease_version)
+        )
+        if not is_owner:
+            # Discard this stale worker's dirty in-memory result without committing;
+            # the current lease owner's row/result is left untouched.
+            db.rollback()
+            return delivery
+        # Claim-aware owner path: the attempt is finished and ownership was verified,
+        # so release the processing lease. Otherwise a completed worker leaves a
+        # future lease_expires_at that blocks explicit manual retry / recovery until
+        # the TTL lapses. Legacy direct callers (claim_id None) never enter this branch.
+        delivery.claim_id = None
+        delivery.locked_by = None
+        delivery.lease_expires_at = None
+
     db.commit()
     return delivery
+
+
+def _payload_identity(payload_json: str) -> str:
+    """Normalize payload for logical identity comparison (ignore volatile timestamp)."""
+    try:
+        obj = json.loads(payload_json)
+        if isinstance(obj, dict):
+            obj = {k: v for k, v in obj.items() if k != "timestamp"}
+        return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    except Exception:
+        return str(payload_json or "")
+
+
+def _stable_delivery_matches(
+    deliv: WebhookDelivery,
+    *,
+    org_id: str,
+    integration_id: str,
+    event_type: str,
+    entity_type: str,
+    entity_id: str,
+    payload_json: str,
+) -> bool:
+    return (
+        str(deliv.org_id or "") == str(org_id)
+        and str(deliv.integration_id or "") == str(integration_id)
+        and str(deliv.event_type or "") == str(event_type)
+        and str(deliv.entity_type or "") == str(entity_type)
+        and str(deliv.entity_id or "") == str(entity_id)
+        and _payload_identity(str(deliv.payload_json or "")) == _payload_identity(payload_json)
+    )
 
 
 def emit_integration_event_best_effort(
@@ -485,10 +565,18 @@ def emit_integration_event_best_effort(
     quote: Optional[Quote] = None,
     po: Optional[PurchaseOrder] = None,
     extra_data: Optional[dict] = None,
+    event_id: Optional[str] = None,
+    worker_id: Optional[str] = None,
+    raise_on_error: bool = False,
 ) -> List[str]:
     """
     Create and attempt delivery for outbound webhooks AFTER primary commit.
     Never throws or rolls back caller transactions on downstream failures.
+
+    When event_id is provided (scheduled/stable events), delivery creation is
+    conflict-safe: an existing delivery with the same event id is reused only when it
+    represents the same logical event. Conflicting identity/payload is rejected.
+    A delivered event is not re-sent.
     """
     delivery_ids: List[str] = []
     try:
@@ -517,7 +605,7 @@ def emit_integration_event_best_effort(
                 if event_type != "webhook.test" and event_type not in subscribed:
                     continue
 
-                evt_id = f"evt_{secrets.token_hex(12)}"
+                evt_id = f"{event_id}:{ep.id}" if event_id else f"evt_{secrets.token_hex(12)}"
                 body: Dict[str, Any] = {
                     "event": event_type,
                     "event_id": evt_id,
@@ -545,22 +633,83 @@ def emit_integration_event_best_effort(
                 if extra_data and event_type not in {"purchase_order.created", "purchase_order.status_updated"}:
                     body.update(extra_data)
 
-                deliv = WebhookDelivery(
-                    webhook_endpoint_id=ep.id,
-                    integration_id=intg.id,
-                    org_id=org_id,
-                    event_id=evt_id,
-                    event_type=event_type,
-                    entity_type=entity_type,
-                    entity_id=entity_id,
-                    payload_json=json.dumps(body),
-                    attempt_count=0,
-                    status="pending",
+                payload_json = json.dumps(body)
+                deliv = None
+                existing = db.query(WebhookDelivery).filter(WebhookDelivery.event_id == evt_id).first()
+                if existing is not None:
+                    if not _stable_delivery_matches(
+                        existing,
+                        org_id=org_id,
+                        integration_id=intg.id,
+                        event_type=event_type,
+                        entity_type=entity_type,
+                        entity_id=entity_id,
+                        payload_json=payload_json,
+                    ):
+                        raise ValueError(f"conflicting_delivery_identity:{evt_id}")
+                    deliv = existing
+                    if deliv.status == "delivered":
+                        delivery_ids.append(deliv.id)
+                        continue
+                else:
+                    deliv = WebhookDelivery(
+                        webhook_endpoint_id=ep.id,
+                        integration_id=intg.id,
+                        org_id=org_id,
+                        event_id=evt_id,
+                        event_type=event_type,
+                        entity_type=entity_type,
+                        entity_id=entity_id,
+                        payload_json=payload_json,
+                        attempt_count=0,
+                        status="pending",
+                    )
+                    db.add(deliv)
+                    try:
+                        db.commit()
+                    except IntegrityError:
+                        db.rollback()
+                        existing = db.query(WebhookDelivery).filter(WebhookDelivery.event_id == evt_id).first()
+                        if existing is None:
+                            raise
+                        if not _stable_delivery_matches(
+                            existing,
+                            org_id=org_id,
+                            integration_id=intg.id,
+                            event_type=event_type,
+                            entity_type=entity_type,
+                            entity_id=entity_id,
+                            payload_json=payload_json,
+                        ):
+                            raise ValueError(f"conflicting_delivery_identity:{evt_id}")
+                        deliv = existing
+                        if deliv.status == "delivered":
+                            delivery_ids.append(deliv.id)
+                            continue
+                    else:
+                        db.refresh(deliv)
+
+                # 28H-A: claim this exact delivery before outbound HTTP so overlapping
+                # inline/retry/cron workers cannot double-deliver it. The claim commits a
+                # short processing lease; no DB row lock is held across the HTTP request.
+                from apps.api.src.core.webhook_claims import claim_delivery_by_id
+                claim_token = claim_delivery_by_id(
+                    db, deliv.id, worker_id=worker_id or f"inline:{org_id}"
                 )
-                db.add(deliv)
-                db.commit()
-                db.refresh(deliv)
-                _attempt_delivery(db, deliv, ep)
+                if not claim_token:
+                    # Another worker owns/handles this delivery, or it is no longer
+                    # claimable (terminal/active lease). Do not POST; close the read tx.
+                    db.rollback()
+                    if raise_on_error:
+                        raise RuntimeError(f"delivery_not_claimable:{evt_id}")
+                    continue
+                _attempt_delivery(
+                    db,
+                    deliv,
+                    ep,
+                    claim_id=claim_token["claim_id"],
+                    lease_version=claim_token.get("lease_version"),
+                )
                 delivery_ids.append(deliv.id)
     except Exception:
         try:
@@ -639,33 +788,107 @@ def dispatch_due_comparison_jobs(
     org_id: Optional[str] = None,
     force: bool = False,
 ) -> List[dict]:
-    """Dispatch pending scheduled comparison summary jobs whose scheduled_for <= now (or all pending if force=True)."""
+    """Dispatch due scheduled comparison jobs using atomic claim/lease ownership.
+
+    Jobs are claimed before dispatch (SKIP LOCKED on PG, atomic CAS on SQLite fallback),
+    so concurrent workers/overlapping cron runs cannot dispatch the same job. Expired
+    processing leases are reclaimable. Completion is ownership-guarded so a stale worker
+    cannot mark a reclaimed job dispatched.
+    """
+    from apps.api.src.core.webhook_claims import (
+        claim_due_jobs,
+        guarded_update_scheduled_job,
+        stable_scheduled_event_id,
+    )
+
     now = datetime.now(timezone.utc)
-    q = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.status == "pending")
-    if org_id:
-        q = q.filter(WebhookScheduledJob.org_id == org_id)
-    if not force:
-        q = q.filter(WebhookScheduledJob.scheduled_for <= now)
-    jobs = q.order_by(WebhookScheduledJob.scheduled_for.asc()).all()
+    worker_id = f"dispatcher:{secrets.token_hex(6)}"
+    claimed_jobs = claim_due_jobs(
+        db,
+        worker_id=worker_id,
+        batch_size=100,
+        lease_seconds=120,
+        now=now,
+        org_id=org_id,
+        force=force,
+    )
     dispatched: List[dict] = []
-    for job in jobs:
-        rfq = db.query(RFQ).filter(RFQ.id == job.rfq_id).first()
-        req_obj = db.query(Requirement).filter(Requirement.id == rfq.requirement_id).first() if rfq else None
-        deliv_ids = []
-        if rfq is not None:
-            deliv_ids = emit_integration_event_best_effort(
+    for claim in claimed_jobs:
+        job_id = claim["id"]
+        claim_id = claim["claim_id"]
+        lease_version = int(claim.get("lease_version") or 0)
+        job_rfq_id = claim.get("rfq_id")
+        job_org_id = claim.get("org_id")
+        job_event_type = claim.get("event_type") or "rfq.comparison_ready"
+        scheduled_for_iso = claim.get("scheduled_for")
+        try:
+            rfq = db.query(RFQ).filter(RFQ.id == job_rfq_id).first() if job_rfq_id else None
+            req_obj = db.query(Requirement).filter(Requirement.id == rfq.requirement_id).first() if rfq else None
+            deliv_ids: List[str] = []
+            if rfq is not None and job_org_id:
+                deliv_ids = emit_integration_event_best_effort(
+                    db,
+                    org_id=job_org_id,
+                    event_type=job_event_type,
+                    entity_type="rfq",
+                    entity_id=rfq.id,
+                    rfq=rfq,
+                    req_obj=req_obj,
+                    extra_data={"scheduled_job_id": job_id, "scheduled_for": scheduled_for_iso},
+                    event_id=stable_scheduled_event_id(job_id),
+                    worker_id=worker_id,
+                    raise_on_error=True,
+                )
+            finished_at = datetime.now(timezone.utc)
+            updated = guarded_update_scheduled_job(
                 db,
-                org_id=job.org_id,
-                event_type=job.event_type,
-                entity_type="rfq",
-                entity_id=rfq.id,
-                rfq=rfq,
-                req_obj=req_obj,
-                extra_data={"scheduled_job_id": job.id, "scheduled_for": job.scheduled_for.isoformat() if job.scheduled_for else None},
+                job_id,
+                claim_id=claim_id,
+                lease_version=lease_version,
+                values={
+                    "status": "dispatched",
+                    "dispatched_at": finished_at,
+                    "delivery_ids_json": json.dumps(deliv_ids),
+                    "locked_by": None,
+                    "locked_at": None,
+                    "lease_expires_at": None,
+                    "claim_id": None,
+                },
             )
-        job.status = "dispatched"
-        job.dispatched_at = now
-        job.delivery_ids_json = json.dumps(deliv_ids)
-        db.commit()
-        dispatched.append({"job_id": job.id, "rfq_id": job.rfq_id, "delivery_ids": deliv_ids, "dispatched_at": now.isoformat()})
+            if updated:
+                dispatched.append({
+                    "job_id": job_id,
+                    "rfq_id": job_rfq_id,
+                    "delivery_ids": deliv_ids,
+                    "dispatched_at": finished_at.isoformat(),
+                })
+            # stale worker lost ownership: do not overwrite newer state
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            # Failure must not mark job dispatched. Release ownership only if still ours so
+            # the job can be reclaimed/retried; stale worker must not mutate recovered state.
+            try:
+                guarded_update_scheduled_job(
+                    db,
+                    job_id,
+                    claim_id=claim_id,
+                    lease_version=lease_version,
+                    values={
+                        "status": "pending",
+                        "dispatched_at": None,
+                        "locked_by": None,
+                        "locked_at": None,
+                        "lease_expires_at": None,
+                        "claim_id": None,
+                    },
+                )
+            except Exception:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+            continue
     return dispatched

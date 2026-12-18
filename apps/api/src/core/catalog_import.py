@@ -15,6 +15,16 @@ from typing import Any, Dict, List, Optional, Tuple
 MAX_IMPORT_BYTES = 5 * 1024 * 1024  # 5 MB strict limit
 MAX_DECOMPRESSED_XML_BYTES = 20 * 1024 * 1024  # Zip-bomb guard
 MAX_IMPORT_ROWS = 1000
+MAX_SHEET_ROWS = 2000
+MAX_SHEET_COLS = 200
+MAX_CELLS = 200_000
+MAX_CELL_CHARS = 10_000
+MAX_ZIP_ENTRIES = 256
+MAX_ZIP_ENTRY_BYTES = 10 * 1024 * 1024
+MAX_ZIP_COMPRESSION_RATIO = 100
+MAX_PDF_STREAMS = 200
+MAX_SST_ITEMS = 50_000
+MAX_SST_CHARS = 2_000_000
 ALLOWED_EXTENSIONS = {"csv", "xlsx", "xls", "pdf"}
 ALLOWED_AVAIL = {"in_stock", "made_to_order", "limited", "out_of_stock"}
 
@@ -68,8 +78,37 @@ def _norm_header(h: str) -> str:
     return aliases.get(s, s)
 
 
+def _enforce_matrix_limits(rows: int, cols: int, cells: int) -> None:
+    if rows > MAX_SHEET_ROWS:
+        raise CatalogImportError("Worksheet exceeds the maximum supported row limit.", 422)
+    if cols > MAX_SHEET_COLS:
+        raise CatalogImportError("Worksheet exceeds the maximum supported column limit.", 422)
+    if cells > MAX_CELLS:
+        raise CatalogImportError("Worksheet exceeds the maximum supported cell count.", 422)
+
+
+def _reject_xml_dtd(xml_bytes: bytes) -> None:
+    lowered = xml_bytes[:4096].lower()
+    if b"<!doctype" in lowered or b"<!entity" in lowered:
+        raise CatalogImportError("XML documents with DTD or entity declarations are not permitted.", 400)
+
+
 def _rows_to_dicts(matrix: List[List[str]]) -> List[Dict[str, str]]:
-    clean = [[str(c if c is not None else "").strip() for c in r] for r in matrix if any(str(c or "").strip() for c in r)]
+    _enforce_matrix_limits(len(matrix), max((len(r) for r in matrix), default=0), sum(len(r) for r in matrix))
+    clean: List[List[str]] = []
+    for r in matrix:
+        if len(r) > MAX_SHEET_COLS:
+            raise CatalogImportError("Worksheet exceeds the maximum supported column limit.", 422)
+        row_clean = []
+        for c in r:
+            text = str(c if c is not None else "").strip()
+            if len(text) > MAX_CELL_CHARS:
+                raise CatalogImportError("Worksheet cell value exceeds the maximum supported length.", 422)
+            row_clean.append(text)
+        if any(row_clean):
+            clean.append(row_clean)
+    if len(clean) > MAX_IMPORT_ROWS + 1:
+        raise CatalogImportError(f"Uploaded file exceeds maximum allowed rows ({MAX_IMPORT_ROWS}).", 422)
     if len(clean) < 2:
         raise CatalogImportError("Uploaded file contains no data rows below header.", 422)
     headers = [_norm_header(h) for h in clean[0]]
@@ -95,8 +134,15 @@ def _parse_csv_bytes(data: bytes) -> List[Dict[str, str]]:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = data.decode("latin-1")
+    csv.field_size_limit(MAX_CELL_CHARS)
     reader = csv.reader(io.StringIO(text))
-    matrix = [row for row in reader]
+    matrix: List[List[str]] = []
+    for row in reader:
+        if len(row) > MAX_SHEET_COLS:
+            raise CatalogImportError("CSV exceeds the maximum supported column limit.", 422)
+        matrix.append(row)
+        if len(matrix) > MAX_SHEET_ROWS:
+            raise CatalogImportError("CSV exceeds the maximum supported row limit.", 422)
     return _rows_to_dicts(matrix)
 
 
@@ -115,9 +161,27 @@ def _parse_xlsx_bytes(data: bytes) -> List[Dict[str, str]]:
         raise CatalogImportError("Invalid XLSX file signature.", 400)
     try:
         with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
-            total_uncomp = sum(info.file_size for info in zf.infolist())
+            infos = zf.infolist()
+            if len(infos) > MAX_ZIP_ENTRIES:
+                raise CatalogImportError("XLSX archive contains too many entries.", 400)
+            for info in infos:
+                if getattr(info, "flag_bits", 0) & 0x1:
+                    raise CatalogImportError("Encrypted XLSX archives are not supported.", 400)
+                if info.file_size > MAX_ZIP_ENTRY_BYTES:
+                    raise CatalogImportError("XLSX archive entry exceeds safe size limit.", 400)
+            total_uncomp = sum(info.file_size for info in infos)
             if total_uncomp > MAX_DECOMPRESSED_XML_BYTES:
                 raise CatalogImportError("XLSX archive exceeds safe decompressed size limit.", 400)
+            if total_uncomp > max(1024, len(data) * MAX_ZIP_COMPRESSION_RATIO):
+                raise CatalogImportError("XLSX archive exceeds safe compression ratio limit.", 400)
+
+            def read_entry(name: str, limit: int = MAX_ZIP_ENTRY_BYTES) -> bytes:
+                with zf.open(name, "r") as handle:
+                    content = handle.read(limit + 1)
+                if len(content) > limit:
+                    raise CatalogImportError("XLSX archive entry exceeds safe size limit.", 400)
+                return content
+
             names = set(zf.namelist())
             sheet_name = None
             for candidate in ("xl/worksheets/sheet1.xml",):
@@ -132,25 +196,44 @@ def _parse_xlsx_bytes(data: bytes) -> List[Dict[str, str]]:
 
             shared: List[str] = []
             if "xl/sharedStrings.xml" in names:
-                sst_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                sst_bytes = read_entry("xl/sharedStrings.xml")
+                _reject_xml_dtd(sst_bytes)
+                sst_root = ET.fromstring(sst_bytes)
+                sst_chars = 0
                 for si in sst_root.iter():
                     if si.tag.endswith("}si") or si.tag == "si":
+                        if len(shared) >= MAX_SST_ITEMS:
+                            raise CatalogImportError("XLSX shared strings table exceeds safe limit.", 400)
                         parts = [t.text or "" for t in si.iter() if t.tag.endswith("}t") or t.tag == "t"]
-                        shared.append("".join(parts))
+                        joined = "".join(parts)
+                        sst_chars += len(joined)
+                        if sst_chars > MAX_SST_CHARS:
+                            raise CatalogImportError("XLSX shared strings table exceeds safe limit.", 400)
+                        shared.append(joined)
 
-            ws_root = ET.fromstring(zf.read(sheet_name))
+            ws_bytes = read_entry(sheet_name)
+            _reject_xml_dtd(ws_bytes)
+            ws_root = ET.fromstring(ws_bytes)
             matrix: List[List[str]] = []
+            cell_count = 0
             for row_el in ws_root.iter():
                 if not (row_el.tag.endswith("}row") or row_el.tag == "row"):
                     continue
+                if len(matrix) >= MAX_SHEET_ROWS:
+                    raise CatalogImportError("Worksheet exceeds the maximum supported row limit.", 422)
                 row_vals: Dict[int, str] = {}
                 max_col = -1
                 seq_col = 0
                 for c_el in row_el:
                     if not (c_el.tag.endswith("}c") or c_el.tag == "c"):
                         continue
+                    cell_count += 1
+                    if cell_count > MAX_CELLS:
+                        raise CatalogImportError("Worksheet exceeds the maximum supported cell count.", 422)
                     ref = c_el.attrib.get("r", "")
                     col_idx = _col_letters_to_index(ref) if ref else seq_col
+                    if col_idx < 0 or col_idx >= MAX_SHEET_COLS:
+                        raise CatalogImportError("Worksheet exceeds the maximum supported column limit.", 422)
                     seq_col = col_idx + 1
                     max_col = max(max_col, col_idx)
                     ctype = c_el.attrib.get("t", "")
@@ -226,10 +309,19 @@ def _extract_ole2_workbook_stream(data: bytes) -> bytes:
     sector_size = 1 << sector_shift
     if sector_size not in (512, 4096):
         raise CatalogImportError("Unsupported OLE2 sector size.", 400)
+    sector_count = (len(data) - 512) // sector_size
+    if sector_count <= 0:
+        raise CatalogImportError("Malformed OLE2 container.", 400)
     first_dir_sec = struct.unpack_from("<I", data, 48)[0]
-    difat = [struct.unpack_from("<i", data, 76 + i * 4)[0] for i in range(109) if struct.unpack_from("<i", data, 76 + i * 4)[0] >= 0]
+    difat: List[int] = []
+    for i in range(109):
+        val = struct.unpack_from("<i", data, 76 + i * 4)[0]
+        if val >= 0:
+            difat.append(val)
 
     def read_sec(sec: int) -> bytes:
+        if sec < 0 or sec >= sector_count:
+            raise CatalogImportError("Malformed OLE2 sector reference.", 400)
         off = 512 + sec * sector_size
         return data[off : off + sector_size]
 
@@ -237,13 +329,18 @@ def _extract_ole2_workbook_stream(data: bytes) -> bytes:
     for fsec in difat:
         sb = read_sec(fsec)
         for i in range(0, len(sb), 4):
+            if len(fat) >= 1_000_000:
+                raise CatalogImportError("OLE2 allocation table exceeds safe limit.", 400)
             fat.append(struct.unpack_from("<i", sb, i)[0])
 
     def read_chain(start_sec: int, max_bytes: Optional[int] = None) -> bytes:
         out = bytearray()
         cur = start_sec
         seen = set()
-        while cur >= 0 and cur not in seen and len(out) < MAX_DECOMPRESSED_XML_BYTES:
+        limit = MAX_DECOMPRESSED_XML_BYTES if max_bytes is None else min(max_bytes, MAX_DECOMPRESSED_XML_BYTES)
+        while cur >= 0 and cur not in seen and len(out) < limit:
+            if cur >= sector_count:
+                raise CatalogImportError("Malformed OLE2 sector chain.", 400)
             seen.add(cur)
             out.extend(read_sec(cur))
             cur = fat[cur] if cur < len(fat) else -2
@@ -269,11 +366,23 @@ def _parse_xls_bytes(data: bytes) -> List[Dict[str, str]]:
     stripped = data.lstrip()
     if stripped.startswith(b"<?xml") or stripped.startswith(b"<Workbook"):
         try:
-            root = ET.fromstring(stripped.decode("utf-8-sig", errors="replace"))
+            xml_text = stripped.decode("utf-8-sig", errors="replace")
+            lowered = xml_text[:4096].lower()
+            if "<!doctype" in lowered or "<!entity" in lowered:
+                raise CatalogImportError("XML documents with DTD or entity declarations are not permitted.", 400)
+            root = ET.fromstring(xml_text)
             matrix: List[List[str]] = []
+            cell_count = 0
             for row_el in root.iter():
                 if row_el.tag.endswith("}Row") or row_el.tag == "Row":
+                    if len(matrix) >= MAX_SHEET_ROWS:
+                        raise CatalogImportError("Worksheet exceeds the maximum supported row limit.", 422)
                     row_vals = ["".join(c.itertext()).strip() for c in row_el]
+                    if len(row_vals) > MAX_SHEET_COLS:
+                        raise CatalogImportError("Worksheet exceeds the maximum supported column limit.", 422)
+                    cell_count += len(row_vals)
+                    if cell_count > MAX_CELLS:
+                        raise CatalogImportError("Worksheet exceeds the maximum supported cell count.", 422)
                     if any(row_vals):
                         matrix.append(row_vals)
             return _rows_to_dicts(matrix)
@@ -284,7 +393,18 @@ def _parse_xls_bytes(data: bytes) -> List[Dict[str, str]]:
 
     stream = _extract_ole2_workbook_stream(data)
     sst: List[str] = []
+    sst_chars = 0
     cells: Dict[Tuple[int, int], str] = {}
+
+    def put_cell(r: int, c: int, value: str) -> None:
+        if r < 0 or r >= MAX_SHEET_ROWS or c < 0 or c >= MAX_SHEET_COLS:
+            raise CatalogImportError("Worksheet exceeds the maximum supported dimensions.", 422)
+        if len(str(value)) > MAX_CELL_CHARS:
+            raise CatalogImportError("Worksheet cell value exceeds the maximum supported length.", 422)
+        if (r, c) not in cells and len(cells) >= MAX_CELLS:
+            raise CatalogImportError("Worksheet exceeds the maximum supported cell count.", 422)
+        cells[(r, c)] = value
+
     pos = 0
     while pos + 4 <= len(stream):
         rec_id, rec_len = struct.unpack_from("<HH", stream, pos)
@@ -295,33 +415,36 @@ def _parse_xls_bytes(data: bytes) -> List[Dict[str, str]]:
             if len(payload) >= 8:
                 total_unique = struct.unpack_from("<I", payload, 4)[0]
                 p = 8
-                for _ in range(min(total_unique, 10000)):
+                for _ in range(min(total_unique, MAX_SST_ITEMS)):
                     if p >= len(payload):
                         break
                     txt, p = _decode_biff8_string(payload, p, two_byte_len=True)
+                    sst_chars += len(txt)
+                    if sst_chars > MAX_SST_CHARS:
+                        raise CatalogImportError("XLS shared strings table exceeds safe limit.", 400)
                     sst.append(txt)
         elif rec_id == 0x00FD and len(payload) >= 10:  # LABELSST
             r, c, _, idx = struct.unpack_from("<HHHI", payload, 0)
             if 0 <= idx < len(sst):
-                cells[(r, c)] = sst[idx]
+                put_cell(r, c, sst[idx])
         elif rec_id == 0x0204 and len(payload) >= 8:  # LABEL
             r, c, _ = struct.unpack_from("<HHH", payload, 0)
             txt, _ = _decode_biff8_string(payload, 6, two_byte_len=True)
-            cells[(r, c)] = txt
+            put_cell(r, c, txt)
         elif rec_id == 0x0203 and len(payload) >= 14:  # NUMBER
             r, c, _, num = struct.unpack_from("<HHHd", payload, 0)
-            cells[(r, c)] = str(int(num) if num.is_integer() else round(num, 4))
+            put_cell(r, c, str(int(num) if num.is_integer() else round(num, 4)))
         elif rec_id == 0x027E and len(payload) >= 10:  # RK
             r, c, _, rk = struct.unpack_from("<HHHi", payload, 0)
             val = _decode_rk(rk)
-            cells[(r, c)] = str(int(val) if val.is_integer() else round(val, 4))
+            put_cell(r, c, str(int(val) if val.is_integer() else round(val, 4)))
         elif rec_id == 0x00BD and len(payload) >= 6:  # MULRK
             r, c_first = struct.unpack_from("<HH", payload, 0)
             n = (len(payload) - 6) // 6
             for i in range(n):
                 _, rk = struct.unpack_from("<Hi", payload, 4 + i * 6)
                 val = _decode_rk(rk)
-                cells[(r, c_first + i)] = str(int(val) if val.is_integer() else round(val, 4))
+                put_cell(r, c_first + i, str(int(val) if val.is_integer() else round(val, 4)))
 
     if not cells:
         raise CatalogImportError("XLS workbook yielded no extractable cells.", 422)
@@ -340,13 +463,33 @@ def _extract_pdf_text_lines(data: bytes) -> List[str]:
     chunks: List[str] = []
     # Collect raw uncompressed text and zlib-compressed content streams
     streams = re.findall(rb"stream\r?\n(.*?)\r?\nendstream", data, flags=re.S)
+    if len(streams) > MAX_PDF_STREAMS:
+        raise CatalogImportError("PDF contains too many content streams.", 422)
+    total_decoded = 0
     for st in streams:
         decoded_bytes = st
         if len(st) > 2 and st[0] == 0x78:
             try:
-                decoded_bytes = zlib.decompress(st)
+                decomp = zlib.decompressobj()
+                remaining = MAX_DECOMPRESSED_XML_BYTES - total_decoded
+                if remaining <= 0:
+                    raise CatalogImportError("PDF content exceeds safe decompressed size limit.", 400)
+                out = decomp.decompress(st, remaining + 1)
+                if len(out) > remaining or decomp.unconsumed_tail:
+                    raise CatalogImportError("PDF content exceeds safe decompressed size limit.", 400)
+                if not decomp.eof:
+                    tail = decomp.flush()
+                    if len(out) + len(tail) > remaining:
+                        raise CatalogImportError("PDF content exceeds safe decompressed size limit.", 400)
+                    out += tail
+                decoded_bytes = out
+            except CatalogImportError:
+                raise
             except Exception:
-                pass
+                decoded_bytes = st
+        total_decoded += len(decoded_bytes)
+        if total_decoded > MAX_DECOMPRESSED_XML_BYTES:
+            raise CatalogImportError("PDF content exceeds safe decompressed size limit.", 400)
         chunks.append(decoded_bytes.decode("latin-1", errors="ignore"))
     if not chunks:
         chunks.append(data.decode("latin-1", errors="ignore"))
@@ -402,13 +545,18 @@ def parse_uploaded_catalog_file(filename: str, data: bytes) -> Tuple[str, List[D
     if len(data) > MAX_IMPORT_BYTES:
         raise CatalogImportError(f"File exceeds maximum allowed size of {MAX_IMPORT_BYTES // (1024 * 1024)} MB.", 413)
 
-    if ext == "csv":
-        return ext, _parse_csv_bytes(data)
-    if ext == "xlsx":
-        return ext, _parse_xlsx_bytes(data)
-    if ext == "xls":
-        return ext, _parse_xls_bytes(data)
-    return ext, _parse_pdf_bytes(data)
+    try:
+        if ext == "csv":
+            return ext, _parse_csv_bytes(data)
+        if ext == "xlsx":
+            return ext, _parse_xlsx_bytes(data)
+        if ext == "xls":
+            return ext, _parse_xls_bytes(data)
+        return ext, _parse_pdf_bytes(data)
+    except CatalogImportError:
+        raise
+    except Exception:
+        raise CatalogImportError("Could not safely parse the uploaded file.", 422)
 
 
 def validate_and_normalize_import_row(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:

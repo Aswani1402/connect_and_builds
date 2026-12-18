@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbConfigured, sqlOne } from "@/lib/neon";
-import { verifyToken } from "@/lib/server-auth";
+import { roleMatchesOrgType, verifyToken } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -36,12 +36,17 @@ export async function POST(request: NextRequest) {
     }
     // Bump token_version — invalidates this token and all others for this user.
     await sqlOne(
-      `UPDATE users SET token_version = COALESCE(token_version, 0) + 1, updated_at = now() WHERE id = $1`,
+      `UPDATE users SET token_version = COALESCE(token_version, 0) + 1, updated_at = now()
+       WHERE id = $1 AND is_active = true
+         AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = users.org_id AND o.is_active = true)`,
       [payload.sub]
     );
     return NextResponse.json({ ok: true, message: "Logged out successfully." });
   } catch (error: any) {
-    return NextResponse.json({ detail: error?.message || "Logout error." }, { status: 500 });
+    if (error?.name === "SigningConfigError" || error?.message?.includes("signing secret")) {
+      return NextResponse.json({ detail: "Server signing configuration error." }, { status: 500 });
+    }
+    return NextResponse.json({ detail: "Logout error." }, { status: 500 });
   }
 }
 
@@ -62,12 +67,21 @@ export async function GET(request: NextRequest) {
     const user = await sqlOne<any>(
       `select u.id, u.email, u.full_name, u.role, u.org_id, u.token_version,
               o.name as org_name, o.org_type
-       from users u left join organizations o on o.id = u.org_id
-       where u.id = $1 and u.is_active = true`,
+       from users u join organizations o on o.id = u.org_id
+       where u.id = $1 and u.is_active = true and o.is_active = true`,
       [payload.sub]
     );
     if (!user) {
       return NextResponse.json({ detail: "User not found or deactivated." }, { status: 404 });
+    }
+    if (!user.org_type || !roleMatchesOrgType(user.role, user.org_type)) {
+      return NextResponse.json({ detail: "User not found or deactivated." }, { status: 404 });
+    }
+    if (payload.org_id !== undefined && String(payload.org_id) !== String(user.org_id)) {
+      return NextResponse.json({ detail: "Invalid or expired token." }, { status: 401 });
+    }
+    if (payload.role !== undefined && String(payload.role) !== String(user.role)) {
+      return NextResponse.json({ detail: "Invalid or expired token." }, { status: 401 });
     }
     // Verify token_version matches (supports logout invalidation).
     const claimVersion = Number(payload.tv || 0);
@@ -86,9 +100,9 @@ export async function GET(request: NextRequest) {
       token_version: currentVersion,
     });
   } catch (error: any) {
-    if (error?.message?.includes("signing secret")) {
+    if (error?.name === "SigningConfigError" || error?.message?.includes("signing secret")) {
       return NextResponse.json({ detail: "Server signing configuration error." }, { status: 500 });
     }
-    return NextResponse.json({ detail: error?.message || "Session error." }, { status: 500 });
+    return NextResponse.json({ detail: "Session error." }, { status: 500 });
   }
 }

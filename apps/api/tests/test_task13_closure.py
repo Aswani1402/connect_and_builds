@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from apps.api.src.main import app
 from apps.api.src.core.units import convert_quantity, normalize_unit, units_compatible
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -174,7 +175,7 @@ def test_vendor_service_listing_lifecycle_and_catalogue():
 
     reg = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"svc_vendor_{uuid.uuid4().hex[:8]}@example.com",
             "password": "VendorPass@2026",
             "full_name": "Service Vendor Manager",
@@ -184,7 +185,7 @@ def test_vendor_service_listing_lifecycle_and_catalogue():
             "pincode": "629001",
             "address": "1 Service Road",
             "org_type": "vendor",
-        },
+        }),
     )
     assert reg.status_code == 200, reg.text
     vendor_h = {"Authorization": f"Bearer {reg.json()['access_token']}"}

@@ -27,6 +27,48 @@ class AdminTwoFactorChallenge(Base, TimestampMixin):
     delivery_status = Column(String(32), nullable=False, default="mock_sent")
 
 
+class AuthHandoff(Base, TimestampMixin):
+    __tablename__ = "auth_handoffs"
+
+    id = Column(String(32), primary_key=True, default=lambda: generate_ulid("aho"))
+    code_hash = Column(String(128), unique=True, nullable=False, index=True)
+    payload_ciphertext = Column(Text, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    consumed_at = Column(DateTime, nullable=True)
+
+
+class AuthOtpCode(Base, TimestampMixin):
+    __tablename__ = "auth_otp_codes"
+
+    id = Column(String(32), primary_key=True, default=lambda: generate_ulid("aot"))
+    phone = Column(String(20), nullable=False)
+    purpose = Column(String(50), nullable=False, default="registration")
+    code_hash = Column(String(128), nullable=False)
+    attempts = Column(Integer, default=0, nullable=False)
+    max_attempts = Column(Integer, default=5, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    consumed_at = Column(DateTime, nullable=True)
+    delivery_status = Column(String(32), default="queued", nullable=False)
+    requested_ip = Column(String(64), nullable=True)
+
+    __table_args__ = (
+        Index("ix_auth_otp_codes_phone_purpose", "phone", "purpose"),
+    )
+
+
+class AuthOtpEvent(Base, TimestampMixin):
+    __tablename__ = "auth_otp_events"
+
+    id = Column(String(32), primary_key=True, default=lambda: generate_ulid("aoe"))
+    phone = Column(String(20), nullable=False)
+    purpose = Column(String(50), nullable=False, default="registration")
+    ip_address = Column(String(64), nullable=True)
+
+    __table_args__ = (
+        Index("ix_auth_otp_events_phone_created", "phone", "created_at"),
+    )
+
+
 class VendorContactEnquiry(Base, TimestampMixin):
     __tablename__ = "vendor_contact_enquiries"
 

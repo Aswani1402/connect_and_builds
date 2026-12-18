@@ -4,7 +4,14 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
 
-type AdminTab = "overview" | "verifications" | "listings" | "vendors" | "mappings" | "duplicates" | "builders" | "materials" | "audit_logs" | "whatsapp" | "users" | "orgs";
+type AdminTab = "overview" | "verifications" | "listings" | "vendors" | "mappings" | "duplicates" | "builders" | "integrations" | "materials" | "audit_logs" | "whatsapp" | "users" | "orgs";
+
+function formatAdminDate(value: any): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
+}
 
 export default function AdminConsolePage() {
   const [activeTab, setActiveTab] = useState<AdminTab>("overview");
@@ -17,6 +24,7 @@ export default function AdminConsolePage() {
   const [mappingsList, setMappingsList] = useState<any[]>([]);
   const [duplicatesList, setDuplicatesList] = useState<any[]>([]);
   const [buildersList, setBuildersList] = useState<any[]>([]);
+  const [integrationsList, setIntegrationsList] = useState<any[]>([]);
   const [categoriesList, setCategoriesList] = useState<any[]>([]);
   const [waProvider, setWaProvider] = useState<any>(null);
   const [waTemplates, setWaTemplates] = useState<any[]>([]);
@@ -48,7 +56,7 @@ export default function AdminConsolePage() {
   const loadAdminData = async (token: string) => {
     try {
       const authHeaders = { Authorization: `Bearer ${token}` };
-      const [ov, verifs, pListings, logs, vends, maps, dups, blds, cats, waProv, waTpl, waMsgs, usrs, orgs] = await Promise.all([
+      const [ov, verifs, pListings, logs, vends, maps, dups, blds, cats, waProv, waTpl, waMsgs, usrs, orgs, intgs] = await Promise.all([
         fetchApi<any>("/admin/overview", { headers: authHeaders }).catch(() => null),
         fetchApi<any>("/admin/verifications", { headers: authHeaders }).catch(() => []),
         fetchApi<any>("/admin/listings?status=pending_review&limit=100", { headers: authHeaders }).catch(() => ({ listings: [] })),
@@ -63,6 +71,7 @@ export default function AdminConsolePage() {
         fetchApi<any>("/notifications/whatsapp/messages?limit=100", { headers: authHeaders }).catch(() => []),
         fetchApi<any>("/admin/users", { headers: authHeaders }).catch(() => ({ users: [] })),
         fetchApi<any>("/admin/organizations", { headers: authHeaders }).catch(() => ({ organizations: [] })),
+        fetchApi<any>("/admin/integrations", { headers: authHeaders }).catch(() => ({ integrations: [] })),
       ]);
 
       setOverview(ov);
@@ -73,6 +82,7 @@ export default function AdminConsolePage() {
       setMappingsList(maps?.mappings || []);
       setDuplicatesList(dups?.vendors || []);
       setBuildersList(blds || []);
+      setIntegrationsList(intgs?.integrations || []);
       setCategoriesList(cats || []);
       setWaProvider(waProv);
       setWaTemplates(waTpl || []);
@@ -374,7 +384,7 @@ export default function AdminConsolePage() {
             Platform Admin Console
           </h1>
           <p className="text-xs font-bold text-[#2C2624]">
-            Kanyakumari District B2B Construction Marketplace &bull; Full Catalog & User Oversight
+            Connect and Builds B2B Construction Procurement Marketplace &bull; Full Catalog &amp; User Oversight
           </p>
         </div>
 
@@ -413,6 +423,7 @@ export default function AdminConsolePage() {
           { id: "mappings", label: `🔗 Mapping Queue (${mappingsList.length})` },
           { id: "duplicates", label: `⚠️ Duplicate Review (${duplicatesList.length})` },
           { id: "builders", label: `🏗️ Builders (${buildersList.length})` },
+          { id: "integrations", label: `🔌 Integrations (${integrationsList.length})` },
           { id: "users", label: `👥 Users (${usersList.length})` },
           { id: "orgs", label: `🏢 Organisations (${orgsList.length})` },
           { id: "materials", label: "📦 Add / Manage Material" },
@@ -648,7 +659,7 @@ export default function AdminConsolePage() {
           <div className="flex justify-between items-center border-b-2 border-[#2C2624] pb-3">
             <div>
               <h3 className="text-base font-black uppercase text-[#2C2624]">Local Supplier Directory &amp; Verification</h3>
-              <p className="text-xs text-[#2C2624] font-bold">Manage vendor verification status across Kanyakumari District towns</p>
+              <p className="text-xs text-[#2C2624] font-bold">Manage vendor verification status across listed towns and cities</p>
             </div>
             <span className="text-xs font-black bg-[#B94D24] text-white px-2.5 py-1 border-2 border-[#2C2624]">
               Total: {vendorsList.length}
@@ -748,6 +759,83 @@ export default function AdminConsolePage() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* TAB: BUILDER API INTEGRATIONS */}
+      {activeTab === "integrations" && (
+        <div className="bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] overflow-hidden p-6 space-y-4">
+          <div className="border-b-2 border-[#2C2624] pb-3 flex flex-wrap justify-between items-center gap-2">
+            <div>
+              <h3 className="text-base font-black uppercase text-[#2C2624]">Builder API Integrations</h3>
+              <p className="text-xs text-[#2C2624] font-bold">
+                Connection status and delivery health for builder integrations. API keys and webhook signing secrets are never shown here.
+              </p>
+            </div>
+            <span className="text-xs font-black bg-[#2C2624] text-white px-2.5 py-1 border-2 border-[#2C2624]">
+              Total: {integrationsList.length}
+            </span>
+          </div>
+
+          {integrationsList.length === 0 ? (
+            <p className="text-xs font-bold text-[#2C2624]/80 border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
+              No builder integrations have been configured yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y-2 divide-black text-left text-xs">
+                <thead className="bg-[#FEF7EC] text-[#2C2624] font-black uppercase tracking-wider">
+                  <tr>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Builder Name</th>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Integration Identifier</th>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Status</th>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Created</th>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Last Activity</th>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Last Successful Request</th>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Last Successful Webhook</th>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Failed / Retrying Deliveries</th>
+                    <th className="px-4 py-2.5">Active</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y border-[#2C2624] font-bold text-[#2C2624]">
+                  {integrationsList.map((intg: any) => (
+                    <tr key={intg.integration_id} className="hover:bg-[#FEF7EC] align-top">
+                      <td className="px-4 py-3 font-black border-r border-[#2C2624]">
+                        {intg.builder_name}
+                        {intg.display_name ? (
+                          <div className="text-[10px] font-bold text-[#2C2624]/70">{intg.display_name}</div>
+                        ) : null}
+                      </td>
+                      <td className="px-4 py-3 font-mono border-r border-[#2C2624]">
+                        {intg.integration_identifier}
+                        <div className="text-[10px] text-[#2C2624]/60">{intg.integration_id}</div>
+                      </td>
+                      <td className="px-4 py-3 border-r border-[#2C2624]">
+                        <span
+                          className={`inline-block border border-[#2C2624] px-2 py-0.5 text-[10px] font-black uppercase ${
+                            intg.connection_status === "connected" ? "bg-[#15803D] text-white" : "bg-[#FEF7EC] text-[#2C2624]"
+                          }`}
+                        >
+                          {intg.connection_status === "connected" ? "Connected" : "Disconnected"}
+                        </span>
+                        <div className="mt-1 text-[10px] font-bold text-[#2C2624]/70">
+                          API key: {String(intg.api_key_status || "").replace(/_/g, " ")} • Webhook: {String(intg.webhook_status || "").replace(/_/g, " ")}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 border-r border-[#2C2624]">{formatAdminDate(intg.created_at)}</td>
+                      <td className="px-4 py-3 border-r border-[#2C2624]">{formatAdminDate(intg.last_activity)}</td>
+                      <td className="px-4 py-3 border-r border-[#2C2624]">{formatAdminDate(intg.last_successful_api_request)}</td>
+                      <td className="px-4 py-3 border-r border-[#2C2624]">{formatAdminDate(intg.last_successful_webhook_delivery)}</td>
+                      <td className="px-4 py-3 border-r border-[#2C2624] font-mono">
+                        {intg.failed_delivery_count ?? 0}
+                      </td>
+                      <td className="px-4 py-3 uppercase">{intg.is_active ? "Active" : "Inactive"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

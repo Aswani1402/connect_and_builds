@@ -1,6 +1,13 @@
 from packages.db.models.base import Base, TimestampMixin, generate_ulid
 from packages.db.models.auth_org import Organization, User, AuditLog
-from packages.db.models.security import PasswordResetToken, AdminTwoFactorChallenge, VendorContactEnquiry
+from packages.db.models.security import (
+    PasswordResetToken,
+    AdminTwoFactorChallenge,
+    VendorContactEnquiry,
+    AuthHandoff,
+    AuthOtpCode,
+    AuthOtpEvent,
+)
 from packages.db.models.catalogue import Category, Subcategory, Material, MaterialAlias, ServiceCategory, Service
 from packages.db.models.vendor import (
     Vendor, VendorAlias, VendorCategoryMapping, VendorVerification,
@@ -39,6 +46,9 @@ __all__ = [
     "PasswordResetToken",
     "AdminTwoFactorChallenge",
     "VendorContactEnquiry",
+    "AuthHandoff",
+    "AuthOtpCode",
+    "AuthOtpEvent",
     "Category",
     "Subcategory",
     "Material",

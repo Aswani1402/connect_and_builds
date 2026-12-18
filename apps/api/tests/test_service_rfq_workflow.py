@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from apps.api.src.main import app
 from packages.db.models import Service, ServiceCategory, Vendor, VendorServiceMapping
 from packages.db.session import SessionLocal
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -98,7 +99,7 @@ def test_service_rfq_workflow_and_provider_separation():
     buyer_email = f"b_svc_{suf}@example.com"
     reg = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": buyer_email,
             "password": "BuilderPass@2026",
             "full_name": "Service Buyer",
@@ -108,7 +109,7 @@ def test_service_rfq_workflow_and_provider_separation():
             "pincode": "629001",
             "address": "15 Water Tank Road",
             "org_type": "builder",
-        },
+        }),
     )
     assert reg.status_code == 200, reg.text
     buyer_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}

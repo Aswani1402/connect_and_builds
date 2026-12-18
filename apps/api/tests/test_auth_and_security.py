@@ -6,6 +6,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 import pytest
 from fastapi.testclient import TestClient
 from apps.api.src.main import app
+from apps.api.tests.security_test_helpers import registration_payload, _fresh_registration_otp_proof
 
 client = TestClient(app)
 
@@ -28,15 +29,17 @@ def test_user_registration_and_duplicate_prevention():
         "role": "buyer"
     }
     # 1. First registration
-    resp1 = client.post("/api/v1/auth/register", json=payload)
+    resp1 = client.post("/api/v1/auth/register", json=registration_payload(payload))
     assert resp1.status_code == 200
     assert resp1.json()["email"] == unique_email
     assert "access_token" in resp1.json()
 
     # 2. Duplicate registration attempt with same email must fail
-    resp2 = client.post("/api/v1/auth/register", json=payload)
+    resp2 = client.post("/api/v1/auth/register", json=registration_payload(payload))
     assert resp2.status_code == 400
-    assert "already registered" in resp2.json()["detail"]
+    detail = resp2.json()["detail"].lower()
+    assert "already registered" not in detail
+    assert "unable to complete registration" in detail
 
 def test_cross_tenant_access_isolation():
     """
@@ -46,27 +49,27 @@ def test_cross_tenant_access_isolation():
     import uuid
     # Register Tenant A
     org_a_email = f"buyer_a_{uuid.uuid4().hex[:6]}@orga.com"
-    res_a = client.post("/api/v1/auth/register", json={
+    res_a = client.post("/api/v1/auth/register", json=registration_payload({
         "email": org_a_email,
         "password": "Pass@OrgA2026",
         "full_name": "Tenant A Buyer",
         "org_name": f"Org A Construction {uuid.uuid4().hex[:4]}",
         "org_type": "builder",
         "role": "buyer"
-    }).json()
+    })).json()
     token_a = res_a["access_token"]
     headers_a = {"Authorization": f"Bearer {token_a}"}
 
     # Register Tenant B
     org_b_email = f"buyer_b_{uuid.uuid4().hex[:6]}@orgb.com"
-    res_b = client.post("/api/v1/auth/register", json={
+    res_b = client.post("/api/v1/auth/register", json=registration_payload({
         "email": org_b_email,
         "password": "Pass@OrgB2026",
         "full_name": "Tenant B Buyer",
         "org_name": f"Org B Construction {uuid.uuid4().hex[:4]}",
         "org_type": "builder",
         "role": "buyer"
-    }).json()
+    })).json()
     token_b = res_b["access_token"]
     headers_b = {"Authorization": f"Bearer {token_b}"}
 
@@ -109,27 +112,33 @@ def test_admin_registration_forbidden():
         "org_type": "admin",
         "role": "admin"
     }
-    resp = client.post("/api/v1/auth/register", json=payload)
+    resp = client.post("/api/v1/auth/register", json=registration_payload(payload))
     assert resp.status_code == 403
     assert "Public admin registration is not permitted" in resp.json()["detail"]
 
 def test_registration_without_phone_or_org_name():
     """
-    Verify builder can register with only full_name, email, password, org_type (no phone or org_name required).
+    Registration now requires a verified mobile number; org_name remains optional.
     """
     import uuid
     builder_email = f"builder_{uuid.uuid4().hex[:6]}@example.com"
-    payload = {
+    base_payload = {
         "email": builder_email,
         "password": "BuilderPassword@2026",
         "full_name": "Muthu Kumar",
-        "org_type": "builder"
+        "org_type": "builder",
     }
+    no_phone = client.post("/api/v1/auth/register", json=base_payload)
+    assert no_phone.status_code == 400
+    assert "verified mobile number" in no_phone.json()["detail"].lower()
+
+    payload = dict(base_payload)
+    payload["phone"] = "9842100011"
+    payload["otp_proof"] = _fresh_registration_otp_proof(payload["phone"])
     resp = client.post("/api/v1/auth/register", json=payload)
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["email"] == builder_email
     assert data["role"] == "buyer"
     assert "Muthu Kumar's Builder Group" in data["org_name"]
     assert "access_token" in data
-

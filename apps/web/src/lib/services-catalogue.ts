@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { num, sql, sqlOne } from "@/lib/neon";
+import { serializePublicVendorMatch } from "@/lib/public-vendor";
 import {
   fallbackServiceCategories,
   fallbackServices,
@@ -243,7 +244,7 @@ export async function getServiceVendors(req: NextRequest, serviceRef: string) {
       service_area: r.service_area || `${r.town}, ${r.district}`,
       mapping_status: r.mapping_status,
       match_types: [matchType],
-      explanations: [`${matchType === "verified_mapping" ? "Verified" : "Candidate"} provider for ${svc.name} (${r.mapping_source || "directory"})`],
+      explanations: [`${matchType === "verified_mapping" ? "Verified" : "Candidate"} provider for ${svc.name}`],
     });
   }
 
@@ -318,22 +319,13 @@ export async function getServiceVendors(req: NextRequest, serviceRef: string) {
     else candidateCount++;
 
     results.push({
-      vendor_id: v.id,
-      name: v.name,
-      town: v.town,
-      district: v.district,
-      state: v.state,
-      pincode: v.pincode,
-      verification_status: v.verification_status,
-      is_verified: Boolean(v.is_verified),
-      products_summary: v.products_summary,
+      ...serializePublicVendorMatch(v),
       service_unit: entry.service_unit,
       service_area: entry.service_area,
       mapping_status: entry.mapping_status,
       match_type: entry.match_types[0],
       match_types: entry.match_types,
       match_explanation: entry.explanations.join("; "),
-      phone_masked: v.is_verified ? v.phone : String(v.phone || "").slice(0, 4) + "******",
     });
   }
 

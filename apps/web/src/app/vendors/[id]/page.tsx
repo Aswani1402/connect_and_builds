@@ -17,7 +17,7 @@ export default function VendorDetailPage() {
   const [claimOpen, setClaimOpen] = useState<boolean>(false);
   const [claimName, setClaimName] = useState<string>("");
   const [claimPhone, setClaimPhone] = useState<string>("");
-  const [claimConsent, setClaimConsent] = useState<boolean>(true);
+  const [claimConsent, setClaimConsent] = useState<boolean>(false);
   const [claimedSuccess, setClaimedSuccess] = useState<boolean>(false);
   const [authToken, setAuthToken] = useState<string>("");
   const [canClaimAuth, setCanClaimAuth] = useState<boolean>(false);
@@ -108,7 +108,7 @@ export default function VendorDetailPage() {
               {vendor.name}
             </h1>
             <p className="text-sm font-bold text-[#2C2624]/70 mt-1">
-              {vendor.town}, Kanyakumari District • PIN {vendor.pincode}
+              {[vendor.town, vendor.district, vendor.state].filter(Boolean).join(", ") || "India"}{vendor.pincode ? ` • PIN ${vendor.pincode}` : ""}
             </p>
           </div>
           {vendor.is_verified ? (

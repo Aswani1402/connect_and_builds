@@ -1,7 +1,16 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import secrets
 from sqlalchemy import Column, String, BigInteger, Integer, ForeignKey, Text, Date, Index, DateTime
 from sqlalchemy.orm import relationship
 from packages.db.models.base import Base, TimestampMixin, generate_ulid
+
+
+def _new_invitation_token_nonce() -> str:
+    return secrets.token_hex(32)
+
+
+def _default_invitation_token_expiry() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(days=30)
 
 class Project(Base, TimestampMixin):
     __tablename__ = "projects"
@@ -108,6 +117,9 @@ class RFQVendorInvitation(Base, TimestampMixin):
     status = Column(String(50), default="invited", nullable=False) # invited, viewed, quoted, declined
     first_opened_at = Column(DateTime, nullable=True)
     first_responded_at = Column(DateTime, nullable=True)
+    token_nonce = Column(String(128), nullable=False, default=_new_invitation_token_nonce)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    token_expires_at = Column(DateTime(timezone=True), nullable=False, default=_default_invitation_token_expiry)
 
     rfq = relationship("RFQ", back_populates="invitations")
     vendor = relationship("Vendor")

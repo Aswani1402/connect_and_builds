@@ -583,7 +583,7 @@ export default function VendorCatalogManager({ token }: VendorCatalogManagerProp
                   type="text"
                   value={form.delivery_locations}
                   onChange={(e) => setForm({ ...form, delivery_locations: e.target.value })}
-                  placeholder="Nagercoil, Marthandam, Thuckalay, Kanyakumari"
+                  placeholder="Coimbatore, Chennai, Bengaluru, Kochi"
                   className="w-full bg-white border-2 border-[#2C2624] p-2 text-xs font-bold"
                 />
               </div>

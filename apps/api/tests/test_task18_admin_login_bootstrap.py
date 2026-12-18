@@ -11,6 +11,7 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 
 from fastapi.testclient import TestClient
+from apps.api.tests.security_test_helpers import registration_payload
 from apps.api.src.main import app
 from packages.db.session import SessionLocal
 from packages.db.models import User, Organization
@@ -169,13 +170,13 @@ def test_non_admin_cannot_access_admin_endpoints():
     # Register a normal builder account (admin registration is blocked).
     b = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": "task18.nonadmin@nanjilbuilds.in",
             "password": "NonAdmin@2026",
             "full_name": "Task18 Non Admin",
             "phone": "9840000009",
             "org_type": "builder",
-        },
+        }),
     )
     assert b.status_code == 200, b.text
     b_h = {"Authorization": f"Bearer {b.json()['access_token']}"}

@@ -4,11 +4,42 @@ import Link from "next/link";
 import TopNav from "@/components/navigation/TopNav";
 import SiteFooter from "@/components/layout/SiteFooter";
 
+const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://connectandbuilds.vercel.app";
+
 export const metadata = {
-  title: "NanjilBuilds.in — Construction Materials, Services & Procurement Platform",
-  description: "B2B construction marketplace, materials directory, services, and procurement platform for Kanyakumari District.",
+  metadataBase: new URL(SITE_URL),
+  title: "Connect and Builds — Construction Procurement Platform",
+  description: "Nationwide B2B construction procurement platform for builders and suppliers: materials catalogue, services, RFQs, quotations and purchase orders.",
+  manifest: "/site.webmanifest",
   icons: {
-    icon: "/icon.svg",
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/favicon-16x16.png", type: "image/png", sizes: "16x16" },
+      { url: "/favicon-32x32.png", type: "image/png", sizes: "32x32" },
+      { url: "/favicon-48x48.png", type: "image/png", sizes: "48x48" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
+  openGraph: {
+    type: "website",
+    locale: "en_IN",
+    url: SITE_URL,
+    siteName: "Connect and Builds",
+    title: "Connect and Builds — Connect • Construct • Grow",
+    description: "B2B construction materials, services, vendor directory and procurement: RFQs, quotations, side-by-side comparison and purchase orders.",
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: "Connect and Builds — Connect • Construct • Grow" }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Connect and Builds — Construction Procurement",
+    description: "Connect • Construct • Grow. Materials, services, vendors, RFQs and purchase orders in one procurement workspace.",
+    images: ["/og.png"],
+  },
+  appleWebApp: {
+    capable: true,
+    title: "Connect and Builds",
+    statusBarStyle: "black-translucent",
   },
 };
 

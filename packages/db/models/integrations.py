@@ -73,6 +73,12 @@ class WebhookDelivery(Base, TimestampMixin):
     last_error = Column(Text, nullable=True)
     next_retry_at = Column(DateTime, nullable=True, index=True)
     delivered_at = Column(DateTime, nullable=True)
+    # 28H-A atomic cross-worker claiming / lease. Additive; nullable/defaulted for legacy rows.
+    claim_id = Column(String(64), nullable=True, index=True)
+    locked_by = Column(String(64), nullable=True)
+    locked_at = Column(DateTime, nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True, index=True)
+    lease_version = Column(Integer, nullable=False, server_default="0", default=0)
 
 
 class InboundIdempotencyRecord(Base, TimestampMixin):
@@ -226,6 +232,12 @@ class WebhookScheduledJob(Base, TimestampMixin):
     status = Column(String(32), default="pending", nullable=False) # pending | dispatched | cancelled
     dispatched_at = Column(DateTime(timezone=True), nullable=True)
     delivery_ids_json = Column(Text, nullable=True)
+    # 28H-A atomic claim / lease for the scheduled-job dispatcher (same queue semantics).
+    claim_id = Column(String(64), nullable=True, index=True)
+    locked_by = Column(String(64), nullable=True)
+    locked_at = Column(DateTime, nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True, index=True)
+    lease_version = Column(Integer, nullable=False, server_default="0", default=0)
 
     __table_args__ = (
         Index("ix_wh_sched_intg_rfq", "integration_id", "rfq_id", "event_type"),

@@ -1,7 +1,7 @@
 """Official WhatsApp Cloud API foundation.
 
 This module provides the provider abstraction, consent ledger, OTP lifecycle and
-template registry used by NanjilBuilds notifications.
+template registry used by Connect and Builds notifications.
 
 Safety contract (Task 12C Batch 8):
 - The default provider is ``mock``. No network call is ever made unless
@@ -42,8 +42,22 @@ from packages.db.models import (
 DEFAULT_LANGUAGE = "en"
 DEFAULT_CONSENT_VERSION = "2026-12"
 OTP_PURPOSE_PHONE_VERIFICATION = "phone_verification"
+OTP_PURPOSE_REGISTRATION = "registration"
 OTP_TTL_MINUTES = 10
 OTP_MAX_ATTEMPTS = 5
+OTP_RATE_WINDOW_SECONDS = 900
+OTP_RATE_MAX_SENDS = 5
+OTP_RESEND_COOLDOWN_SECONDS = 5
+
+
+def _is_production_env() -> bool:
+    raw = (
+        os.getenv("ENVIRONMENT")
+        or os.getenv("VERCEL_ENV")
+        or os.getenv("VERCEL_TARGET_ENV")
+        or ""
+    ).strip().lower()
+    return raw in {"production", "prod"}
 
 # Templates are seeded lazily so the schema stays usable in tests that never
 # touch notifications. ``meta_template_name`` is what must be approved in Meta
@@ -53,7 +67,7 @@ DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
         "name": "otp_verification",
         "display_name": "Phone Verification OTP",
         "category": "authentication",
-        "body_template": "Your NanjilBuilds verification code is {{code}}. It expires in {{minutes}} minutes. Do not share this code.",
+        "body_template": "Your Connect and Builds verification code is {{code}}. It expires in {{minutes}} minutes. Do not share this code.",
         "variables_json": '["code", "minutes"]',
         "meta_template_name": "nanjil_otp_verification",
     },
@@ -77,7 +91,7 @@ DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
         "name": "rfq_comparison_ready",
         "display_name": "RFQ Comparison Ready",
         "category": "utility",
-        "body_template": "Comparison for {{rfq_title}} is ready. {{quotes_count}} quotes were received. Review the comparison in your NanjilBuilds portal.",
+        "body_template": "Comparison for {{rfq_title}} is ready. {{quotes_count}} quotes were received. Review the comparison in your Connect and Builds portal.",
         "variables_json": '["rfq_title", "quotes_count"]',
         "meta_template_name": "nanjil_rfq_comparison_ready",
     },
@@ -85,7 +99,7 @@ DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
         "name": "purchase_order_issued",
         "display_name": "Purchase Order Issued",
         "category": "utility",
-        "body_template": "Purchase order {{po_number}} has been issued for {{rfq_title}}. Please acknowledge it in your NanjilBuilds portal.",
+        "body_template": "Purchase order {{po_number}} has been issued for {{rfq_title}}. Please acknowledge it in your Connect and Builds portal.",
         "variables_json": '["po_number", "rfq_title"]',
         "meta_template_name": "nanjil_purchase_order_issued",
     },
@@ -93,7 +107,7 @@ DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
         "name": "purchase_order_status_updated",
         "display_name": "Purchase Order Status Updated",
         "category": "utility",
-        "body_template": "Purchase order {{po_number}} is now {{status}}. Open your NanjilBuilds portal for details.",
+        "body_template": "Purchase order {{po_number}} is now {{status}}. Open your Connect and Builds portal for details.",
         "variables_json": '["po_number", "status"]',
         "meta_template_name": "nanjil_purchase_order_status",
     },
@@ -528,6 +542,31 @@ def issue_otp(
         raise OTPError("Enter a valid mobile number.")
     ensure_default_templates(db)
     now = _now()
+    recent = (
+        db.query(WhatsAppOTP)
+        .filter(
+            WhatsAppOTP.phone == normalized,
+            WhatsAppOTP.purpose == purpose,
+            WhatsAppOTP.created_at >= now - timedelta(seconds=OTP_RATE_WINDOW_SECONDS),
+        )
+        .all()
+    )
+    if len(recent) >= OTP_RATE_MAX_SENDS:
+        raise OTPError("Too many verification code requests. Please try again later.")
+    latest = (
+        db.query(WhatsAppOTP)
+        .filter(WhatsAppOTP.phone == normalized, WhatsAppOTP.purpose == purpose)
+        .order_by(WhatsAppOTP.created_at.desc())
+        .first()
+    )
+    if latest is not None:
+        latest_created = latest.created_at
+        if latest_created.tzinfo is None:
+            latest_created = latest_created.replace(tzinfo=timezone.utc)
+        if (now - latest_created).total_seconds() < OTP_RESEND_COOLDOWN_SECONDS:
+            raise OTPError("Please wait before requesting another verification code.")
+    if _is_production_env() and get_whatsapp_provider().name == "mock":
+        raise OTPError("Verification service is not configured.")
     for row in (
         db.query(WhatsAppOTP)
         .filter(
@@ -555,7 +594,8 @@ def issue_otp(
     if template is None:  # defensive: seeding should have created it
         raise OTPError("OTP template is not configured.")
     parameters = {"code": code, "minutes": max(1, ttl_minutes)}
-    rendered = render_template(template.body_template, parameters)
+    stored_parameters = {"code": "[redacted]", "minutes": max(1, ttl_minutes)}
+    stored_rendered = render_template(template.body_template, stored_parameters)
     provider = get_whatsapp_provider()
     result = provider.send_template(
         normalized, template, [code, str(max(1, ttl_minutes))]
@@ -566,8 +606,8 @@ def issue_otp(
         WhatsAppMessage(
             template_name=template.name,
             recipient=normalized,
-            parameters_json=json.dumps(parameters),
-            rendered_body=rendered,
+            parameters_json=json.dumps(stored_parameters),
+            rendered_body=stored_rendered,
             provider=result.provider,
             provider_message_id=result.message_id,
             status=result.status,
@@ -595,9 +635,9 @@ def issue_otp(
         "message_id": result.message_id,
         "max_attempts": max_attempts,
     }
-    # Only the network-free provider exposes the code, so local development and
-    # tests can complete the flow without paid services.
-    if result.provider == "mock":
+    # Debug codes are only exposed outside production. Production must use a
+    # real configured provider (enforced above) so codes never ship in responses.
+    if result.provider == "mock" and not _is_production_env():
         payload["debug_code"] = code
     if result.error:
         payload["provider_error"] = result.error
@@ -734,15 +774,17 @@ def verify_meta_webhook_signature(
     *,
     app_secret: Optional[str] = None,
 ) -> bool:
-    """Verify Meta's ``X-Hub-Signature-256`` over the raw request body."""
+    """Verify Meta's ``X-Hub-Signature-256`` over the raw request body.
+
+    Fails closed when no app secret is configured or no signature is supplied.
+    """
     secret = (app_secret or os.getenv("WHATSAPP_APP_SECRET") or "").strip()
     if not secret:
-        # Local/mock mode: no app secret configured, so nothing to verify.
-        return True
-    if not signature_header:
+        return False
+    if not signature_header or not raw_body:
         return False
     expected = "sha256=" + hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, signature_header.strip())
+    return hmac.compare_digest(expected, str(signature_header).strip())
 
 
 def verify_meta_challenge(
@@ -751,9 +793,56 @@ def verify_meta_challenge(
     challenge: Optional[str],
 ) -> Optional[str]:
     expected = (os.getenv("WHATSAPP_VERIFY_TOKEN") or "").strip()
-    if mode == "subscribe" and expected and token == expected:
+    if mode != "subscribe" or not expected or not token or not challenge:
+        return None
+    if hmac.compare_digest(str(token), expected):
         return challenge
     return None
+
+
+_WEBHOOK_REPLAY_LOCK = __import__("threading").Lock()
+_WEBHOOK_REPLAY_SEEN: Dict[str, float] = {}
+WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300
+
+
+def check_and_record_webhook_replay(replay_key: str, *, now_ts: Optional[float] = None) -> bool:
+    """Return False when the same signed callback was already processed recently."""
+    now_value = time.time() if now_ts is None else float(now_ts)
+    key = (replay_key or "").strip()
+    if not key:
+        return False
+    with _WEBHOOK_REPLAY_LOCK:
+        cutoff = now_value - WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS
+        for existing, seen_at in list(_WEBHOOK_REPLAY_SEEN.items()):
+            if seen_at < cutoff:
+                _WEBHOOK_REPLAY_SEEN.pop(existing, None)
+        if key in _WEBHOOK_REPLAY_SEEN:
+            return False
+        _WEBHOOK_REPLAY_SEEN[key] = now_value
+        return True
+
+
+def validate_meta_webhook_timestamp(payload: Dict[str, Any], *, now_ts: Optional[float] = None) -> bool:
+    """Validate entry timestamps when supplied by Meta (seconds since epoch)."""
+    if not isinstance(payload, dict):
+        return False
+    now_value = time.time() if now_ts is None else float(now_ts)
+    entries = payload.get("entry")
+    if not isinstance(entries, list):
+        return False
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return False
+        raw_ts = entry.get("timestamp")
+        if raw_ts is None:
+            continue
+        try:
+            ts = float(raw_ts)
+        except (TypeError, ValueError):
+            return False
+        if abs(now_value - ts) > WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS:
+            return False
+    return True
 
 
 def process_meta_webhook_payload(db: Session, payload: Dict[str, Any]) -> Dict[str, Any]:

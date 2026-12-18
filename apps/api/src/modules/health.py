@@ -12,7 +12,7 @@ def health_check(db: Session = Depends(get_db)):
     vendors_count = db.query(Vendor).count()
     return {
         "status": "healthy",
-        "service": "NanjilBuilds.in API",
+        "service": "Connect and Builds API",
         "version": "1.0.0",
         "database": {
             "status": "connected",

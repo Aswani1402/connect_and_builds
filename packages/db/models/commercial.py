@@ -1,3 +1,4 @@
+import sqlalchemy as sa
 from sqlalchemy import Column, String, BigInteger, Integer, ForeignKey, Text, Date, DateTime, Index
 from sqlalchemy.orm import relationship
 from packages.db.models.base import Base, TimestampMixin, generate_ulid
@@ -21,6 +22,20 @@ class Quote(Base, TimestampMixin):
     delivery_timeline = Column(String(255), nullable=True)
     payment_terms = Column(String(255), nullable=True)
     notes = Column(Text, nullable=True)
+    submission_fingerprint = Column(String(64), nullable=True)
+
+    __table_args__ = (
+        Index(
+            "uq_quotes_rfq_vendor_fingerprint",
+            "rfq_id",
+            "vendor_id",
+            "submission_fingerprint",
+            unique=True,
+            postgresql_where=sa.text(
+                "submission_fingerprint IS NOT NULL AND lower(coalesce(status, '')) NOT IN ('rejected', 'cancelled', 'withdrawn')"
+            ),
+        ),
+    )
 
     rfq = relationship("RFQ", back_populates="quotes")
     vendor = relationship("Vendor")
@@ -47,6 +62,16 @@ class QuoteLineItem(Base):
     total_paise = Column(BigInteger, default=0, nullable=False)
 
     quote = relationship("Quote", back_populates="line_items")
+
+    __table_args__ = (
+        Index(
+            "uq_quote_line_items_quote_rli",
+            "quote_id",
+            "requirement_line_item_id",
+            unique=True,
+            postgresql_where=sa.text("requirement_line_item_id IS NOT NULL"),
+        ),
+    )
 
 class DocumentCounter(Base, TimestampMixin):
     __tablename__ = "document_counters"

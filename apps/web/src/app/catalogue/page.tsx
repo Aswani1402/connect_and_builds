@@ -139,7 +139,7 @@ export default function CataloguePage() {
       <div>
         <h1 className="text-3xl font-extrabold text-[#2C2624]">Materials Catalogue</h1>
         <p className="text-sm text-[#2C2624] mt-1">
-          Browse and search 6,319 verified construction material specifications across Kanyakumari.
+          Browse and search 6,319 verified construction material specifications across India.
         </p>
       </div>
 

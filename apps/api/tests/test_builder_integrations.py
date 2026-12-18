@@ -10,6 +10,7 @@ from apps.api.src.core import webhooks as wh_mod
 from apps.api.src.main import app
 from packages.db.models import ExternalVendorReference, PurchaseOrder, RFQ, Vendor, WebhookDelivery, WebhookEndpoint
 from packages.db.session import SessionLocal
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -26,14 +27,14 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
     approver_h = _login("approver@kbuilders.in", "Approve@Kbuild2026")
     reg_v = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"vnd_int_{suf}@example.com",
             "password": "VendorPass!2026",
             "full_name": f"Vendor Check {suf}",
             "org_name": f"Vendor Org {suf}",
             "role": "vendor_admin",
             "phone": f"98422{uuid.uuid4().int % 100000:05d}",
-        },
+        }),
     )
     assert reg_v.status_code == 200, reg_v.text
     vendor_h = {"Authorization": f"Bearer {reg_v.json()['access_token']}"}
@@ -80,7 +81,7 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
     wh_resp = client.put(
         "/api/v1/integrations/webhook",
         json={
-            "url": f"https://erp.example.com/webhooks/nanjil/{suf}",
+            "url": f"https://example.com/webhooks/nanjil/{suf}",
             "subscribed_events": ["rfq.created", "quote.received", "rfq.completed"],
             "is_enabled": True,
         },

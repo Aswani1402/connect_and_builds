@@ -44,7 +44,7 @@ function AuthContent() {
   const initialRoleParam = searchParams.get('role');
   const initialRole: UserRole = initialRoleParam === 'vendor' ? 'vendor' : 'builder';
   const nextParam = searchParams.get('next');
-  const nextPath = nextParam && nextParam.startsWith('/') ? nextParam : '';
+  const nextPath = safeAuthNextPath(nextParam);
   const oauthErrorParam = searchParams.get('error');
   const oauthRegisteredParam = searchParams.get('registered');
 
@@ -54,8 +54,8 @@ function AuthContent() {
   // Form inputs
   const [fullName, setFullName] = useState('');
   const [businessName, setBusinessName] = useState('');
-  const [town, setTown] = useState('Nagercoil');
-  const [pincode, setPincode] = useState('629001');
+  const [town, setTown] = useState('');
+  const [pincode, setPincode] = useState('');
   const [address, setAddress] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -67,6 +67,7 @@ function AuthContent() {
   // Vendor OTP Verification state
   const [otpSent, setOtpSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
+  const [otpProof, setOtpProof] = useState('');
   const [demoOtp, setDemoOtp] = useState('');
   const [isOtpVerified, setIsOtpVerified] = useState(false);
   const [dpdpConsent, setDpdpConsent] = useState(false);
@@ -133,6 +134,12 @@ function AuthContent() {
       if (role === 'vendor' && !businessName.trim()) {
         errs.businessName = 'Business / store name is required';
       }
+      const cleanedPhone = phone.trim().replace(/\D/g, '');
+      if (!/^[6-9]\d{9}$/.test(cleanedPhone)) {
+        errs.phone = 'Enter a valid 10-digit mobile number and verify it with OTP';
+      } else if (!isOtpVerified || !otpProof) {
+        errs.phone = 'Please verify your mobile number with the OTP first';
+      }
 
       if (!confirmPassword) {
         errs.confirmPassword = 'Confirm your password';
@@ -165,6 +172,8 @@ function AuthContent() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || 'Could not send OTP');
       setOtpSent(true);
+      setIsOtpVerified(false);
+      setOtpProof('');
       setDemoOtp(data.demo_code || '');
       setSuccessMsg(
         data.demo
@@ -187,6 +196,7 @@ function AuthContent() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.verified) throw new Error(data.detail || 'Invalid verification code');
       setIsOtpVerified(true);
+      setOtpProof(String(data.otp_proof || data.registration_token || ''));
       setErrors((prev) => {
         const copy = { ...prev };
         delete copy.otp;
@@ -281,6 +291,7 @@ function AuthContent() {
           password: password,
           full_name: fullName.trim(),
           phone: phone ? phone.trim() : null,
+          otp_proof: otpProof || undefined,
           org_name: role === 'vendor' ? businessName.trim() : undefined,
           business_name: role === 'vendor' ? businessName.trim() : undefined,
           town: role === 'vendor' ? town.trim() : undefined,
@@ -343,13 +354,13 @@ function AuthContent() {
         <div className="mb-8 flex flex-col items-center text-center">
           <Link
             href="/"
-            aria-label="NanjilBuilds home"
+            aria-label="Connect and Builds home"
             className="inline-flex border-4 border-[#2C2624] bg-white px-4 py-2 shadow-[4px_4px_0px_#2C2624]"
           >
             <NanjilBuildsLogo size="lg" variant="onLight" showTagline={false} />
           </Link>
           <p className="mt-4 text-xs font-black uppercase tracking-wider text-[#2C2624] sm:text-sm">
-            B2B Construction Procurement & Materials Platform &bull; Kanyakumari
+            B2B Construction Procurement &amp; Materials Platform &bull; India
           </p>
         </div>
 
@@ -434,6 +445,9 @@ function AuthContent() {
           </div>
 
           {/* OFFICIAL GOOGLE OAUTH BUTTON */}
+          <p className="mb-4 text-[11px] font-bold text-[#2C2624]/80">
+            Fields marked <span className="font-black text-[#B94D24]">*</span> are required. <span className="font-black">* Required field</span>
+          </p>
           <div className="mb-6">
             <button
               type="button"
@@ -566,7 +580,7 @@ function AuthContent() {
                       type="text"
                       value={town}
                       onChange={(e) => setTown(e.target.value)}
-                      placeholder="Nagercoil"
+                      placeholder="e.g. Coimbatore"
                       className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs"
                     />
                   </div>
@@ -576,9 +590,10 @@ function AuthContent() {
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
                       value={pincode}
                       onChange={(e) => setPincode(e.target.value)}
-                      placeholder="629001"
+                      placeholder="6-digit PIN code"
                       className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs"
                     />
                   </div>
@@ -592,7 +607,7 @@ function AuthContent() {
                     type="text"
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
-                    placeholder="Door No, Street, Area"
+                    placeholder="e.g. Plot 14, Main Road, Area"
                     className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs"
                   />
                 </div>
@@ -606,16 +621,27 @@ function AuthContent() {
                   />
                   <span>Consent to WhatsApp RFQ notifications</span>
                 </label>
+              </div>
+            )}
 
+            {/* MOBILE NUMBER OTP VERIFICATION (all registrations) */}
+            {mode === 'register' && (
+              <div className="p-3 bg-[#FEF7EC] border-2 border-[#2C2624] space-y-2">
                 <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624]">
-                  Mobile Number (Vendor Verification)
+                  Mobile Number Verification <span className="text-[#B94D24]">*</span>
                 </label>
                 <div className="flex gap-2">
                   <span className="p-2.5 bg-[#FEF7EC] border-2 border-[#2C2624] text-xs font-black text-[#2C2624]">+91</span>
                   <input
                     type="tel"
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
+                    onChange={(e) => {
+                      setPhone(e.target.value);
+                      if (isOtpVerified) {
+                        setIsOtpVerified(false);
+                        setOtpProof('');
+                      }
+                    }}
                     placeholder="98421XXXXX"
                     disabled={isOtpVerified}
                     className="flex-1 bg-white text-[#2C2624] border-2 border-[#2C2624] p-2.5 font-bold shadow-[2px_2px_0px_#2C2624] focus:outline-none focus:ring-2 focus:ring-[#B94D24] disabled:bg-[#FEF7EC]"
@@ -684,7 +710,7 @@ function AuthContent() {
                     className="mt-1 w-4 h-4 border-2 border-[#2C2624] accent-[#B94D24]"
                   />
                   <label htmlFor="dpdp" className="text-[11px] font-bold text-[#2C2624] leading-tight">
-                    I consent under the Digital Personal Data Protection (DPDP) Act 2023 to receive procurement enquiries and quotation requests from builders in Kanyakumari District.
+                    I consent under the Digital Personal Data Protection (DPDP) Act 2023 to receive procurement enquiries and quotation requests from verified builders.
                   </label>
                 </div>
                 {errors.dpdp && <p className="text-xs font-black text-[#7D301A]">⚠ {errors.dpdp}</p>}
@@ -819,6 +845,19 @@ function getApiEndpoint(endpoint: string): string {
     return `${cleanBase}${cleanPath}`;
   }
   return `/api/v1${cleanPath}`;
+}
+
+function safeAuthNextPath(raw: string | null): string {
+  const value = String(raw || '').trim();
+  if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '';
+  if (value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) return '';
+  try {
+    const parsed = new URL(value, 'https://nanjilbuilds.invalid');
+    if (parsed.origin !== 'https://nanjilbuilds.invalid') return '';
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return '';
+  }
 }
 
 export default function AuthPage() {

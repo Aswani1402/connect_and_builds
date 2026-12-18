@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 import pytest
 from fastapi.testclient import TestClient
 from apps.api.src.main import app
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -15,7 +16,7 @@ def _register_vendor(name: str, phone: str, town: str = "Nagercoil"):
     email = f"vnd_{uuid.uuid4().hex[:8]}@example.com"
     resp = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": email,
             "password": "VendorPass@2026",
             "full_name": f"{name} Owner",
@@ -26,7 +27,7 @@ def _register_vendor(name: str, phone: str, town: str = "Nagercoil"):
             "address": f"12 Main Road, {town}",
             "whatsapp_opt_in": True,
             "org_type": "vendor",
-        },
+        }),
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -69,7 +70,7 @@ def test_vendor_registration_me_and_duplicate_prevention():
     me = client.get("/api/v1/vendors/me", headers=v_headers)
     assert me.status_code == 200
     assert me.json()["id"] == reg["vendor_id"]
-    assert me.json()["phone"] == "9842177661"
+    assert me.json()["phone"] in {"9842177661", "+919842177661"}
 
     upd = client.put(
         "/api/v1/vendors/me",
@@ -87,14 +88,14 @@ def test_vendor_registration_me_and_duplicate_prevention():
     # Duplicate business_name + phone vendor registration rejected with 409
     dup = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"dup_{uuid.uuid4().hex[:8]}@example.com",
             "password": "VendorPass@2026",
             "full_name": "Duplicate Caller",
             "phone": "9842177661",
             "business_name": "Kanyakumari Granite Co",
             "org_type": "vendor",
-        },
+        }),
     )
     assert dup.status_code == 409
 
@@ -305,10 +306,19 @@ def test_vendor_claim_security_and_admin_verification_workflow():
     approved_q = client.get("/api/v1/admin/verifications?status=approved", headers=admin_headers).json()
     assert any(item["id"] == doc_verif_id and item["status"] == "approved" for item in approved_q)
 
-    # Verify vendor is now verified, but its phone is STILL masked publicly.
+    # Verify vendor is now verified publicly, but its phone is STILL masked and internal fields are hidden.
     v_detail = client.get(f"/api/v1/vendors/{vendor_id}").json()
     assert v_detail["is_verified"] is True
-    assert v_detail["verification_status"] == "verified"
+    assert "verification_status" not in v_detail
+    assert "whatsapp_opt_in" not in v_detail
+    assert "trust_level" not in v_detail
+    assert "org_id" not in v_detail
+    assert "claimed_by_user_id" not in v_detail
+    assert "claimed_at" not in v_detail
+    assert "latest_verification" not in v_detail
+    assert "source_url" not in v_detail
+    assert "lead_origin" not in v_detail
+    assert "duplicate_review_status" not in v_detail
     assert v_detail["phone"] == "9842******"
 
     # Full contact disclosure requires an authenticated builder enquiry (audited, rate-limited).
@@ -320,4 +330,3 @@ def test_vendor_claim_security_and_admin_verification_workflow():
     assert enq.status_code == 200, enq.text
     assert enq.json()["vendor"]["phone"] == "9842199887"
     assert enq.json()["enquiry_id"]
-    assert v_detail["whatsapp_opt_in"] is True

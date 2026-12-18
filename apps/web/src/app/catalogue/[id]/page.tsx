@@ -12,7 +12,6 @@ interface VendorMatch {
   district: string;
   state: string;
   pincode: string;
-  verification_status: string;
   is_verified: boolean;
   products_summary: string | null;
   match_type: "material_match" | "subcategory_match" | "alias_match" | "keyword_candidate";
@@ -200,7 +199,7 @@ export default function MaterialDetailPage() {
               <span className="text-xs font-black uppercase tracking-wider block text-[#2C2624]/70">
                 Regional Availability
               </span>
-              <div className="text-base font-black uppercase mt-1">Kanyakumari District</div>
+              <div className="text-base font-black uppercase mt-1">Pan-India Network</div>
             </div>
             <div className="bg-white p-4 border-3 border-[#2C2624] shadow-[4px_4px_0px_#2C2624]">
               <span className="text-xs font-black uppercase tracking-wider block text-[#2C2624]/70">
@@ -213,7 +212,7 @@ export default function MaterialDetailPage() {
           {/* Call-to-Action Bar */}
           <div className="pt-4 border-t-3 border-[#2C2624] flex flex-col sm:flex-row justify-between items-center gap-4">
             <p className="text-xs font-black uppercase text-[#2C2624]/70">
-              {cartNotice ? `✓ ${cartNotice}` : "Procuring for a project in Kanyakumari?"}
+              {cartNotice ? `✓ ${cartNotice}` : "Procuring for a project?"}
             </p>
             <div className="flex flex-wrap gap-3 w-full sm:w-auto">
               <button
@@ -243,7 +242,7 @@ export default function MaterialDetailPage() {
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b-4 border-[#2C2624] pb-3">
             <div>
               <h2 className="text-xl sm:text-2xl font-black uppercase tracking-tight text-[#2C2624] flex flex-wrap items-center gap-2">
-                <span>Related Vendors in Kanyakumari</span>
+                <span>Related Vendors</span>
                 {vendorsData && (
                   <span className="text-xs font-black px-2 py-0.5 bg-[#2C2624] text-white border-2 border-[#2C2624]">
                     {vendorsData.total_matched} Matched ({vendorsData.verified_count ?? 0} Verified)

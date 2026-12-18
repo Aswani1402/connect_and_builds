@@ -198,11 +198,23 @@ function captureConsoleError() {
 }
 
 const okToken = () => ({ ok: true, status: 200, json: async () => ({ access_token: "fake-access-token" }) });
-const okProfile = (email = "google-user@example.com") => ({
+const okProfile = (email = "google-user@example.com", extra = {}) => ({
   ok: true,
   status: 200,
-  json: async () => ({ email, name: "Google User" }),
+  json: async () => ({ email, name: "Google User", email_verified: true, ...extra }),
 });
+
+function assertOpaqueHandoffRedirect(location, expectedNext = null) {
+  assert.equal(`${location.origin}${location.pathname}`, "https://nanjilbuilds.vercel.app/auth/complete");
+  const handoff = location.searchParams.get("code") || "";
+  assert.match(handoff, /^[A-Za-z0-9_-]{32,200}$/);
+  assert.equal(location.searchParams.get("payload"), null);
+  assert.equal(location.searchParams.get("access_token"), null);
+  assert.equal(location.searchParams.get("email"), null);
+  assert.ok(!location.toString().includes("fake-access-token"));
+  if (expectedNext !== null) assert.equal(location.searchParams.get("next") || "", expectedNext);
+  return handoff;
+}
 
 describe("Google OAuth origin and state", () => {
   it("production resolves the canonical origin from platform env and ignores forwarded host headers", () => {
@@ -453,7 +465,7 @@ describe("Google OAuth origin and state", () => {
       if (target.includes("oauth2.googleapis.com/token")) {
         return { ok: true, json: async () => ({ access_token: "fake-access-token" }) };
       }
-      return { ok: true, json: async () => ({ email: "new-user@example.com", name: "New User" }) };
+      return { ok: true, json: async () => ({ email: "new-user@example.com", name: "New User", email_verified: true }) };
     };
     try {
       const req = fakeRequest(
@@ -672,6 +684,8 @@ describe("Google OAuth origin and state", () => {
     const restoreFetch = mockGoogleFetch({ token: okToken, userinfo: () => okProfile() });
     const originalDbConfigured = neonMod.dbConfigured;
     const originalSqlOne = neonMod.sqlOne;
+    const originalSql = neonMod.sql;
+    const handoffStatements = [];
     neonMod.dbConfigured = () => true;
     neonMod.sqlOne = async () => ({
       id: "usr_existing",
@@ -683,20 +697,25 @@ describe("Google OAuth origin and state", () => {
       org_name: "Builder Group",
       org_type: "builder",
     });
+    neonMod.sql = async (query, params) => {
+      handoffStatements.push({ query, params });
+      return [];
+    };
     try {
       const res = await callbackMod.GET(callbackRequest(state));
       assert.equal(res.status, 302);
       const location = new URL(res.headers.get("location"));
-      assert.equal(`${location.origin}${location.pathname}`, "https://nanjilbuilds.vercel.app/auth/complete");
-      assert.equal(location.searchParams.get("next"), "/portal/builder");
-      const payload = JSON.parse(Buffer.from(location.searchParams.get("payload"), "base64url").toString("utf8"));
-      assert.equal(payload.user_id, "usr_existing");
-      assert.equal(payload.role, "buyer");
-      assert.equal(payload.org_type, "builder");
-      assert.ok(payload.access_token.split(".").length === 3);
+      const handoff = assertOpaqueHandoffRedirect(location, "/portal/builder");
+      assert.ok(handoff.length >= 32);
+      const insert = handoffStatements.find((entry) => entry.query.includes("insert into auth_handoffs"));
+      assert.ok(insert);
+      const ciphertext = String(insert.params[2]);
+      assert.ok(!ciphertext.includes("fake-access-token"));
+      assert.ok(ciphertext.split(".").length === 3);
     } finally {
       neonMod.dbConfigured = originalDbConfigured;
       neonMod.sqlOne = originalSqlOne;
+      neonMod.sql = originalSql;
       restoreFetch();
     }
   });
@@ -719,13 +738,13 @@ describe("Google OAuth origin and state", () => {
       const res = await callbackMod.GET(callbackRequest(state));
       assert.equal(res.status, 302);
       const location = new URL(res.headers.get("location"));
-      const payload = JSON.parse(Buffer.from(location.searchParams.get("payload"), "base64url").toString("utf8"));
-      assert.equal(payload.role, "buyer");
-      assert.equal(payload.org_type, "builder");
+      assertOpaqueHandoffRedirect(location);
       const orgInsert = statements.find((entry) => entry.query.includes("insert into organizations"));
       const userInsert = statements.find((entry) => entry.query.includes("insert into users"));
+      const handoffInsert = statements.find((entry) => entry.query.includes("insert into auth_handoffs"));
       assert.ok(orgInsert);
       assert.ok(userInsert);
+      assert.ok(handoffInsert);
       assert.equal(orgInsert.params[3], "builder");
       assert.equal(userInsert.params[5], "buyer");
       assert.ok(!userInsert.params.includes("admin"));
@@ -812,6 +831,7 @@ describe("Google OAuth origin and state", () => {
     const restoreFetch = mockGoogleFetch({ token: okToken, userinfo: () => okProfile("vendor-user@example.com") });
     const originalDbConfigured = neonMod.dbConfigured;
     const originalSqlOne = neonMod.sqlOne;
+    const originalSql = neonMod.sql;
     neonMod.dbConfigured = () => true;
     neonMod.sqlOne = async () => ({
       id: "usr_vendor",
@@ -823,16 +843,16 @@ describe("Google OAuth origin and state", () => {
       org_name: "Vendor Group",
       org_type: "vendor",
     });
+    neonMod.sql = async () => [];
     try {
       const res = await callbackMod.GET(callbackRequest(state));
       const location = new URL(res.headers.get("location"));
-      assert.equal(location.pathname, "/auth/complete");
-      const payload = JSON.parse(Buffer.from(location.searchParams.get("payload"), "base64url").toString("utf8"));
-      assert.equal(payload.org_type, "vendor");
-      assert.equal(payload.role, "vendor_admin");
+      assertOpaqueHandoffRedirect(location);
+      assert.equal(location.searchParams.get("code").length >= 32, true);
     } finally {
       neonMod.dbConfigured = originalDbConfigured;
       neonMod.sqlOne = originalSqlOne;
+      neonMod.sql = originalSql;
       restoreFetch();
     }
   });
