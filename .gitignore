@@ -35,10 +35,11 @@ build/
 *.tsbuildinfo
 next-env.d.ts
 
-# Environments & secrets
-.env
-.env.local
-.env.*.local
+# Environments & secrets. Ignore every real env variant while keeping
+# tracked example templates safe to commit.
+.env*
+!.env.example
+!.env.*.example
 *.pem
 *.key
 
