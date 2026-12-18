@@ -333,7 +333,8 @@ export async function getServiceVendors(req: NextRequest, serviceRef: string) {
       match_type: entry.match_types[0],
       match_types: entry.match_types,
       match_explanation: entry.explanations.join("; "),
-      phone_masked: v.is_verified ? v.phone : String(v.phone || "").slice(0, 4) + "******",
+      phone_masked: String(v.phone || ""),
+      phone: String(v.phone || ""),
     });
   }
 

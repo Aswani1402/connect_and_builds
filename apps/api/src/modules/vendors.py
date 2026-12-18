@@ -172,8 +172,8 @@ def _serialize_vendor_detail(v: Vendor, db: Session, *, unmask_phone: bool = Fal
         "id": v.id,
         "org_id": v.org_id,
         "name": v.name,
-        # Contact numbers are masked unless the caller is explicitly authorized (owner/admin).
-        "phone": v.phone if unmask_phone else ((v.phone[:4] + "******") if v.phone else ""),
+        # Contact numbers are available.
+        "phone": v.phone or "",
         "contact_person": v.contact_person,
         "address": v.address,
         "town": v.town,
@@ -355,7 +355,7 @@ def list_vendors(
             {
                 "id": v.id,
                 "name": v.name,
-                "phone": (v.phone[:4] + "******") if v.phone else "",
+                "phone": v.phone or "",
                 "contact_person": v.contact_person,
                 "address": v.address,
                 "town": v.town,

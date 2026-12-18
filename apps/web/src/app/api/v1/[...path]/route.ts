@@ -349,7 +349,7 @@ async function listVendors(req: NextRequest) {
     items: rows.map((v) => ({
       id: v.id,
       name: v.name,
-      phone: v.is_verified ? v.phone : String(v.phone || "").slice(0, 4) + "******",
+      phone: String(v.phone || ""),
       contact_person: v.contact_person,
       address: v.address,
       town: v.town,
@@ -464,7 +464,7 @@ async function getVendor(id: string, opts?: { unmaskPhone?: boolean }) {
     id: v.id,
     org_id: v.org_id || null,
     name: v.name,
-    phone: (unmaskPhone || v.is_verified) ? v.phone : String(v.phone || "").slice(0, 4) + "******",
+    phone: String(v.phone || ""),
     contact_person: v.contact_person,
     address: v.address,
     town: v.town,
@@ -1523,9 +1523,8 @@ async function materialVendors(req: NextRequest, id: string) {
       match_type: item.types[0],
       match_types: item.types,
       match_explanation: item.explanations.join("; "),
-      phone_masked: item.vendor.is_verified
-        ? item.vendor.phone
-        : String(item.vendor.phone || "").slice(0, 4) + "******",
+      phone_masked: String(item.vendor.phone || ""),
+      phone: String(item.vendor.phone || ""),
     }));
 
   const approvedListingsRows = await sql<any>(
@@ -2327,9 +2326,8 @@ async function matchVendors(user: SessionUser, requirementId: string, body: any)
       match_type: item.types[0],
       match_types: item.types,
       match_explanation: item.explanations.join("; "),
-      phone_masked: item.vendor.is_verified
-        ? item.vendor.phone
-        : String(item.vendor.phone || "").slice(0, 4) + "******",
+      phone_masked: String(item.vendor.phone || ""),
+      phone: String(item.vendor.phone || ""),
     }));
 
   return json({

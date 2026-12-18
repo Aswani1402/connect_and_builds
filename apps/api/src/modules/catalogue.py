@@ -400,7 +400,8 @@ def get_material_vendors(
             "match_type": "verified_mapping",
             "match_types": ["verified_mapping"],
             "match_explanation": f"Admin-verified supplier for '{material.name}'",
-            "phone_masked": (v.phone[:4] + "******") if v.phone else ""
+            "phone_masked": v.phone or "",
+            "phone": v.phone or ""
         })
 
     approved_listings = _fetch_approved_material_listings(db, material.id, town=town)

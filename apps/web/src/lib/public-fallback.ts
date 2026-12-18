@@ -45,9 +45,8 @@ function paginate<T>(items: T[], page: number, limit: number) {
   };
 }
 
-function maskPhone(phone: unknown, verified: boolean) {
-  const value = String(phone || "");
-  return verified ? value : `${value.slice(0, 4)}******`;
+function maskPhone(phone: unknown, _verified: boolean) {
+  return String(phone || "");
 }
 
 function serializeMaterial(material: AnyRecord) {

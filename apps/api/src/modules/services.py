@@ -249,7 +249,8 @@ def get_service_vendors(
             "match_type": primary,
             "match_types": item["match_types"],
             "match_explanation": "; ".join(item["match_explanations"]),
-            "phone_masked": (v.phone[:4] + "******") if v.phone else "",
+            "phone_masked": v.phone or "",
+            "phone": v.phone or "",
         })
 
     def _rank(r):

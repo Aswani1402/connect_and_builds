@@ -954,7 +954,8 @@ def match_vendors_for_requirement(
             "match_type": item["match_types"][0],
             "match_types": item["match_types"],
             "match_explanation": "; ".join(item["match_explanations"]),
-            "phone_masked": v.phone if v.is_verified else (v.phone[:4] + "******" if v.phone else "")
+            "phone_masked": v.phone or "",
+            "phone": v.phone or ""
         })
 
     return {
