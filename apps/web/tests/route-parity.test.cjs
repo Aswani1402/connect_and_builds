@@ -74,6 +74,7 @@ describe("local API proxy route parity", () => {
       "/api/v1/rfqs",
       "/api/v1/rfqs/rfq_1",
       "/api/v1/vendors/vnd_1",
+      "/api/v1/builders/me",
       "/api/v1/procurement/public-form",
     ]) {
       const result = match(proxied);

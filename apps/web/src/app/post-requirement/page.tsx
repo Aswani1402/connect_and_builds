@@ -17,9 +17,13 @@ export default function PostRequirementPage() {
   const [prefillEligibilityMode, setPrefillEligibilityMode] = useState<"invite_only" | "all_eligible">("invite_only");
   const [prefillVendors, setPrefillVendors] = useState<Array<{ id: string; name: string }>>([]);
   const [fromCart, setFromCart] = useState<boolean>(false);
+  const [authNextPath, setAuthNextPath] = useState<string>("/post-requirement");
 
   useEffect(() => {
     async function init() {
+      const currentPath = window.location.pathname + window.location.search;
+      setAuthNextPath(currentPath || "/post-requirement");
+
       const storedToken = localStorage.getItem("nb_token") || "";
       const storedUserStr = localStorage.getItem("nb_user");
       if (!storedToken || !storedUserStr) {
@@ -152,13 +156,13 @@ export default function PostRequirementPage() {
           </p>
           <div className="space-y-3">
             <Link
-              href="/auth?role=builder&mode=login&next=/post-requirement"
+              href={`/auth?role=builder&mode=login&next=${encodeURIComponent(authNextPath)}`}
               className="block w-full py-3 bg-[#B94D24] text-white font-black text-xs uppercase border-2 border-[#2C2624] shadow-[3px_3px_0px_#2C2624]"
             >
               Sign In to Post Requirement &rarr;
             </Link>
             <Link
-              href="/auth?role=builder&mode=register&next=/post-requirement"
+              href={`/auth?role=builder&mode=register&next=${encodeURIComponent(authNextPath)}`}
               className="block w-full py-2.5 bg-white text-[#2C2624] font-black text-xs uppercase border-2 border-[#2C2624]"
             >
               Create Builder Account

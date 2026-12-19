@@ -66,6 +66,8 @@ export default function VendorPortalPage() {
   const [quoteNotes, setQuoteNotes] = useState<string>("Standard tested batch with manufacturer test certificate");
   const [isSubmittingQuote, setIsSubmittingQuote] = useState<boolean>(false);
   const [submittedQuoteResult, setSubmittedQuoteResult] = useState<any>(null);
+  const [isDecliningInvitation, setIsDecliningInvitation] = useState<boolean>(false);
+  const [invitationActionError, setInvitationActionError] = useState<string | null>(null);
 
   // Store Profile State (loaded from /vendors/me)
   const [storeData, setStoreData] = useState({
@@ -366,6 +368,31 @@ export default function VendorPortalPage() {
       ) || null
     : null;
 
+  const selectedVendorId = String(storeData.id || vendorId || "");
+  const selectedInvitation = Array.isArray(selectedRfq?.invited_vendors)
+    ? selectedRfq.invited_vendors.find((inv: any) => !selectedVendorId || String(inv.vendor_id || inv.id || "") === selectedVendorId) || selectedRfq.invited_vendors[0] || null
+    : null;
+  const selectedInvitationStatus = String(
+    selectedRfq?.my_invitation_status ||
+      selectedRfq?.invitation_status ||
+      selectedInvitation?.status ||
+      ""
+  ).toLowerCase();
+  const selectedRfqStatus = String(selectedRfq?.status || "").toLowerCase();
+  const rfqOpenForVendorAction = ["open", "issued", "active", "submitted"].includes(selectedRfqStatus);
+  const isInvitationDeclined = selectedInvitationStatus === "declined";
+  const isInvitationRevoked = Boolean(selectedRfq?.revoked_at || selectedInvitation?.revoked_at || selectedInvitationStatus === "revoked");
+  const isInvitationQuoted = Boolean(existingQuoteForSelected || selectedInvitationStatus === "quoted");
+  const canDeclineInvitation = Boolean(
+    selectedRfq &&
+      selectedInvitation &&
+      rfqOpenForVendorAction &&
+      ["invited", "viewed", ""].includes(selectedInvitationStatus) &&
+      !isInvitationDeclined &&
+      !isInvitationRevoked &&
+      !isInvitationQuoted
+  );
+
   // Handle Quotation Submission
   const handleSubmitQuotation = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -406,6 +433,49 @@ export default function VendorPortalPage() {
       alert(`Quotation Error: ${err.message}`);
     } finally {
       setIsSubmittingQuote(false);
+    }
+  };
+
+  const handleDeclineInvitation = async () => {
+    if (!selectedRfq || isDecliningInvitation || isInvitationDeclined) return;
+
+    const confirmed = window.confirm(
+      "Decline this RFQ invitation? The builder will see that you cannot quote, and this RFQ will no longer appear as an active invitation."
+    );
+    if (!confirmed) return;
+
+    setIsDecliningInvitation(true);
+    setInvitationActionError(null);
+    try {
+      await fetchApi(`/procurement/rfqs/${encodeURIComponent(selectedRfq.id)}/decline`, {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: JSON.stringify({}),
+      });
+
+      setSelectedRfq((prev: any) =>
+        prev
+          ? {
+              ...prev,
+              my_invitation_status: "declined",
+              invitation_status: "declined",
+              invited_vendors: Array.isArray(prev.invited_vendors)
+                ? prev.invited_vendors.map((inv: any) =>
+                    !selectedVendorId || String(inv.vendor_id || inv.id || "") === selectedVendorId
+                      ? { ...inv, status: "declined" }
+                      : inv
+                  )
+                : prev.invited_vendors,
+            }
+          : prev
+      );
+
+      await loadRfqs(token);
+      await loadMyQuotes(token);
+    } catch (err: any) {
+      setInvitationActionError(err?.message || "Failed to decline invitation.");
+    } finally {
+      setIsDecliningInvitation(false);
     }
   };
 
@@ -938,6 +1008,31 @@ export default function VendorPortalPage() {
                   </div>
                 )}
 
+                {isInvitationDeclined && (
+                  <div role="status" className="bg-[#FEF7EC] border-2 border-[#2C2624] p-4 text-xs font-black uppercase text-[#2C2624] shadow-[2px_2px_0px_#2C2624]">
+                    You declined this RFQ invitation. Status: declined.
+                  </div>
+                )}
+
+                {invitationActionError && canDeclineInvitation && (
+                  <div role="alert" className="bg-white border-2 border-[#7D301A] p-4 text-xs font-black uppercase text-[#7D301A] shadow-[2px_2px_0px_#2C2624]">
+                    {invitationActionError}
+                  </div>
+                )}
+
+                {canDeclineInvitation && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleDeclineInvitation}
+                      disabled={isDecliningInvitation}
+                      className="px-5 py-2.5 bg-white text-[#7D301A] font-black uppercase text-xs border-2 border-[#7D301A] shadow-[3px_3px_0px_#2C2624] hover:bg-[#7D301A] hover:text-white transition disabled:opacity-60"
+                    >
+                      {isDecliningInvitation ? "Declining..." : "Decline Invitation"}
+                    </button>
+                  </div>
+                )}
+
                 {/* Action Buttons */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                   <a
@@ -951,7 +1046,7 @@ export default function VendorPortalPage() {
 
                   <button
                     type="submit"
-                    disabled={isSubmittingQuote || quoteItems.length === 0}
+                    disabled={isSubmittingQuote || quoteItems.length === 0 || isInvitationDeclined}
                     className="px-8 py-3.5 bg-[#FFE1C3] hover:bg-[#FFE1C3] text-[#2C2624] font-black text-xs uppercase tracking-wider border-2 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none transition disabled:opacity-50"
                   >
                     {isSubmittingQuote

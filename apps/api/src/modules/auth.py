@@ -24,7 +24,7 @@ from apps.api.src.core.security import (
 from apps.api.src.core.whatsapp import OTPError, normalize_phone, verify_otp
 from packages.db.session import get_db
 from packages.db.models import (
-    User, Organization, Vendor, VendorVerification,
+    User, Organization, Vendor, VendorVerification, BuilderBusinessProfile,
     PasswordResetToken, AdminTwoFactorChallenge, WhatsAppOTP,
 )
 
@@ -32,6 +32,29 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 PASSWORD_RESET_TTL_MINUTES = 30
 ADMIN_2FA_TTL_SECONDS = 600
+
+# India GSTIN (15-char) and 6-digit PIN validation shared by registration.
+GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$")
+PIN_RE = re.compile(r"^\d{6}$")
+BUSINESS_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+
+def _blank_to_none(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _normalize_gstin(value):
+    """Return normalized GSTIN, None when blank; raise 400 when malformed."""
+    text = _blank_to_none(value)
+    if text is None:
+        return None
+    normalized = re.sub(r"\s+", "", text).upper()
+    if not GSTIN_RE.fullmatch(normalized):
+        raise HTTPException(status_code=400, detail="Invalid GSTIN format.")
+    return normalized
 
 
 class RegisterRequest(BaseModel):
@@ -48,6 +71,16 @@ class RegisterRequest(BaseModel):
     pincode: Optional[str] = None
     products_summary: Optional[str] = None
     whatsapp_opt_in: bool = False
+    # Builder business profile (Step 3.2). All optional; identity stays in
+    # users/organizations and the OTP auth phone is distinct from business_phone.
+    legal_name: Optional[str] = None
+    contact_person: Optional[str] = None
+    business_phone: Optional[str] = None
+    business_email: Optional[str] = None
+    whatsapp_number: Optional[str] = None
+    district: Optional[str] = None
+    state: Optional[str] = None
+    gstin: Optional[str] = None
     otp_proof: Optional[str] = None
     otp_token: Optional[str] = None
     otp_code: Optional[str] = None
@@ -58,6 +91,7 @@ class TokenResponse(BaseModel):
     user_id: str
     email: str
     full_name: str
+    phone: Optional[str] = None
     role: str
     org_id: str
     org_name: str
@@ -114,6 +148,7 @@ def _build_token_response(user: User, org: Optional[Organization], vendor_id: Op
         user_id=user.id,
         email=user.email,
         full_name=user.full_name,
+        phone=user.phone,
         role=user.role,
         org_id=user.org_id,
         org_name=org.name if org else "",
@@ -352,6 +387,33 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
     if effective_org_type == "builder" and assigned_role not in {"buyer", "approver", "viewer"}:
         assigned_role = "buyer"
 
+    # --- Builder business profile: normalize + validate (builder only) ---
+    # Vendor registration keeps its existing fields and behavior untouched.
+    legal_name_b = contact_person_b = None
+    business_phone_b = business_email_b = whatsapp_number_b = None
+    district_b = state_b = gstin_b = address_b = town_b = pincode_b = None
+    whatsapp_opt_in_b = False
+    if effective_org_type == "builder":
+        legal_name_b = _blank_to_none(req.legal_name) or _blank_to_none(req.business_name) or _blank_to_none(req.org_name)
+        contact_person_b = _blank_to_none(req.contact_person) or _blank_to_none(req.full_name)
+        # Distinct from the OTP auth phone: never copy the private login mobile.
+        business_phone_b = _blank_to_none(req.business_phone)
+        business_email_b = _blank_to_none(req.business_email)
+        if business_email_b:
+            business_email_b = business_email_b.lower()
+            if not BUSINESS_EMAIL_RE.match(business_email_b):
+                raise HTTPException(status_code=400, detail="Invalid business email address.")
+        whatsapp_number_b = _blank_to_none(req.whatsapp_number)
+        whatsapp_opt_in_b = bool(req.whatsapp_opt_in)  # default false; explicit checkbox only
+        address_b = _blank_to_none(req.address)
+        town_b = _blank_to_none(req.town)
+        district_b = _blank_to_none(req.district)
+        state_b = _blank_to_none(req.state)
+        pincode_b = _blank_to_none(req.pincode)
+        if pincode_b and not PIN_RE.match(pincode_b):
+            raise HTTPException(status_code=400, detail="PIN code must be 6 digits.")
+        gstin_b = _normalize_gstin(req.gstin)
+
     # Registration is only allowed after a verified, single-use phone OTP proof.
     proof_token = (req.otp_proof or req.otp_token or "").strip()
     if proof_token:
@@ -471,6 +533,30 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
                 reviewer_notes="Submitted during vendor registration; awaiting admin approval.",
             )
         )
+
+    elif effective_org_type == "builder":
+        # Step 3.2: exactly one 1:1 builder business profile. Identity stays in
+        # users/organizations; no OTP proof, token or password is stored here.
+        # The whole handler is one transaction committed below, so any failure
+        # before commit rolls back the org/user/profile inserts together.
+        db.add(
+            BuilderBusinessProfile(
+                org_id=org_id,
+                legal_name=legal_name_b or effective_org_name,
+                contact_person=contact_person_b,
+                business_phone=business_phone_b,
+                business_email=business_email_b,
+                whatsapp_number=whatsapp_number_b,
+                whatsapp_opt_in=whatsapp_opt_in_b,
+                address=address_b,
+                town=town_b,
+                district=district_b,
+                state=state_b,
+                pincode=pincode_b,
+                gstin=gstin_b,
+            )
+        )
+        db.flush()
 
     db.commit()
     db.refresh(user)

@@ -70,6 +70,50 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Builder business profile normalization + validation (Step 3.2).
+    // Vendor onboarding keeps its existing fields/behavior and is not gated here.
+    let builderProfile: Record<string, any> | null = null;
+    if (orgType === "builder") {
+      const norm = (v: any): string | null => {
+        const s = String(v ?? "").trim();
+        return s ? s : null;
+      };
+      const legalName = norm(body.legal_name ?? body.business_name ?? body.org_name);
+      const contactPerson = norm(body.contact_person) ?? fullName;
+      // Deliberately NOT defaulted to the OTP auth phone: the login mobile is
+      // private and must not become the public business contact number.
+      const businessPhone = norm(body.business_phone);
+      let businessEmail = norm(body.business_email);
+      if (businessEmail) {
+        businessEmail = businessEmail.toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(businessEmail)) {
+          return NextResponse.json({ detail: "Invalid business email address." }, { status: 400 });
+        }
+      }
+      const whatsappNumber = norm(body.whatsapp_number);
+      const whatsappOptIn = body.whatsapp_opt_in === true; // explicit checkbox; default false
+      const addressB = norm(body.address);
+      const townB = norm(body.town);
+      const districtB = norm(body.district);
+      const stateB = norm(body.state);
+      const pincodeB = norm(body.pincode);
+      if (pincodeB && !/^\d{6}$/.test(pincodeB)) {
+        return NextResponse.json({ detail: "PIN code must be 6 digits." }, { status: 400 });
+      }
+      let gstinB = norm(body.gstin);
+      if (gstinB) {
+        gstinB = gstinB.replace(/\s+/g, "").toUpperCase();
+        if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(gstinB)) {
+          return NextResponse.json({ detail: "Invalid GSTIN format." }, { status: 400 });
+        }
+      }
+      builderProfile = {
+        legalName, contactPerson, businessPhone, businessEmail, whatsappNumber,
+        whatsappOptIn, address: addressB, town: townB, district: districtB,
+        state: stateB, pincode: pincodeB, gstin: gstinB,
+      };
+    }
+
     let proof = body.otp_proof || body.otp_token || "";
     if (!proof && body.otp_code) {
       let verified: Record<string, any> | null = null;
@@ -180,6 +224,24 @@ export async function POST(request: NextRequest) {
           vendorId,
           userId,
           "Submitted during vendor registration; awaiting admin approval.",
+        ]
+      );
+    } else if (orgType === "builder" && builderProfile) {
+      // Step 3.2: exactly one 1:1 builder business profile. Identity stays in
+      // users/organizations; no OTP/credential data is stored here.
+      const bbpId = newId("bbp");
+      await sql(
+        `insert into builder_business_profiles
+           (id, org_id, legal_name, contact_person, business_phone, business_email,
+            whatsapp_number, whatsapp_opt_in, address, town, district, state, pincode, gstin,
+            created_at, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), now())`,
+        [
+          bbpId, orgId, builderProfile.legalName ?? orgName, builderProfile.contactPerson,
+          builderProfile.businessPhone, builderProfile.businessEmail,
+          builderProfile.whatsappNumber, builderProfile.whatsappOptIn,
+          builderProfile.address, builderProfile.town, builderProfile.district,
+          builderProfile.state, builderProfile.pincode, builderProfile.gstin,
         ]
       );
     }

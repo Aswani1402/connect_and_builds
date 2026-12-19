@@ -1,5 +1,6 @@
 from packages.db.models.base import Base, TimestampMixin, generate_ulid
 from packages.db.models.auth_org import Organization, User, AuditLog
+from packages.db.models.builder_profile import BuilderBusinessProfile
 from packages.db.models.security import (
     PasswordResetToken,
     AdminTwoFactorChallenge,
@@ -43,6 +44,7 @@ __all__ = [
     "Organization",
     "User",
     "AuditLog",
+    "BuilderBusinessProfile",
     "PasswordResetToken",
     "AdminTwoFactorChallenge",
     "VendorContactEnquiry",

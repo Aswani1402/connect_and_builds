@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { API_BASE_URL, fetchApi } from "@/lib/api";
+import BuilderProfileSummary from "./BuilderProfileSummary";
 import RequirementFormView from "@/components/procurement/RequirementFormView";
 import PurchaseOrderDetailModal from "@/components/procurement/PurchaseOrderDetailModal";
 import VendorInviteLinksPanel from "@/components/procurement/VendorInviteLinksPanel";
@@ -45,6 +46,12 @@ interface ReqLineItemInput {
   search_query: string;
   search_results: any[];
   is_searching: boolean;
+}
+
+const CANCELLABLE_RFQ_STATUSES = new Set(["open", "issued", "active", "submitted"]);
+
+function isRfqCancellable(status: unknown) {
+  return CANCELLABLE_RFQ_STATUSES.has(String(status || "").trim().toLowerCase());
 }
 
 export default function BuilderPortalPage() {
@@ -150,6 +157,8 @@ export default function BuilderPortalPage() {
   // Selected RFQ Detail View Modal
   const [selectedRfqDetail, setSelectedRfqDetail] = useState<any>(null);
   const [isLoadingRfqDetail, setIsLoadingRfqDetail] = useState<boolean>(false);
+  const [cancellingRfqId, setCancellingRfqId] = useState<string | null>(null);
+  const [rfqActionError, setRfqActionError] = useState<string | null>(null);
 
   useEffect(() => {
     const storedToken = localStorage.getItem("nb_token");
@@ -489,6 +498,43 @@ export default function BuilderPortalPage() {
     }
   };
 
+  const handleCancelRfq = async (rfqId: string) => {
+    if (!rfqId || cancellingRfqId) return;
+
+    const current = selectedRfqDetail?.id === rfqId ? selectedRfqDetail : rfqs.find((r) => r.id === rfqId);
+    if (!isRfqCancellable(current?.status)) {
+      setRfqActionError("Only open RFQs before award can be cancelled.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      "Cancel this RFQ? Vendors will no longer be able to quote, and selected line items will be released. This cannot be undone."
+    );
+    if (!confirmed) return;
+
+    setCancellingRfqId(rfqId);
+    setRfqActionError(null);
+    try {
+      const res: any = await fetchApi(`/procurement/rfqs/${encodeURIComponent(rfqId)}/cancel`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({}),
+      });
+
+      setActionNotice(`RFQ ${res?.rfq_number || rfqId} cancelled.`);
+      setTimeout(() => setActionNotice(null), 6000);
+      setSelectedRfqDetail((prev: any) =>
+        prev && prev.id === rfqId ? { ...prev, status: "cancelled" } : prev
+      );
+      await loadDashboardData(token);
+    } catch (err: any) {
+      const message = err?.message || "Failed to cancel RFQ.";
+      setRfqActionError(message);
+    } finally {
+      setCancellingRfqId(null);
+    }
+  };
+
   // Live Material Search for Dynamic Rows
   const handleMaterialSearch = async (index: number, query: string) => {
     const updated = [...reqItems];
@@ -796,6 +842,12 @@ export default function BuilderPortalPage() {
             >
               ⚙️ API &amp; Webhooks
             </Link>
+            <Link
+              href="/portal/builder/profile"
+              className="px-3 py-1.5 text-xs font-black uppercase border-2 border-[#2C2624] bg-white text-[#2C2624] hover:bg-[#B94D24] hover:text-white transition"
+            >
+              👤 Profile
+            </Link>
           </div>
         </div>
       </div>
@@ -822,6 +874,7 @@ export default function BuilderPortalPage() {
            ======================================================== */}
         {activeTab === "overview" && (
           <div className="space-y-8">
+            <BuilderProfileSummary />
             {/* Header & Quick Action Bar */}
             <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4 border-b-4 border-[#2C2624] pb-6">
               <div>
@@ -1361,6 +1414,12 @@ export default function BuilderPortalPage() {
               </div>
             </div>
 
+            {rfqActionError && (
+              <div role="alert" className="border-2 border-[#7D301A] bg-white p-3 text-xs font-black uppercase text-[#7D301A]">
+                {rfqActionError}
+              </div>
+            )}
+
             {rfqs.length === 0 ? (
               <div className="border-4 border-[#2C2624] p-8 text-center bg-white shadow-[4px_4px_0px_#2C2624]">
                 <h3 className="text-lg font-black uppercase">No Active RFQs</h3>
@@ -1406,6 +1465,16 @@ export default function BuilderPortalPage() {
                     </div>
 
                     <div className="flex items-center gap-3">
+                      {isRfqCancellable(rfq.status) && (
+                        <button
+                          type="button"
+                          onClick={() => handleCancelRfq(rfq.id)}
+                          disabled={cancellingRfqId === rfq.id}
+                          className="px-3 py-2 bg-white text-[#7D301A] font-black uppercase text-xs border-2 border-[#7D301A] hover:bg-[#7D301A] hover:text-white transition disabled:opacity-60"
+                        >
+                          {cancellingRfqId === rfq.id ? "Cancelling..." : "Cancel RFQ"}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => openRfqDetail(rfq.id)}
@@ -2426,13 +2495,25 @@ export default function BuilderPortalPage() {
               initialInvitations={selectedRfqDetail.invited_vendors || []}
             />
 
-            <div className="pt-4 border-t-3 border-[#2C2624] flex justify-between items-center">
-              <Link
-                href={`/portal/builder/rfqs/${selectedRfqDetail.id}/compare`}
-                className="px-5 py-2.5 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none transition"
-              >
-                Compare Quotations &rarr;
-              </Link>
+            <div className="pt-4 border-t-3 border-[#2C2624] flex flex-wrap justify-between items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                {isRfqCancellable(selectedRfqDetail.status) && (
+                  <button
+                    type="button"
+                    onClick={() => handleCancelRfq(selectedRfqDetail.id)}
+                    disabled={cancellingRfqId === selectedRfqDetail.id}
+                    className="px-5 py-2.5 bg-white text-[#7D301A] font-black uppercase text-xs border-2 border-[#7D301A] shadow-[2px_2px_0px_#2C2624] hover:bg-[#7D301A] hover:text-white transition disabled:opacity-60"
+                  >
+                    {cancellingRfqId === selectedRfqDetail.id ? "Cancelling..." : "Cancel RFQ"}
+                  </button>
+                )}
+                <Link
+                  href={`/portal/builder/rfqs/${selectedRfqDetail.id}/compare`}
+                  className="px-5 py-2.5 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none transition"
+                >
+                  Compare Quotations &rarr;
+                </Link>
+              </div>
               <button
                 type="button"
                 onClick={() => setSelectedRfqDetail(null)}

@@ -156,6 +156,170 @@ function requireBuilder(user: SessionUser) {
   }
 }
 
+const BUILDER_PROFILE_FIELDS = [
+  "legal_name",
+  "contact_person",
+  "business_phone",
+  "business_email",
+  "whatsapp_number",
+  "whatsapp_opt_in",
+  "address",
+  "town",
+  "district",
+  "state",
+  "pincode",
+  "gstin",
+] as const;
+
+const BUILDER_PROFILE_BLANKABLE = new Set([
+  "legal_name",
+  "contact_person",
+  "business_phone",
+  "whatsapp_number",
+  "address",
+  "town",
+  "district",
+  "state",
+]);
+
+const BUILDER_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const BUILDER_PIN_RE = /^\d{6}$/;
+const BUILDER_GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+
+function builderBlankToNone(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  return text || null;
+}
+
+function normalizeBuilderGstin(value: unknown): string | null {
+  const text = builderBlankToNone(value);
+  if (!text) return null;
+  const normalized = text.replace(/\s+/g, "").toUpperCase();
+  if (!BUILDER_GSTIN_RE.test(normalized)) fail(400, "Invalid GSTIN format.");
+  return normalized;
+}
+
+function requireBuilderProfileUser(user: SessionUser) {
+  if (user.role === "admin") {
+    fail(403, "Admin accounts do not manage a builder business profile");
+  }
+  if (user.org_type !== "builder") {
+    fail(403, "Only builder accounts can access /builders/me");
+  }
+}
+
+function serializeBuilderProfile(profile: any, user: SessionUser) {
+  return {
+    id: profile.id,
+    org_id: profile.org_id,
+    legal_name: profile.legal_name ?? null,
+    contact_person: profile.contact_person ?? null,
+    business_phone: profile.business_phone ?? null,
+    business_email: profile.business_email ?? null,
+    whatsapp_number: profile.whatsapp_number ?? null,
+    whatsapp_opt_in: Boolean(profile.whatsapp_opt_in),
+    address: profile.address ?? null,
+    town: profile.town ?? null,
+    district: profile.district ?? null,
+    state: profile.state ?? null,
+    pincode: profile.pincode ?? null,
+    gstin: profile.gstin ?? null,
+    organization: {
+      id: user.org_id,
+      name: user.org_name,
+      org_type: user.org_type,
+    },
+    created_at: profile.created_at ?? null,
+    updated_at: profile.updated_at ?? null,
+  };
+}
+
+async function getOwnedBuilderProfile(user: SessionUser) {
+  const profile = await sqlOne<any>(
+    `select * from builder_business_profiles where org_id = $1`,
+    [user.org_id]
+  );
+  if (!profile) fail(404, "Builder business profile not found for this organization");
+  return profile;
+}
+
+async function getMyBuilderProfile(user: SessionUser) {
+  requireBuilderProfileUser(user);
+  const profile = await getOwnedBuilderProfile(user);
+  return json(serializeBuilderProfile(profile, user));
+}
+
+async function updateMyBuilderProfile(user: SessionUser, body: any) {
+  requireBuilderProfileUser(user);
+  await getOwnedBuilderProfile(user);
+
+  const source = body && typeof body === "object" && !Array.isArray(body) ? body : {};
+  const updates: Record<string, any> = {};
+
+  for (const key of BUILDER_PROFILE_FIELDS) {
+    if (!(key in source)) continue;
+    const value = source[key];
+
+    if (key === "whatsapp_opt_in") {
+      if (value === null || value === undefined) continue;
+      updates[key] = value === true;
+      continue;
+    }
+
+    if (key === "business_email") {
+      const email = builderBlankToNone(value);
+      if (email) {
+        const normalized = email.toLowerCase();
+        if (!BUILDER_EMAIL_RE.test(normalized)) fail(400, "Invalid business email address.");
+        updates[key] = normalized;
+      } else {
+        updates[key] = null;
+      }
+      continue;
+    }
+
+    if (key === "pincode") {
+      const pincode = builderBlankToNone(value);
+      if (pincode && !BUILDER_PIN_RE.test(pincode)) fail(400, "PIN code must be 6 digits.");
+      updates[key] = pincode;
+      continue;
+    }
+
+    if (key === "gstin") {
+      updates[key] = normalizeBuilderGstin(value);
+      continue;
+    }
+
+    if (BUILDER_PROFILE_BLANKABLE.has(key)) {
+      updates[key] = builderBlankToNone(value);
+    }
+  }
+
+  if (Object.keys(updates).length > 0) {
+    const sets: string[] = [];
+    const params: any[] = [];
+
+    for (const [key, value] of Object.entries(updates)) {
+      params.push(value);
+      sets.push(`${key} = $${params.length}`);
+    }
+
+    params.push(user.org_id);
+    await sql(
+      `update builder_business_profiles set ${sets.join(", ")}, updated_at = now() where org_id = $${params.length}`,
+      params
+    );
+  }
+
+  const profile = await sqlOne<any>(
+    `select * from builder_business_profiles where org_id = $1`,
+    [user.org_id]
+  );
+  if (!profile) fail(404, "Builder business profile not found for this organization");
+  return json(serializeBuilderProfile(profile, user));
+}
+
 function inClause(values: any[], params: any[]): string {
   return values
     .map((value) => {
@@ -2070,16 +2234,28 @@ async function createRequirement(user: SessionUser, body: any) {
   const hasMaterial = processed.some((p) => p.requirement_kind === "material");
   const reqType = body.requirement_type || (hasService && hasMaterial ? "mixed" : hasService ? "service" : "material");
 
+  const contactName = builderBlankToNone(body.contact_name);
+  if (contactName && contactName.length > 255) {
+    fail(400, "Builder name is too long (max 255 characters).");
+  }
+  const contactPhone = builderBlankToNone(body.contact_phone);
+  if (contactPhone) {
+    const phoneDigits = contactPhone.replace(/\D/g, "");
+    if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+      fail(400, "Enter a valid builder phone number.");
+    }
+  }
+
   let requirement: any = null;
   for (let attempt = 0; attempt < 5; attempt++) {
     const code = await nextSequential3(todayCode("REQ"), "requirements", "requirement_code");
     try {
       requirement = await sqlOne<any>(
         `insert into requirements
-          (id, requirement_code, org_id, project_id, title, requirement_type, source, external_id, status, delivery_address, delivery_date, instructions, created_by, created_at, updated_at)
-         values ($1, $2, $3, $4, $5, $6, 'portal', null, 'rfq_created', $7, $8, $9, $10, now(), now())
+          (id, requirement_code, org_id, project_id, title, requirement_type, source, external_id, status, delivery_address, delivery_date, instructions, contact_name, contact_phone, created_by, created_at, updated_at)
+         values ($1, $2, $3, $4, $5, $6, 'portal', null, 'rfq_created', $7, $8, $9, $10, $11, $12, now(), now())
          returning *`,
-        [newId("req"), code, user.org_id, projectId, title, reqType, deliveryAddress, deliveryDate, instructions, user.id]
+        [newId("req"), code, user.org_id, projectId, title, reqType, deliveryAddress, deliveryDate, instructions, contactName, contactPhone, user.id]
       );
       break;
     } catch (error: any) {
@@ -2190,6 +2366,8 @@ async function listRequirements(user: SessionUser, projectId: string | null) {
       quotes_count: num(r.quotes_count),
       vendor_form_path: r.rfq_id ? `/quote/${r.rfq_id}` : `/quote/${r.id}`,
       delivery_address: r.delivery_address,
+      contact_name: r.contact_name ?? null,
+      contact_phone: r.contact_phone ?? null,
       delivery_date: iso(r.delivery_date),
       created_at: iso(r.created_at),
     }))
@@ -2259,6 +2437,8 @@ async function requirementDetail(user: SessionUser, id: string) {
     project_name: r.project_name || "Unassigned Project",
     project_code: r.project_code || "",
     delivery_address: r.delivery_address,
+    contact_name: r.contact_name ?? null,
+    contact_phone: r.contact_phone ?? null,
     delivery_date: iso(r.delivery_date),
     created_at: iso(r.created_at),
     rfq_id: rfq?.id || null,
@@ -3154,6 +3334,7 @@ async function inviteVendorsForRfq(user: SessionUser, rfqId: string, body: any) 
   let vendorIds: string[] = Array.isArray(body.vendor_ids)
     ? Array.from(new Set(body.vendor_ids.map((x: any) => String(x).trim()).filter(Boolean)))
     : [];
+  const explicitVendorIds = new Set(vendorIds);
 
   if (vendorIds.length === 0 && body.auto_match === true) {
     const lineItems = await sql<any>(
@@ -3209,6 +3390,7 @@ async function inviteVendorsForRfq(user: SessionUser, rfqId: string, body: any) 
     vendorIds = Array.from(new Set(collected)).slice(0, 8);
   }
 
+  const vendorEligibility = new Map<string, boolean>();
   for (const vid of vendorIds) {
     const exists = await sqlOne<any>(
       `select id from vendors where id = $1 and is_active = true
@@ -3218,7 +3400,18 @@ async function inviteVendorsForRfq(user: SessionUser, rfqId: string, body: any) 
          ))`,
       [vid, rfq.org_id]
     );
-    if (!exists) continue;
+    vendorEligibility.set(vid, Boolean(exists));
+  }
+
+  const hasInvalidExplicitVendor = vendorIds.some(
+    (vid) => explicitVendorIds.has(vid) && !vendorEligibility.get(vid)
+  );
+  if (hasInvalidExplicitVendor) {
+    fail(400, "One or more selected vendors could not be invited.");
+  }
+
+  for (const vid of vendorIds) {
+    if (!vendorEligibility.get(vid)) continue;
     await sql(
       `insert into rfq_vendor_invitations (id, rfq_id, vendor_id, status, token_nonce, created_at, updated_at)
        values ($1, $2, $3, 'invited', $4, now(), now())
@@ -3411,6 +3604,408 @@ async function loadVendorPrefill(vendorId: string, orgId: string) {
     }
   }
   return { prefillRates, lastPaymentTerms, lastDeliveryPaise };
+}
+
+async function cancelRfq(user: SessionUser, rfqId: string) {
+  requireRole(user, ["buyer", "admin"]);
+  const isAdmin = user.role === "admin";
+  const existing = await sqlOne<any>(
+    `select id, org_id, rfq_number, status, requirement_id from rfqs where id = $1 or rfq_number = $1`,
+    [rfqId]
+  );
+  if (!existing) fail(404, "RFQ not found");
+  if (!isAdmin && existing.org_id !== user.org_id) fail(403, "Access denied");
+
+  const currentStatus = String(existing.status || "").toLowerCase();
+  if (currentStatus === "cancelled") {
+    return json({ status: "cancelled", rfq_id: existing.id, rfq_number: existing.rfq_number, idempotent: true });
+  }
+  if (currentStatus === "awarded") {
+    fail(400, "Cannot cancel an awarded RFQ.");
+  }
+  const awardedQuote = await sqlOne<any>(
+    `select q.id from quotes q where q.rfq_id = $1 and q.status = 'awarded' limit 1`,
+    [existing.id]
+  );
+  if (awardedQuote) fail(400, "Cannot cancel an RFQ with an awarded quotation.");
+
+  const result = await sqlOne<any>(
+    `with target_rfq as (
+       select id, org_id, rfq_number, status, requirement_id
+       from rfqs
+       where id = $1 or rfq_number = $1
+       for update
+     ),
+     cancelled_rfq as (
+       update rfqs r
+       set status = 'cancelled', updated_at = now()
+       from target_rfq t
+       where r.id = t.id
+         and ($2::boolean = true or t.org_id = $3)
+         and lower(t.status) in ('open', 'issued', 'active', 'submitted')
+       returning r.id, r.rfq_number, r.org_id, r.requirement_id, r.revision, t.status as prior_status
+     ),
+     deleted_claims as (
+       delete from active_rfq_line_item_claims c
+       using cancelled_rfq cr
+       where c.rfq_id = cr.id
+       returning c.requirement_line_item_id
+     ),
+     closed_requirement as (
+       update requirements req
+       set status = 'closed', updated_at = now()
+       from cancelled_rfq cr
+       where req.id = cr.requirement_id
+         and lower(coalesce(req.status, '')) in ('submitted', 'rfq_created', 'quoted')
+         and not exists (
+           select 1 from rfqs other
+           where other.requirement_id = cr.requirement_id
+             and other.id <> cr.id
+             and lower(other.status) in ('open', 'issued', 'active', 'submitted', 'awarded')
+         )
+       returning req.id as requirement_id
+     )
+     select t.id as found_id,
+            t.org_id as found_org_id,
+            t.rfq_number as found_rfq_number,
+            t.status as found_status,
+            cr.id as cancelled_id,
+            cr.requirement_id as requirement_id,
+            cr.prior_status,
+            (select count(*)::int from deleted_claims) as released_claims_count,
+            (select count(*)::int from closed_requirement) as closed_requirement_count
+     from target_rfq t
+     left join cancelled_rfq cr on cr.id = t.id`,
+    [rfqId, isAdmin, user.org_id],
+    { readOnly: false }
+  );
+
+  if (!result?.found_id) fail(404, "RFQ not found");
+  if (!isAdmin && result.found_org_id !== user.org_id) fail(403, "Access denied");
+  if (!result.cancelled_id) {
+    const status = String(result.found_status || "").toLowerCase();
+    if (status === "awarded") fail(400, "Cannot cancel an awarded RFQ.");
+    fail(400, `Cannot cancel RFQ in status '${result.found_status}'.`);
+  }
+
+  await audit("RFQ_CANCELLED", "rfq", result.cancelled_id, {
+    orgId: result.found_org_id,
+    userId: user.id,
+    details: {
+      rfq_number: result.found_rfq_number,
+      prior_status: result.prior_status,
+      released_claims: num(result.released_claims_count),
+      requirement_closed: num(result.closed_requirement_count) > 0,
+    },
+  });
+
+  return json({
+    status: "cancelled",
+    rfq_id: result.cancelled_id,
+    rfq_number: result.found_rfq_number,
+    requirement_id: result.requirement_id || null,
+    released_claims_count: num(result.released_claims_count),
+    requirement_closed: num(result.closed_requirement_count) > 0,
+  });
+}
+
+async function expireRfq(user: SessionUser, rfqId: string) {
+  requireRole(user, ["buyer", "admin"]);
+  const isAdmin = user.role === "admin";
+  const existing = await sqlOne<any>(
+    `select id, org_id, rfq_number, status, submission_deadline, requirement_id from rfqs where id = $1 or rfq_number = $1`,
+    [rfqId]
+  );
+  if (!existing) fail(404, "RFQ not found");
+  if (!isAdmin && existing.org_id !== user.org_id) fail(403, "Access denied");
+
+  const status = String(existing.status || "").toLowerCase();
+  if (status === "expired") {
+    return json({ status: "expired", rfq_id: existing.id, rfq_number: existing.rfq_number, idempotent: true });
+  }
+  if (["awarded", "cancelled", "closed"].includes(status)) {
+    fail(400, `Cannot expire RFQ in status '${existing.status}'.`);
+  }
+  if (!OPEN_RFQ_STATUSES.has(status)) {
+    fail(400, `Cannot expire RFQ in status '${existing.status}'.`);
+  }
+
+  const deadline = iso(existing.submission_deadline)?.slice(0, 10) || null;
+  const today = new Date().toISOString().slice(0, 10);
+  if (!deadline || deadline >= today) {
+    fail(400, "RFQ is not past its submission deadline.");
+  }
+
+  const result = await sqlOne<any>(
+    `with target_rfq as (
+       select id, org_id, rfq_number, status, requirement_id, submission_deadline
+       from rfqs
+       where id = $1 or rfq_number = $1
+       for update
+     ),
+     expired_rfq as (
+       update rfqs r
+       set status = 'expired', updated_at = now()
+       from target_rfq t
+       where r.id = t.id
+         and ($2::boolean = true or t.org_id = $3)
+         and lower(t.status) in ('open', 'issued', 'active', 'submitted')
+         and t.submission_deadline is not null
+         and t.submission_deadline < current_date
+       returning r.id, r.rfq_number, r.org_id, r.requirement_id, t.status as prior_status
+     ),
+     deleted_claims as (
+       delete from active_rfq_line_item_claims c
+       using expired_rfq er
+       where c.rfq_id = er.id
+       returning c.requirement_line_item_id
+     )
+     select t.id as found_id,
+            t.org_id as found_org_id,
+            t.rfq_number as found_rfq_number,
+            t.status as found_status,
+            er.id as expired_id,
+            er.requirement_id as requirement_id,
+            er.prior_status,
+            (select count(*)::int from deleted_claims) as released_claims_count
+     from target_rfq t
+     left join expired_rfq er on er.id = t.id`,
+    [rfqId, isAdmin, user.org_id],
+    { readOnly: false }
+  );
+
+  if (!result?.found_id) fail(404, "RFQ not found");
+  if (!isAdmin && result.found_org_id !== user.org_id) fail(403, "Access denied");
+  if (!result.expired_id) fail(400, "RFQ could not be marked expired.");
+
+  await audit("RFQ_EXPIRED", "rfq", result.expired_id, {
+    orgId: result.found_org_id,
+    userId: user.id,
+    details: { rfq_number: result.found_rfq_number, prior_status: result.prior_status },
+  });
+
+  return json({
+    status: "expired",
+    rfq_id: result.expired_id,
+    rfq_number: result.found_rfq_number,
+    requirement_id: result.requirement_id || null,
+    released_claims_count: num(result.released_claims_count),
+  });
+}
+
+const RFQ_EXPIRY_BATCH_SIZE = 100;
+const RFQ_EXPIRY_MAX_BATCHES = 5;
+
+async function expireDueRfqs() {
+  const summary = {
+    checked: 0,
+    expired: 0,
+    skipped: 0,
+    failed: 0,
+    batches: 0,
+  };
+  const attemptedIds = new Set<string>();
+
+  for (let batchIndex = 0; batchIndex < RFQ_EXPIRY_MAX_BATCHES; batchIndex += 1) {
+    const queryParams: any[] = [];
+    let exclusionSql = "";
+
+    if (attemptedIds.size > 0) {
+      const placeholders = inClause(Array.from(attemptedIds), queryParams);
+      exclusionSql = ` and id not in (${placeholders})`;
+    }
+
+    queryParams.push(RFQ_EXPIRY_BATCH_SIZE);
+    const limitPlaceholder = `$${queryParams.length}`;
+
+    const dueRfqs = await sql<any>(
+      `select id
+       from rfqs
+       where lower(coalesce(status, '')) in ('open', 'issued', 'active', 'submitted')
+         and submission_deadline is not null
+         and submission_deadline < current_date
+         and not exists (
+           select 1 from quotes q
+           where q.rfq_id = rfqs.id and lower(q.status) = 'awarded'
+         )
+         ${exclusionSql}
+       order by submission_deadline asc
+       limit ${limitPlaceholder}`,
+      queryParams
+    );
+
+    summary.batches += 1;
+    if (!dueRfqs.length) break;
+
+    summary.checked += dueRfqs.length;
+
+    for (const row of dueRfqs) {
+      const rfqId = String(row?.id || "");
+      if (!rfqId) {
+        summary.skipped += 1;
+        continue;
+      }
+
+      attemptedIds.add(rfqId);
+
+      try {
+        const result = await sqlOne<any>(
+          `with target_rfq as (
+             select id, org_id, rfq_number, status, requirement_id, submission_deadline
+             from rfqs
+             where id = $1
+             for update
+           ),
+           expired_rfq as (
+             update rfqs r
+             set status = 'expired', updated_at = now()
+             from target_rfq t
+             where r.id = t.id
+               and $2::boolean = true
+               and lower(t.status) in ('open', 'issued', 'active', 'submitted')
+               and t.submission_deadline is not null
+               and t.submission_deadline < current_date
+               and not exists (
+                 select 1 from quotes q
+                 where q.rfq_id = r.id and lower(q.status) = 'awarded'
+               )
+             returning r.id, r.rfq_number, r.org_id, r.requirement_id, t.status as prior_status
+           ),
+           deleted_claims as (
+             delete from active_rfq_line_item_claims c
+             using expired_rfq er
+             where c.rfq_id = er.id
+             returning c.requirement_line_item_id
+           )
+           select t.id as found_id,
+                  er.id as expired_id,
+                  er.requirement_id as requirement_id,
+                  er.prior_status,
+                  (select count(*)::int from deleted_claims) as released_claims_count
+           from target_rfq t
+           left join expired_rfq er on er.id = t.id`,
+          [rfqId, true, null],
+          { readOnly: false }
+        );
+
+        if (result?.expired_id) {
+          summary.expired += 1;
+        } else {
+          summary.skipped += 1;
+        }
+      } catch (error: any) {
+        summary.failed += 1;
+        console.error("[cron] rfq expiry item failed", {
+          rfqId,
+          error: error?.message || String(error),
+        });
+      }
+    }
+
+    if (dueRfqs.length < RFQ_EXPIRY_BATCH_SIZE) break;
+  }
+
+  console.log("[cron] rfq expiry summary", JSON.stringify(summary));
+  return summary;
+}
+
+async function runScheduledCron(req: NextRequest) {
+  const response = await handleCronDispatch(req);
+  if (response.status === 200) {
+    try {
+      await expireDueRfqs();
+    } catch (error: any) {
+      console.error("[cron] rfq expiry batch failed", error?.message || String(error));
+    }
+  }
+  return response;
+}
+
+async function declineVendorInvitation(req: NextRequest, rfqId: string, body: any) {
+  const rfq = await sqlOne<any>(`select * from rfqs where id = $1 or rfq_number = $1`, [rfqId]);
+  if (!rfq) fail(404, "RFQ not found");
+
+  const rawToken = String(body?.invite_token || body?.token || "").trim();
+  const user = await getAuthUser(req);
+  let vendor: any = null;
+  let invitation: any = null;
+
+  if (rawToken) {
+    const verified = verifyVendorInviteToken(rawToken, rfq.id);
+    if (!verified) fail(403, "Invalid or expired vendor invitation signature.");
+
+    const ctx = await loadSignedInvitationContext(rfq, verified);
+    if (!ctx.ok) {
+      if (ctx.kind === "declined") {
+        return json({ status: "declined", rfq_id: rfq.id, idempotent: true });
+      }
+      fail(ctx.status || 403, ctx.message || "Vendor invitation is not eligible for decline.");
+    }
+
+    vendor = ctx.vendor;
+    invitation = await sqlOne<any>(
+      `select * from rfq_vendor_invitations where id = $1 and rfq_id = $2 and vendor_id = $3`,
+      [verified.invitation_id, rfq.id, verified.vendor_id]
+    );
+  } else {
+    if (!user || !isVendor(user)) {
+      fail(403, "Vendor sign-in or a valid signed invitation token is required.");
+    }
+    vendor = await findLinkedVendorForUser(user);
+    if (!vendor) fail(403, "No authorized vendor profile is linked to this account.");
+    invitation = await sqlOne<any>(
+      `select * from rfq_vendor_invitations where rfq_id = $1 and vendor_id = $2`,
+      [rfq.id, vendor.id]
+    );
+  }
+
+  if (!vendor?.id) fail(403, "Only the invited vendor can decline this invitation.");
+  if (!invitation) fail(403, "Only the invited vendor can decline this invitation.");
+
+  const invitationStatus = String(invitation.status || "invited").toLowerCase();
+  if (invitation.revoked_at || invitationStatus === "revoked") {
+    fail(403, "This vendor invitation has been revoked.");
+  }
+  if (invitationStatus === "declined") {
+    return json({
+      status: "declined",
+      invitation_id: invitation.id,
+      vendor_id: vendor.id,
+      rfq_id: rfq.id,
+      idempotent: true,
+    });
+  }
+  if (invitationStatus === "quoted") {
+    fail(400, "This invitation already has a quotation and cannot be declined.");
+  }
+
+  const updated = await sqlOne<any>(
+    `update rfq_vendor_invitations
+     set status = 'declined',
+         updated_at = now(),
+         first_responded_at = coalesce(first_responded_at, now())
+     where id = $1 and rfq_id = $2 and vendor_id = $3
+       and lower(coalesce(status, 'invited')) not in ('quoted', 'revoked')
+     returning id, rfq_id, vendor_id, status, updated_at, first_responded_at`,
+    [invitation.id, rfq.id, vendor.id],
+    { readOnly: false }
+  );
+
+  if (!updated) fail(400, "Invitation could not be declined.");
+
+  await audit("RFQ_INVITATION_DECLINED", "rfq_invitation", updated.id, {
+    orgId: rfq.org_id,
+    userId: user?.id || null,
+    details: { rfq_id: rfq.id, vendor_id: vendor.id },
+  });
+
+  return json({
+    status: "declined",
+    invitation_id: updated.id,
+    vendor_id: updated.vendor_id,
+    rfq_id: rfq.id,
+    declined_at: iso(updated.updated_at),
+  });
 }
 
 function getRfqSubmissionRejectionReason(rfq: any, reqRow?: any): string | null {
@@ -6827,6 +7422,16 @@ async function dispatch(req: NextRequest, path: string[]) {
     );
   }
 
+  if (p0 === "builders") {
+    if (p1 === "me" && !p2) {
+      const user = await requireUser(req);
+      if (method === "GET") return getMyBuilderProfile(user);
+      if (method === "PATCH" || method === "PUT") {
+        return updateMyBuilderProfile(user, await req.json().catch(() => ({})));
+      }
+    }
+  }
+
   if (p0 === "vendors") {
     if (!p1) {
       if (method === "GET") return listVendors(req);
@@ -6972,6 +7577,9 @@ async function dispatch(req: NextRequest, path: string[]) {
           return createRfq(user, await req.json().catch(() => ({})));
         }
       }
+      if (p2 && p3 === "decline" && method === "POST") {
+        return declineVendorInvitation(req, p2, await req.json().catch(() => ({})));
+      }
       if (p2 && p3 === "invite-links" && method === "POST") {
         const user = await requireUser(req);
         requireBuilder(user);
@@ -6981,6 +7589,16 @@ async function dispatch(req: NextRequest, path: string[]) {
         const user = await requireUser(req);
         requireBuilder(user);
         return revokeVendorInvitation(user, p2, p4);
+      }
+      if (p2 && p3 === "cancel" && method === "POST") {
+        const user = await requireUser(req);
+        requireBuilder(user);
+        return cancelRfq(user, p2);
+      }
+      if (p2 && p3 === "expire" && method === "POST") {
+        const user = await requireUser(req);
+        requireBuilder(user);
+        return expireRfq(user, p2);
       }
       if (p2 && p3 === "close" && method === "POST") {
         const user = await requireUser(req);
@@ -7167,7 +7785,7 @@ async function dispatch(req: NextRequest, path: string[]) {
       if (p2 && !p3 && method === "GET") return handleIntegrationGetRequirement(req, p2);
     }
     if (p1 === "webhooks" && p2 === "dispatch-due" && method === "GET") {
-      return handleCronDispatch(req);
+      return runScheduledCron(req);
     }
     if (p1 === "webhooks" && p2 === "dispatch-due" && method === "POST") {
       const user = await requireUser(req);

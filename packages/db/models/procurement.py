@@ -44,6 +44,11 @@ class Requirement(Base, TimestampMixin):
     delivery_address = Column(Text, nullable=False)
     delivery_date = Column(Date, nullable=True)
     instructions = Column(Text, nullable=True)
+    # Internal builder-identification snapshot for this requirement only.
+    # Defaulted from the authenticated account at creation, editable per requirement;
+    # never written back to users/organizations and never exposed to vendors/public.
+    contact_name = Column(String(255), nullable=True)
+    contact_phone = Column(String(50), nullable=True)
     created_by = Column(String(32), ForeignKey("users.id"), nullable=False)
 
     project = relationship("Project", back_populates="requirements")

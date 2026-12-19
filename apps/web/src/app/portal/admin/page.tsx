@@ -53,6 +53,8 @@ export default function AdminConsolePage() {
   const [addMatError, setAddMatError] = useState<string | null>(null);
   const [isAddingMat, setIsAddingMat] = useState(false);
 
+  const [adminRequirements, setAdminRequirements] = useState<any[]>([]);
+
   const loadAdminData = async (token: string) => {
     try {
       const authHeaders = { Authorization: `Bearer ${token}` };
@@ -89,6 +91,9 @@ export default function AdminConsolePage() {
       setWaMessages(waMsgs || []);
       setUsersList(usrs?.users || []);
       setOrgsList(orgs?.organizations || []);
+      fetchApi<any>("/admin/requirements?limit=100", { headers: authHeaders })
+        .then((rq) => setAdminRequirements(Array.isArray(rq?.requirements) ? rq.requirements : []))
+        .catch(() => setAdminRequirements([]));
       if (cats && cats.length > 0 && !newMatCatId) {
         setNewMatCatId(cats[0].id);
       }
@@ -759,6 +764,50 @@ export default function AdminConsolePage() {
               </tbody>
             </table>
           </div>
+
+          <div className="border-t-2 border-[#2C2624]/15 pt-4 space-y-3">
+            <div className="flex justify-between items-center">
+              <h4 className="text-xs font-black uppercase tracking-wider text-[#2C2624]">Recent Builder Requirements</h4>
+              <span className="text-[10px] font-black bg-[#2C2624] text-white px-2 py-0.5 border border-[#2C2624]">{adminRequirements.length}</span>
+            </div>
+            {adminRequirements.length === 0 ? (
+              <p className="text-xs font-bold text-[#2C2624]/70 border-2 border-[#2C2624] bg-[#FEF7EC] p-3">No builder requirements found.</p>
+            ) : (
+              <div className="space-y-3">
+                {adminRequirements.map((rq: any) => (
+                  <div key={rq.id} className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3 space-y-2">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <div className="font-black text-xs text-[#2C2624]">{rq.requirement_code || rq.id} · {rq.title}</div>
+                      <div className="text-[10px] font-bold text-[#2C2624]/70">
+                        {rq.created_at ? new Date(rq.created_at).toLocaleDateString("en-IN", { year: "numeric", month: "short", day: "numeric" }) : "Date not available"}
+                      </div>
+                    </div>
+                    {rq.description ? (
+                      <p className="text-[11px] font-bold text-[#2C2624]/80 leading-relaxed line-clamp-2">{rq.description}</p>
+                    ) : null}
+                    <div className="border-t border-[#2C2624]/15 pt-2">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-[#2C2624]/60 mb-1">Posted By — Builder Contact</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-bold text-[#2C2624]">
+                        <div>
+                          <span className="text-[#2C2624]/60 uppercase text-[10px] font-black">Name: </span>
+                          {rq.contact_name || <span className="text-[#2C2624]/50">Not provided</span>}
+                        </div>
+                        <div>
+                          <span className="text-[#2C2624]/60 uppercase text-[10px] font-black">Phone: </span>
+                          {rq.contact_phone ? (
+                            <a href={`tel:${rq.contact_phone}`} className="text-[#B94D24] underline">{rq.contact_phone}</a>
+                          ) : (
+                            <span className="text-[#2C2624]/50">Not provided</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
         </div>
       )}
 

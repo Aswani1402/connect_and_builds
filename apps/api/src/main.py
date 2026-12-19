@@ -18,6 +18,7 @@ from apps.api.src.modules.auth import router as auth_router
 from apps.api.src.modules.catalogue import router as catalogue_router
 from apps.api.src.modules.services import router as services_router
 from apps.api.src.modules.vendors import router as vendors_router
+from apps.api.src.modules.builders import router as builders_router
 from apps.api.src.modules.projects import router as projects_router
 from apps.api.src.modules.procurement import router as procurement_router
 from apps.api.src.modules.amal import router as amal_router
@@ -146,6 +147,7 @@ app.include_router(auth_router, prefix=api_v1_prefix)
 app.include_router(catalogue_router, prefix=api_v1_prefix)
 app.include_router(services_router, prefix=api_v1_prefix)
 app.include_router(vendors_router, prefix=api_v1_prefix)
+app.include_router(builders_router, prefix=api_v1_prefix)
 app.include_router(projects_router, prefix=api_v1_prefix)
 app.include_router(procurement_router, prefix=api_v1_prefix)
 app.include_router(amal_router, prefix=api_v1_prefix)

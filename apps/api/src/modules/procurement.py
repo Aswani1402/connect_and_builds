@@ -263,6 +263,9 @@ class CreateRequirementRequest(BaseModel):
     instructions: Optional[str] = None
     eligibility_mode: Optional[str] = "invite_only" # invite_only | all_eligible
     eligibility_location: Optional[str] = None
+    # Optional per-requirement builder identification snapshot (internal).
+    contact_name: Optional[str] = None
+    contact_phone: Optional[str] = None
     items: List[RequirementLineItemSchema]
 
 class MatchVendorsRequest(BaseModel):
@@ -495,6 +498,19 @@ def create_requirement(
     has_material = any(p["requirement_kind"] == "material" for p in processed_items)
     effective_req_type = (req.requirement_type or ("mixed" if (has_service and has_material) else ("service" if has_service else "material"))).strip().lower()
 
+    # Builder identification snapshot (internal). Validate supplied edits, then
+    # fall back to the authenticated account identity so a valid builder never
+    # persists blank contact snapshot. This is per-requirement data only; it is
+    # never written back to users/organizations.
+    contact_name_snap = (req.contact_name or "").strip() or user.full_name
+    contact_phone_snap = (req.contact_phone or "").strip() or (user.phone or "")
+    if req.contact_name is not None and len(req.contact_name.strip()) > 255:
+        raise HTTPException(status_code=400, detail="Builder name is too long (max 255 characters).")
+    if (req.contact_phone or "").strip():
+        phone_digits = "".join(ch for ch in req.contact_phone if ch.isdigit())
+        if not (10 <= len(phone_digits) <= 15):
+            raise HTTPException(status_code=400, detail="Enter a valid builder phone number.")
+
     # 4. Safe Sequential Requirement ID Generation under Concurrency
     max_attempts = 10
     new_req = None
@@ -513,6 +529,8 @@ def create_requirement(
                     delivery_address=req.delivery_address.strip(),
                     delivery_date=req.delivery_date,
                     instructions=req.instructions.strip() if req.instructions else None,
+                    contact_name=contact_name_snap,
+                    contact_phone=contact_phone_snap,
                     created_by=user.id
                 )
                 db.add(new_req)
@@ -600,6 +618,8 @@ def list_requirements(
             "items_count": items_count,
             "delivery_address": r.delivery_address,
             "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
+            "contact_name": r.contact_name,
+            "contact_phone": r.contact_phone,
             "created_at": r.created_at.isoformat()
         })
     return results
@@ -674,6 +694,8 @@ def get_requirement_detail(requirement_id: str, user: User = Depends(get_current
         "delivery_address": r.delivery_address,
         "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
         "instructions": getattr(r, "instructions", None),
+        "contact_name": r.contact_name,
+        "contact_phone": r.contact_phone,
         "created_at": r.created_at.isoformat(),
         "items": formatted_items
     }

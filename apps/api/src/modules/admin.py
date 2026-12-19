@@ -11,7 +11,7 @@ from packages.db.models import (
     Material, Category, Subcategory, ServiceCategory, Service,
     Vendor, VendorVerification, VendorMaterialMapping, VendorServiceMapping,
     VendorProductListing,
-    RFQ, Quote, PurchaseOrder, AuditLog, Organization, User
+    RFQ, Quote, PurchaseOrder, AuditLog, Organization, User, Requirement
 )
 from apps.api.src.core.security import require_roles, log_audit_event
 
@@ -21,6 +21,63 @@ class VerificationReviewRequest(BaseModel):
     decision: str # approve, reject
     notes: Optional[str] = None
     reason: Optional[str] = None
+
+
+def _admin_requirement_dict(r: Requirement, org_name: Optional[str] = None) -> dict:
+    """Admin-only requirement view, including the internal builder contact snapshot.
+
+    Explicit allowlist: no password hash, OTP, proof, token or auth credential is
+    ever serialized. Builder contact fields are per-requirement snapshots.
+    """
+    return {
+        "id": r.id,
+        "requirement_code": r.requirement_code or r.id,
+        "title": r.title,
+        "description": r.instructions,
+        "status": r.status,
+        "org_id": r.org_id,
+        "org_name": org_name,
+        "project_id": r.project_id,
+        "delivery_address": r.delivery_address,
+        "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "contact_name": r.contact_name,
+        "contact_phone": r.contact_phone,
+    }
+
+
+@router.get("/requirements")
+def admin_list_requirements(
+    limit: int = Query(100, ge=1, le=500),
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Cross-tenant requirement list for the admin console. Admin role enforced."""
+    rows = (
+        db.query(Requirement, Organization.name)
+        .outerjoin(Organization, Organization.id == Requirement.org_id)
+        .order_by(Requirement.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return {"requirements": [_admin_requirement_dict(r, name) for r, name in rows]}
+
+
+@router.get("/requirements/{requirement_id}")
+def admin_requirement_detail(
+    requirement_id: str,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Cross-tenant requirement detail for the admin console. Admin role enforced."""
+    r = db.query(Requirement).filter(Requirement.id == requirement_id).first()
+    if r is None:
+        r = db.query(Requirement).filter(Requirement.requirement_code == requirement_id).first()
+    if r is None:
+        raise HTTPException(status_code=404, detail="Requirement not found")
+    org = db.query(Organization).filter(Organization.id == r.org_id).first()
+    return _admin_requirement_dict(r, org.name if org else None)
+
 
 @router.get("/overview")
 def get_admin_overview(user = Depends(require_roles("admin")), db: Session = Depends(get_db)):

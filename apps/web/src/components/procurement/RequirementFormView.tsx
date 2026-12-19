@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
 import VendorInviteLinksPanel from "@/components/procurement/VendorInviteLinksPanel";
@@ -113,6 +113,54 @@ export default function RequirementFormView({
   const [reqInstructions, setReqInstructions] = useState<string>(
     isView ? requirementData?.instructions || "" : ""
   );
+
+  // Builder identification snapshot (Step: post-requirement builder ID).
+  // Editable per requirement; defaults from the logged-in account, never written back.
+  const [builderContactName, setBuilderContactName] = useState<string>("");
+  const [builderContactPhone, setBuilderContactPhone] = useState<string>("");
+  const contactTouchedRef = useRef({ name: false, phone: false });
+
+  useEffect(() => {
+    if (isView) return;
+    try {
+      const raw = localStorage.getItem("nb_user");
+      if (!raw) return;
+      const u = JSON.parse(raw);
+      setBuilderContactName((n) => n || u.full_name || u.name || u.org_name || "");
+      setBuilderContactPhone((p) => p || u.phone || "");
+    } catch {
+      /* absent/malformed stored session: leave for manual entry; server defaults from account */
+    }
+  }, [isView]);
+
+  useEffect(() => {
+    if (isView || !token) return;
+    let cancelled = false;
+
+    fetchApi<any>("/builders/me", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((profile) => {
+        if (cancelled || !profile) return;
+
+        setBuilderContactName((current) => {
+          if (contactTouchedRef.current.name) return current;
+          const profileName = String(profile.contact_person || "").trim();
+          return profileName || current;
+        });
+
+        setBuilderContactPhone((current) => {
+          if (contactTouchedRef.current.phone) return current;
+          const profilePhone = String(profile.business_phone || "").trim();
+          return profilePhone || current;
+        });
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isView, token]);
   const [eligibilityMode, setEligibilityMode] = useState<"invite_only" | "all_eligible">(
     isView
       ? requirementData?.eligibility_mode === "all_eligible"
@@ -162,6 +210,12 @@ export default function RequirementFormView({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [reviewStep, setReviewStep] = useState<boolean>(false);
   const [isCreatingReq, setIsCreatingReq] = useState<boolean>(false);
+  const [retryingInvite, setRetryingInvite] = useState<boolean>(false);
+  const [directInviteRetry, setDirectInviteRetry] = useState<{
+    res: any;
+    rfqId: string;
+    vendorIds: string[];
+  } | null>(null);
   const [showBulkPanel, setShowBulkPanel] = useState<boolean>(false);
   const [bulkText, setBulkText] = useState<string>("");
   const [bulkNotice, setBulkNotice] = useState<string | null>(null);
@@ -402,9 +456,58 @@ export default function RequirementFormView({
     }
   };
 
+  const inviteSelectedVendors = async (rfqId: string, vendorIds: string[]) => {
+    const res = await fetchApi<any>(`/procurement/rfqs/${encodeURIComponent(rfqId)}/invite-links`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        vendor_ids: vendorIds,
+        auto_match: false,
+      }),
+    });
+
+    const invitedVendors = Array.isArray(res?.invited_vendors) ? res.invited_vendors : [];
+    const invitedIds = new Set(
+      invitedVendors.map((vendor: any) => String(vendor.vendor_id || vendor.id || ""))
+    );
+    const missingVendorIds = vendorIds.filter((vendorId) => !invitedIds.has(String(vendorId)));
+
+    if (missingVendorIds.length > 0) {
+      const error = new Error("Selected vendor invitation was not confirmed.");
+      (error as any).missingVendorIds = missingVendorIds;
+      throw error;
+    }
+
+    return res;
+  };
+
+  const retryDirectInvites = async () => {
+    const pending = directInviteRetry;
+    if (!pending || retryingInvite) return;
+
+    setRetryingInvite(true);
+    setCreateReqError(null);
+    try {
+      await inviteSelectedVendors(pending.rfqId, pending.vendorIds);
+      const createdRes = pending.res;
+      setDirectInviteRetry(null);
+      onSubmitted?.(createdRes);
+    } catch (err: any) {
+      setCreateReqError(
+        `Vendor invitation retry failed: ${err?.message || "Invitation failed."} The existing RFQ and selected vendors were preserved.`
+      );
+    } finally {
+      setRetryingInvite(false);
+    }
+  };
+
   const handleCreateRequirement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isView) return;
+    if (directInviteRetry) {
+      setCreateReqError("Use Retry Vendor Invitation to preserve the created RFQ, or start a new requirement after leaving this screen.");
+      return;
+    }
     setCreateReqError(null);
 
     const errors: Record<string, string> = {};
@@ -445,6 +548,8 @@ export default function RequirementFormView({
         delivery_address: reqDeliveryAddress.trim(),
         delivery_date: reqDeliveryDate || null,
         instructions: reqInstructions.trim() || null,
+        contact_name: builderContactName.trim() || undefined,
+        contact_phone: builderContactPhone.trim() || undefined,
         eligibility_mode: eligibilityMode,
         eligibility_location: eligibilityLocation.trim() || null,
         items: reqItems.map((it) => {
@@ -475,15 +580,26 @@ export default function RequirementFormView({
         body: JSON.stringify(payload),
       });
 
-      if (res?.rfq_id && selectedVendors.length > 0) {
-        await fetchApi(`/procurement/rfqs/${encodeURIComponent(res.rfq_id)}/invite-links`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            vendor_ids: selectedVendors.map((v) => v.id),
-            auto_match: false,
-          }),
-        }).catch(() => undefined);
+      const directVendorIds = selectedVendors.map((v) => v.id);
+      if (directVendorIds.length > 0) {
+        if (!res?.rfq_id) {
+          throw new Error("Requirement was created, but the RFQ is not available for vendor invitations.");
+        }
+
+        try {
+          await inviteSelectedVendors(res.rfq_id, directVendorIds);
+        } catch (inviteErr: any) {
+          const message = inviteErr?.message || "Vendor invitation failed.";
+          setDirectInviteRetry({
+            res,
+            rfqId: res.rfq_id,
+            vendorIds: directVendorIds,
+          });
+          setCreateReqError(
+            `Requirement and RFQ were created, but vendor invitation failed: ${message} Retry the invitation without creating a new requirement.`
+          );
+          return;
+        }
       }
 
       onSubmitted?.(res);
@@ -549,9 +665,21 @@ export default function RequirementFormView({
       </div>
 
       {createReqError && (
-        <div className="p-3 bg-white border-2 border-[#2C2624] text-xs font-black uppercase text-[#2C2624]">
-          <span className="bg-[#B94D24] text-white px-1.5 py-0.5 mr-1">ERROR</span>
-          {createReqError}
+        <div className="p-3 bg-white border-2 border-[#2C2624] text-xs font-black uppercase text-[#2C2624] space-y-3">
+          <div>
+            <span className="bg-[#B94D24] text-white px-1.5 py-0.5 mr-1">ERROR</span>
+            {createReqError}
+          </div>
+          {directInviteRetry && (
+            <button
+              type="button"
+              onClick={retryDirectInvites}
+              disabled={retryingInvite || isCreatingReq}
+              className="px-4 py-2 bg-[#B94D24] text-white font-black uppercase text-[11px] border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none disabled:opacity-60"
+            >
+              {retryingInvite ? "Retrying Invitation..." : "Retry Vendor Invitation"}
+            </button>
+          )}
         </div>
       )}
 
@@ -723,6 +851,50 @@ export default function RequirementFormView({
             {fieldErrors.title && <p className="mt-1 text-[11px] font-bold text-[#7D301A]">{fieldErrors.title}</p>}
           </div>
         </div>
+
+        {!isView && (
+          <div className="p-3 bg-[#FEF7EC] border-2 border-[#2C2624] space-y-3">
+            <div className="text-[11px] font-black uppercase tracking-wider text-[#2C2624]">
+              Your details for this requirement
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-black uppercase tracking-wider mb-1 text-[#2C2624]">
+                  Builder Name
+                </label>
+                <input
+                  type="text"
+                  value={builderContactName}
+                  onChange={(e) => {
+                    contactTouchedRef.current.name = true;
+                    setBuilderContactName(e.target.value);
+                  }}
+                  placeholder="Registered builder name"
+                  className="w-full bg-white border-2 border-[#2C2624] p-2.5 font-bold text-xs text-[#2C2624] focus:outline-none focus:border-[#B94D24]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-black uppercase tracking-wider mb-1 text-[#2C2624]">
+                  Builder Phone Number
+                </label>
+                <input
+                  type="tel"
+                  value={builderContactPhone}
+                  onChange={(e) => {
+                    contactTouchedRef.current.phone = true;
+                    setBuilderContactPhone(e.target.value);
+                  }}
+                  placeholder="Registered mobile number"
+                  className="w-full bg-white border-2 border-[#2C2624] p-2.5 font-bold text-xs text-[#2C2624] focus:outline-none focus:border-[#B94D24]"
+                />
+              </div>
+            </div>
+            <p className="text-[10px] font-bold text-[#2C2624]/60 leading-relaxed">
+              Used for internal identification on this requirement only. These values are saved as a snapshot for this
+              requirement and do not change your account or business profile.
+            </p>
+          </div>
+        )}
 
         {!isView && selectedVendors.length > 0 && (
           <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] flex flex-wrap items-center justify-between gap-2">
@@ -1305,7 +1477,7 @@ export default function RequirementFormView({
             {!isView && (
               <button
                 type="submit"
-                disabled={isCreatingReq}
+                disabled={isCreatingReq || Boolean(directInviteRetry)}
                 className="px-6 py-2.5 bg-[#B94D24] text-white font-black uppercase text-xs border-3 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none disabled:opacity-50"
               >
                 {isCreatingReq

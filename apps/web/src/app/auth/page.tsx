@@ -72,6 +72,17 @@ function AuthContent() {
   const [isOtpVerified, setIsOtpVerified] = useState(false);
   const [dpdpConsent, setDpdpConsent] = useState(false);
 
+  // Builder business profile (Step 3.2). Vendor onboarding keeps using the
+  // shared businessName/town/pincode/address + dpdpConsent state above.
+  const [contactPerson, setContactPerson] = useState('');
+  const [businessPhone, setBusinessPhone] = useState('');
+  const [businessEmail, setBusinessEmail] = useState('');
+  const [whatsappNumber, setWhatsappNumber] = useState('');
+  const [builderWhatsappOptIn, setBuilderWhatsappOptIn] = useState(false);
+  const [district, setDistrict] = useState('');
+  const [state, setState] = useState('');
+  const [gstin, setGstin] = useState('');
+
   // Status & feedback
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [apiError, setApiError] = useState<string | null>(
@@ -139,6 +150,20 @@ function AuthContent() {
         errs.phone = 'Enter a valid 10-digit mobile number and verify it with OTP';
       } else if (!isOtpVerified || !otpProof) {
         errs.phone = 'Please verify your mobile number with the OTP first';
+      }
+
+      if (role === 'builder') {
+        const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (businessEmail.trim() && !emailRe.test(businessEmail.trim())) {
+          errs.businessEmail = 'Enter a valid business email address';
+        }
+        if (pincode.trim() && !/^\d{6}$/.test(pincode.trim())) {
+          errs.pincode = 'PIN code must be 6 digits';
+        }
+        const gstinNorm = gstin.trim().toUpperCase().replace(/\s+/g, '');
+        if (gstinNorm && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(gstinNorm)) {
+          errs.gstin = 'Enter a valid 15-character GSTIN, or leave blank';
+        }
       }
 
       if (!confirmPassword) {
@@ -286,20 +311,44 @@ function AuthContent() {
         }, 800);
 
       } else {
-        const payload = {
+        const isVendorRole = role === 'vendor';
+        const payload: Record<string, any> = {
           email: email.trim(),
-          password: password,
+          password,
           full_name: fullName.trim(),
           phone: phone ? phone.trim() : null,
           otp_proof: otpProof || undefined,
-          org_name: role === 'vendor' ? businessName.trim() : undefined,
-          business_name: role === 'vendor' ? businessName.trim() : undefined,
-          town: role === 'vendor' ? town.trim() : undefined,
-          pincode: role === 'vendor' ? pincode.trim() : undefined,
-          address: role === 'vendor' ? (address.trim() || undefined) : undefined,
-          whatsapp_opt_in: role === 'vendor' ? dpdpConsent : false,
           org_type: role,
         };
+
+        if (isVendorRole) {
+          // Existing vendor onboarding payload — keys/values unchanged.
+          payload.org_name = businessName.trim();
+          payload.business_name = businessName.trim();
+          payload.town = town.trim();
+          payload.pincode = pincode.trim();
+          payload.address = address.trim() || undefined;
+          payload.whatsapp_opt_in = dpdpConsent;
+        } else {
+          // Builder business profile (Step 3.2). All optional; the OTP auth
+          // mobile is never copied into the public business-phone field.
+          const blank = (v: string) => (v && v.trim() ? v.trim() : undefined);
+          const gstinRaw = blank(gstin);
+          payload.org_name = blank(businessName);
+          payload.business_name = blank(businessName);
+          payload.legal_name = blank(businessName);
+          payload.contact_person = blank(contactPerson) || fullName.trim();
+          payload.business_phone = blank(businessPhone);
+          payload.business_email = blank(businessEmail)?.toLowerCase();
+          payload.whatsapp_number = blank(whatsappNumber);
+          payload.whatsapp_opt_in = builderWhatsappOptIn === true;
+          payload.address = blank(address);
+          payload.town = blank(town);
+          payload.district = blank(district);
+          payload.state = blank(state);
+          payload.pincode = blank(pincode);
+          payload.gstin = gstinRaw ? gstinRaw.toUpperCase().replace(/\s+/g, '') : undefined;
+        }
 
         const res = await fetch(getApiEndpoint('/auth/register'), {
           method: 'POST',
@@ -621,6 +670,88 @@ function AuthContent() {
                   />
                   <span>Consent to WhatsApp RFQ notifications</span>
                 </label>
+              </div>
+            )}
+
+            {/* BUILDER BUSINESS PROFILE DETAILS (optional, Step 3.2) */}
+            {mode === 'register' && role === 'builder' && (
+              <div className="p-3 bg-[#FEF7EC] border-2 border-[#2C2624] space-y-3">
+                <p className="text-[11px] font-black uppercase tracking-wider text-[#2C2624]/70">
+                  Business details (optional — you can complete this later)
+                </p>
+
+                <div>
+                  <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">
+                    Legal / Business Name
+                  </label>
+                  <input type="text" value={businessName} onChange={(e) => setBusinessName(e.target.value)} placeholder="e.g. Kanyakumari Builders" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2.5 font-bold text-xs shadow-[2px_2px_0px_#2C2624] focus:outline-none focus:ring-2 focus:ring-[#B94D24]" />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">Contact Person</label>
+                    <input type="text" value={contactPerson} onChange={(e) => setContactPerson(e.target.value)} placeholder="Business contact name" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">Business Phone</label>
+                    <input type="tel" value={businessPhone} onChange={(e) => setBusinessPhone(e.target.value)} placeholder="Business line (not the OTP mobile)" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs" />
+                    {errors.businessPhone && <p className="mt-1 text-xs font-black text-[#7D301A]">⚠ {errors.businessPhone}</p>}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">Business Email</label>
+                    <input type="email" value={businessEmail} onChange={(e) => setBusinessEmail(e.target.value)} placeholder="business@company.com" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs" />
+                    {errors.businessEmail && <p className="mt-1 text-xs font-black text-[#7D301A]">⚠ {errors.businessEmail}</p>}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">WhatsApp Number</label>
+                    <input type="tel" value={whatsappNumber} onChange={(e) => setWhatsappNumber(e.target.value)} placeholder="WhatsApp business number" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs" />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">GSTIN</label>
+                    <input type="text" value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} placeholder="15-character GSTIN (optional)" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs uppercase" />
+                    {errors.gstin && <p className="mt-1 text-xs font-black text-[#7D301A]">⚠ {errors.gstin}</p>}
+                  </div>
+                  <div className="flex items-end pb-1">
+                    <label className="flex items-center gap-2 text-xs font-bold text-[#2C2624] cursor-pointer">
+                      <input type="checkbox" checked={builderWhatsappOptIn} onChange={(e) => setBuilderWhatsappOptIn(e.target.checked)} className="w-4 h-4 accent-[#B94D24]" />
+                      <span>Enable WhatsApp business notifications</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">Business Address</label>
+                  <input type="text" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Plot, street, area" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs" />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">Town / City</label>
+                    <input type="text" value={town} onChange={(e) => setTown(e.target.value)} placeholder="e.g. Nagercoil" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">District</label>
+                    <input type="text" value={district} onChange={(e) => setDistrict(e.target.value)} placeholder="District" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs" />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">State</label>
+                    <input type="text" value={state} onChange={(e) => setState(e.target.value)} placeholder="State" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">PIN Code</label>
+                    <input type="text" inputMode="numeric" value={pincode} onChange={(e) => setPincode(e.target.value)} placeholder="6-digit PIN" className="w-full bg-white text-[#2C2624] border-2 border-[#2C2624] p-2 font-bold text-xs" />
+                    {errors.pincode && <p className="mt-1 text-xs font-black text-[#7D301A]">⚠ {errors.pincode}</p>}
+                  </div>
+                </div>
               </div>
             )}
 
