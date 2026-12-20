@@ -1,7 +1,7 @@
 import json
 import threading
 from typing import Optional, List
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
@@ -14,13 +14,15 @@ from packages.db.models import (
     GoodsReceiptNote, GoodsReceiptItem, POInvoice, POPayment, Organization,
     Vendor, VendorCategoryMapping, VendorMaterialMapping, VendorServiceMapping,
     VendorProductListing, VendorAlias, Project, User, Material, Service, Subcategory, Category,
-    ActiveRFQLineItemClaim
+    ActiveRFQLineItemClaim, Integration,
 )
 from apps.api.src.core.webhooks import (
+    _public_base_url,
     build_rfq_comparison_data,
     emit_integration_event_best_effort,
     schedule_comparison_window_if_configured,
 )
+from apps.api.src.core.whatsapp import send_template_message
 from apps.api.src.core.security import (
     create_vendor_invite_token,
     get_current_user,
@@ -135,6 +137,29 @@ def _lock_invitation(db: Session, rfq_id: str, vendor_id: str) -> Optional[RFQVe
     if db.bind and db.bind.dialect.name == "postgresql":
         q = q.with_for_update()
     return q.first()
+
+
+def _invitation_link_access_revoked_reason(
+    inv: Optional[RFQVendorInvitation], now: Optional[datetime] = None
+) -> Optional[str]:
+    """Return a rejection reason when an existing invitation link is revoked/expired.
+
+    Returns None for a missing invitation or a declined one — callers keep their own
+    wording for those cases. ``revoked_at`` is the builder-controlled immediate
+    invalidation of a signed link; ``token_expires_at`` is the per-invitation expiry
+    bound (the stateless JWT ``exp`` is checked separately at verification).
+    """
+    if inv is None:
+        return None
+    if getattr(inv, "revoked_at", None) is not None:
+        return "This quotation link has been revoked by the builder."
+    expires_at = getattr(inv, "token_expires_at", None)
+    if expires_at is not None:
+        now = now or datetime.now(timezone.utc)
+        exp = expires_at if getattr(expires_at, "tzinfo", None) else expires_at.replace(tzinfo=timezone.utc)
+        if exp <= now:
+            return "This quotation link has expired."
+    return None
 
 
 def _is_unique_violation(exc: IntegrityError, tokens: tuple[str, ...]) -> bool:
@@ -302,11 +327,33 @@ class SubmitQuoteRequest(BaseModel):
     delivery_timeline: Optional[str] = None
     delivery_paise: int = 0
     notes: Optional[str] = None
+    # Public quotation identity capture. Signed-link suppliers (including builders'
+    # external vendors) are not required to register; these confirm the real shop.
+    vendor_name: Optional[str] = None
+    contact_person: Optional[str] = None
+    contact_phone: Optional[str] = None
+    gstin: Optional[str] = None
     items: List[QuoteLineItemSchema]
+
+class DistributionExternalVendor(BaseModel):
+    vendor_ref: str
+    name: str
+    contact_hint: Optional[str] = None
+
 
 class InviteVendorsRequest(BaseModel):
     vendor_ids: Optional[List[str]] = None
     auto_match: bool = True
+    # Builder's own suppliers that have no Connect and Builds account.
+    external_vendors: Optional[List[DistributionExternalVendor]] = None
+    # Dispatch invitation notifications (WhatsApp where consented; otherwise the
+    # signed link is still created and delivered via the builder integration).
+    send_notifications: bool = True
+
+
+class ResendInvitationRequest(BaseModel):
+    reissue: bool = False   # refresh link expiry and mint a fresh signed link
+    force: bool = False     # send even if a non-failed notification already went out
 
 class AwardQuoteRequest(BaseModel):
     notes: Optional[str] = None
@@ -1652,6 +1699,13 @@ def _serialize_rfq_invitations(db: Session, rfq_id: str, vendor_id_filter: Optio
             "first_responded_at": inv.first_responded_at.isoformat() if getattr(inv, "first_responded_at", None) else None,
             "updated_at": inv.updated_at.isoformat() if inv.updated_at else None,
             "signed_path": f"/quote/{rfq_id}?t={url_quote(tok, safe='')}",
+            "revoked_at": inv.revoked_at.isoformat() if getattr(inv, "revoked_at", None) else None,
+            "token_expires_at": inv.token_expires_at.isoformat() if getattr(inv, "token_expires_at", None) else None,
+            "notify_status": getattr(inv, "notify_status", None),
+            "notify_attempts": int(getattr(inv, "notify_attempts", 0) or 0),
+            "notified_at": inv.notified_at.isoformat() if getattr(inv, "notified_at", None) else None,
+            "notify_error": getattr(inv, "notify_error", None),
+            "notify_message_id": getattr(inv, "notify_message_id", None),
         })
     return results
 
@@ -1709,6 +1763,93 @@ def _record_invitation_quoted(
     return inv
 
 
+INVITE_TEMPLATE_NAME = "vendor_rfq_invite"
+INVITE_LINK_TTL_DAYS = 30
+
+
+def _invitation_quote_link(rfq: RFQ, vendor: Vendor) -> tuple[str, str]:
+    from urllib.parse import quote as _url_quote
+
+    tok = create_vendor_invite_token(rfq.id, vendor.id)
+    path = f"/quote/{rfq.id}?t={_url_quote(tok, safe='')}"
+    base = (_public_base_url() or "").rstrip("/")
+    return path, f"{base}{path}"
+
+
+def _dispatch_invitation_notification(
+    db: Session,
+    *,
+    rfq: RFQ,
+    inv: RFQVendorInvitation,
+    vendor: Vendor,
+    builder_name: str,
+    rfq_title: str,
+    quote_link: str,
+) -> dict:
+    """Send the existing RFQ invite template for one invitation.
+
+    Never raises to the caller: consent/provider failures are recorded on the
+    invitation so distribution still succeeds and the notification can be retried.
+    Provider acceptance (mock_sent/sent/queued) is recorded as queued/sent — never
+    as handset ``delivered``; that only arrives via a provider delivery receipt.
+    """
+    inv.notify_attempts = int(inv.notify_attempts or 0) + 1
+    inv.notified_at = datetime.now(timezone.utc)
+
+    recipient = (getattr(vendor, "phone", "") or "").strip()
+    placeholder_phone = (
+        not recipient
+        or recipient.lower() == "external"
+        or recipient.lower().startswith("external")
+    )
+    if placeholder_phone:
+        inv.notify_status = "skipped"
+        inv.notify_error = "No direct supplier phone/consent; link delivered via builder integration."
+        return {"channel": "builder_link", "status": "skipped", "error": inv.notify_error}
+
+    params = {
+        "vendor_name": vendor.name or "Supplier",
+        "builder_name": builder_name,
+        "rfq_title": rfq_title or rfq.rfq_number,
+        "quote_link": quote_link,
+    }
+    try:
+        result = send_template_message(
+            db,
+            template_name=INVITE_TEMPLATE_NAME,
+            recipient=recipient,
+            parameters=params,
+            vendor_id=vendor.id,
+            require_consent=True,
+            purpose="rfq_invitation",
+        )
+    except Exception as exc:
+        inv.notify_status = "failed"
+        inv.notify_error = str(exc)[:500]
+        return {"channel": "whatsapp", "status": "failed", "error": inv.notify_error}
+
+    status = (result.get("status") or "").lower()
+    inv.notify_message_id = result.get("message_id")
+    if result.get("error"):
+        inv.notify_error = str(result["error"])[:500]
+
+    if status == "failed" or result.get("error"):
+        inv.notify_status = "failed"
+    elif status in {"delivered", "read"}:
+        inv.notify_status = "delivered"
+    elif status == "queued":
+        inv.notify_status = "queued"
+    else:
+        # mock_sent / sent / accepted: accepted by the provider, not yet delivered.
+        inv.notify_status = "sent"
+    return {
+        "channel": "whatsapp",
+        "status": inv.notify_status,
+        "provider": result.get("provider"),
+        "error": inv.notify_error,
+    }
+
+
 @router.post("/rfqs/{rfq_id}/invite-links")
 def invite_vendors_for_rfq(
     rfq_id: str,
@@ -1722,7 +1863,29 @@ def invite_vendors_for_rfq(
     if user.role not in {"platform_admin", "admin"} and rfq.org_id != user.org_id:
         raise HTTPException(status_code=403, detail="Access denied to invite vendors for this RFQ")
 
-    vendor_ids = list(dict.fromkeys([vid.strip() for vid in (req.vendor_ids or []) if vid and vid.strip()]))
+    org = db.query(Organization).filter(Organization.id == rfq.org_id).first()
+    builder_name = org.name if org else "Connect and Builds"
+    rfq_title = rfq.title or f"RFQ {rfq.rfq_number}"
+
+    external_ids: List[str] = []
+    if req.external_vendors:
+        # Lazy import avoids a procurement <-> integrations module import cycle.
+        from apps.api.src.modules.integrations import _resolve_or_create_external_vendor
+
+        intg = (
+            db.query(Integration)
+            .filter(Integration.org_id == rfq.org_id)
+            .order_by(Integration.created_at.asc())
+            .first()
+        )
+        for ext in req.external_vendors:
+            shadow = _resolve_or_create_external_vendor(
+                db, rfq.org_id, intg.id if intg else None, ext
+            )
+            external_ids.append(shadow.id)
+
+    platform_ids = [vid.strip() for vid in (req.vendor_ids or []) if vid and vid.strip()]
+    vendor_ids = list(dict.fromkeys(platform_ids + external_ids))
     if not vendor_ids and req.auto_match:
         subcats = [
             ri.requirement_line_item.subcategory_name.lower()
@@ -1783,9 +1946,10 @@ def invite_vendors_for_rfq(
             matched_ids.extend([v.id for v in matched])
         vendor_ids = list(dict.fromkeys(matched_ids))[:8]
 
+    new_pairs: List[tuple] = []
     for vid in vendor_ids:
-        vendor_exists = db.query(Vendor.id).filter(Vendor.id == vid).first()
-        if not vendor_exists:
+        vendor = db.query(Vendor).filter(Vendor.id == vid).first()
+        if not vendor:
             continue
         existing = (
             db.query(RFQVendorInvitation)
@@ -1793,9 +1957,28 @@ def invite_vendors_for_rfq(
             .first()
         )
         if not existing:
-            db.add(RFQVendorInvitation(rfq_id=rfq.id, vendor_id=vid, status="invited"))
+            inv = RFQVendorInvitation(rfq_id=rfq.id, vendor_id=vid, status="invited")
+            db.add(inv)
+            db.flush()
+            new_pairs.append((inv, vendor))
 
     db.flush()
+
+    notify_results: List[dict] = []
+    if req.send_notifications:
+        for inv, vendor in new_pairs:
+            _path, link = _invitation_quote_link(rfq, vendor)
+            result = _dispatch_invitation_notification(
+                db,
+                rfq=rfq,
+                inv=inv,
+                vendor=vendor,
+                builder_name=builder_name,
+                rfq_title=rfq_title,
+                quote_link=link,
+            )
+            notify_results.append({"invitation_id": inv.id, "vendor_id": vendor.id, **result})
+
     invited = _serialize_rfq_invitations(db, rfq.id)
     db.commit()
     log_audit_event(
@@ -1805,12 +1988,104 @@ def invite_vendors_for_rfq(
         rfq.id,
         user=user,
         org_id=rfq.org_id,
-        details={"invited_count": len(invited)},
+        details={"invited_count": len(invited), "new_invitations": len(new_pairs)},
     )
     return {
         "rfq_id": rfq.id,
         "rfq_number": rfq.rfq_number,
         "invited_vendors": invited,
+        "new_invitations": len(new_pairs),
+        "notifications": notify_results,
+    }
+
+
+@router.post("/rfqs/{rfq_id}/invitations/{invitation_id}/resend")
+def resend_invitation(
+    rfq_id: str,
+    invitation_id: str,
+    req: ResendInvitationRequest,
+    user: User = Depends(require_roles("buyer", "approver", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Explicit resend / reissue for an existing invitation.
+
+    Never creates a duplicate invitation row: the same (rfq, vendor) invitation is
+    reused. A non-failed notification is not re-sent on an accidental retry unless
+    ``force`` or ``reissue`` is set. Revoked links cannot be resent (revocation is
+    the hard invalidation); ``reissue`` extends link expiry and mints a fresh link.
+    """
+    rfq = db.query(RFQ).filter(or_(RFQ.id == rfq_id, RFQ.rfq_number == rfq_id)).first()
+    if not rfq:
+        raise HTTPException(status_code=404, detail="RFQ not found")
+    if user.role not in {"platform_admin", "admin"} and rfq.org_id != user.org_id:
+        raise HTTPException(status_code=403, detail="Access denied to invitations for this RFQ")
+
+    inv = (
+        db.query(RFQVendorInvitation)
+        .filter(RFQVendorInvitation.id == invitation_id, RFQVendorInvitation.rfq_id == rfq.id)
+        .first()
+    )
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invitation not found")
+    if inv.revoked_at is not None:
+        raise HTTPException(status_code=409, detail="Revoked invitation links cannot be resent.")
+
+    vendor = db.query(Vendor).filter(Vendor.id == inv.vendor_id).first()
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Invited vendor record not found")
+
+    already_active = (inv.notify_status or "") in {"queued", "sent", "delivered"}
+    if not req.force and not req.reissue and already_active:
+        path, link = _invitation_quote_link(rfq, vendor)
+        return {
+            "status": "idempotent",
+            "resent": False,
+            "duplicate": True,
+            "invitation_id": inv.id,
+            "vendor_id": vendor.id,
+            "notify_status": inv.notify_status,
+            "notify_attempts": int(inv.notify_attempts or 0),
+            "signed_path": path,
+            "quote_link": link,
+        }
+
+    if req.reissue:
+        inv.token_expires_at = datetime.now(timezone.utc) + timedelta(days=INVITE_LINK_TTL_DAYS)
+
+    org = db.query(Organization).filter(Organization.id == rfq.org_id).first()
+    builder_name = org.name if org else "Connect and Builds"
+    rfq_title = rfq.title or f"RFQ {rfq.rfq_number}"
+    path, link = _invitation_quote_link(rfq, vendor)
+    result = _dispatch_invitation_notification(
+        db,
+        rfq=rfq,
+        inv=inv,
+        vendor=vendor,
+        builder_name=builder_name,
+        rfq_title=rfq_title,
+        quote_link=link,
+    )
+    db.commit()
+    log_audit_event(
+        db,
+        "RFQ_INVITATION_RESENT",
+        "rfq_vendor_invitation",
+        inv.id,
+        user=user,
+        org_id=rfq.org_id,
+        details={"vendor_id": vendor.id, "reissue": bool(req.reissue), "notify_status": result.get("status")},
+    )
+    return {
+        "status": "resent",
+        "resent": True,
+        "reissue": bool(req.reissue),
+        "invitation_id": inv.id,
+        "vendor_id": vendor.id,
+        "notify_status": result.get("status"),
+        "notify_attempts": int(inv.notify_attempts or 0),
+        "signed_path": path,
+        "quote_link": link,
+        "error": result.get("error"),
     }
 
 
@@ -1846,7 +2121,12 @@ def get_public_quote_form(
                 token_warning = "Invited supplier record was not found. Submission is disabled."
             elif not inv_row or inv_row.status == "declined":
                 token_warning = "No active invitation exists for this supplier on this RFQ. Submission is disabled."
-            elif _is_vendor_user(current_user):
+            else:
+                _link_blocked = _invitation_link_access_revoked_reason(inv_row)
+                if _link_blocked:
+                    token_warning = f"{_link_blocked} Submission is disabled."
+
+            if not token_warning and _is_vendor_user(current_user):
                 auth_vendor = _resolve_vendor_for_user(db, current_user)
                 if not auth_vendor or auth_vendor.id != v_row.id or (v_row.org_id and v_row.org_id != current_user.org_id):
                     token_warning = "Authenticated vendor account does not match the signed invitation link. Submission is disabled."
@@ -2154,6 +2434,9 @@ def submit_quote(
         )
         if not inv_row or inv_row.status == "declined":
             raise HTTPException(status_code=403, detail="No active invitation exists for this vendor on this RFQ.")
+        _early_link_blocked = _invitation_link_access_revoked_reason(inv_row)
+        if _early_link_blocked:
+            raise HTTPException(status_code=403, detail=_early_link_blocked)
         if _is_vendor_user(current_user):
             auth_vendor = _resolve_vendor_for_user(db, current_user)
             if not auth_vendor or auth_vendor.id != vendor.id or (vendor.org_id and vendor.org_id != current_user.org_id):
@@ -2213,6 +2496,27 @@ def submit_quote(
             auth_mode = "eligible_vendor"
         else:
             auth_mode = "authenticated_vendor"
+
+    shop_name = (req.vendor_name or "").strip()
+    contact_person = (req.contact_person or "").strip()
+    contact_phone = (req.contact_phone or "").strip()
+    gstin = (req.gstin or "").strip().upper()
+
+    if contact_phone:
+        phone_digits = "".join(ch for ch in contact_phone if ch.isdigit())
+        if not (10 <= len(phone_digits) <= 15):
+            raise HTTPException(status_code=422, detail="Enter a valid vendor contact phone number (10-15 digits).")
+    if gstin and (len(gstin) != 15 or not gstin.isalnum()):
+        raise HTTPException(status_code=422, detail="Enter a valid 15-character GSTIN, or leave GST details blank.")
+
+    if shop_name:
+        vendor.name = shop_name[:255]
+    if contact_person:
+        vendor.contact_person = contact_person[:255]
+    if contact_phone:
+        vendor.phone = contact_phone[:100]
+    if gstin:
+        vendor.gstin = gstin[:20]
 
     if not req.items:
         raise HTTPException(status_code=400, detail="At least one quote line item is required")
@@ -2312,6 +2616,7 @@ def submit_quote(
     max_attempts = 5
     new_quote_id = None
     new_quote_number = None
+    submission_outcome = "created"
 
     for attempt in range(max_attempts):
         with _quote_submit_lock:
@@ -2330,6 +2635,11 @@ def submit_quote(
                         status_code=403,
                         detail="No active invitation exists for this vendor on this RFQ.",
                     )
+
+                _locked_link_blocked = _invitation_link_access_revoked_reason(locked_inv)
+                if _locked_link_blocked:
+                    db.rollback()
+                    raise HTTPException(status_code=403, detail=_locked_link_blocked)
 
                 eligibility_error = _get_rfq_submission_rejection_reason(locked_rfq, locked_req)
                 if eligibility_error:
@@ -2390,6 +2700,7 @@ def submit_quote(
                     )
 
                 quote_number = generate_quote_number(db)
+                submission_outcome = "revised" if prior_active is not None else "created"
 
                 new_quote = Quote(
                     rfq_id=locked_rfq.id,
@@ -2397,6 +2708,7 @@ def submit_quote(
                     quote_number=quote_number,
                     status="submitted",
                     submission_fingerprint=submission_fp,
+                    submission_outcome=submission_outcome,
                     subtotal_paise=calc_subtotal_paise,
                     tax_paise=calc_tax_paise,
                     delivery_paise=req.delivery_paise,
@@ -2454,7 +2766,7 @@ def submit_quote(
         new_quote_id,
         user=current_user,
         org_id=target_rfq_org_id,
-        details={"total_paise": total_paise, "vendor_id": target_vendor_id, "auth_mode": auth_mode},
+        details={"total_paise": total_paise, "vendor_id": target_vendor_id, "auth_mode": auth_mode, "submission_outcome": submission_outcome},
     )
 
     committed_rfq = db.query(RFQ).filter(RFQ.id == target_rfq_id).first()
@@ -2470,6 +2782,9 @@ def submit_quote(
         event_type="quote.received",
         entity_type="quote",
         entity_id=new_quote_id,
+        # Stable per-quote identity: webhook delivery idempotency/outbox dedupes
+        # recovery/re-drive instead of minting a second event for the same submission.
+        event_id=f"evt_quote_{new_quote_id}",
         rfq=committed_rfq,
         req_obj=committed_req,
         quote=committed_quote,
@@ -2481,6 +2796,7 @@ def submit_quote(
         "id": new_quote_id,
         "quote_id": new_quote_id,
         "quote_number": new_quote_number,
+        "submission_outcome": submission_outcome,
         "subtotal_paise": calc_subtotal_paise,
         "tax_paise": calc_tax_paise,
         "delivery_paise": req.delivery_paise,
