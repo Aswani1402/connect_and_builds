@@ -14,7 +14,7 @@ from packages.db.models import (
     GoodsReceiptNote, GoodsReceiptItem, POInvoice, POPayment, Organization,
     Vendor, VendorCategoryMapping, VendorMaterialMapping, VendorServiceMapping,
     VendorProductListing, VendorAlias, Project, User, Material, Service, Subcategory, Category,
-    ActiveRFQLineItemClaim, Integration,
+    ActiveRFQLineItemClaim, Integration, ExternalVendorReference,
 )
 from apps.api.src.core.webhooks import (
     _public_base_url,
@@ -1946,10 +1946,24 @@ def invite_vendors_for_rfq(
             matched_ids.extend([v.id for v in matched])
         vendor_ids = list(dict.fromkeys(matched_ids))[:8]
 
+    own_shadow_ids = {
+        r.shadow_vendor_id
+        for r in db.query(ExternalVendorReference).filter(
+            ExternalVendorReference.org_id == rfq.org_id,
+            ExternalVendorReference.shadow_vendor_id.in_(vendor_ids),
+        ).all()
+    } if vendor_ids else set()
+
     new_pairs: List[tuple] = []
     for vid in vendor_ids:
         vendor = db.query(Vendor).filter(Vendor.id == vid).first()
         if not vendor:
+            continue
+        # Only platform directory vendors or this builder's own external shadow
+        # suppliers may be invited; never expose or invite another org's vendor.
+        is_public_vendor = bool(vendor.is_public_directory) and getattr(vendor, "lead_origin", None) != "BUILDER_EXTERNAL"
+        is_own_vendor = vid in own_shadow_ids or (vendor.org_id is not None and vendor.org_id == rfq.org_id)
+        if not (is_public_vendor or is_own_vendor):
             continue
         existing = (
             db.query(RFQVendorInvitation)

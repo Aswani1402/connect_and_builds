@@ -312,6 +312,7 @@ def _build_quote_received_payload(db: Session, rfq: RFQ, req_obj: Optional[Requi
             "quote_id": quote.quote_number,
             "id": quote.id,
             "quote_number": quote.quote_number,
+            "status": getattr(quote, "status", None),
             "vendor": {
                 "vendor_id": quote.vendor_id,
                 "vendor_ref": ext.external_vendor_ref if ext else quote.vendor_id,
@@ -798,6 +799,7 @@ def dispatch_due_comparison_jobs(
     from apps.api.src.core.webhook_claims import (
         claim_due_jobs,
         guarded_update_scheduled_job,
+        release_scheduled_job_after_failure,
         stable_scheduled_event_id,
     )
 
@@ -863,27 +865,21 @@ def dispatch_due_comparison_jobs(
                     "dispatched_at": finished_at.isoformat(),
                 })
             # stale worker lost ownership: do not overwrite newer state
-        except Exception:
+        except Exception as exc:
             try:
                 db.rollback()
             except Exception:
                 pass
-            # Failure must not mark job dispatched. Release ownership only if still ours so
-            # the job can be reclaimed/retried; stale worker must not mutate recovered state.
+            # Ownership-guarded bounded retry: release the lease, record the failure,
+            # apply backoff and re-arm as pending, or dead-letter to terminal failed
+            # after MAX_SCHEDULED_JOB_ATTEMPTS. A stale worker (lost lease) mutates nothing.
             try:
-                guarded_update_scheduled_job(
+                release_scheduled_job_after_failure(
                     db,
                     job_id,
                     claim_id=claim_id,
                     lease_version=lease_version,
-                    values={
-                        "status": "pending",
-                        "dispatched_at": None,
-                        "locked_by": None,
-                        "locked_at": None,
-                        "lease_expires_at": None,
-                        "claim_id": None,
-                    },
+                    error=exc,
                 )
             except Exception:
                 try:

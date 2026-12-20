@@ -404,7 +404,17 @@ def guarded_update_delivery(
 # ---------------------------------------------------------------------------
 
 _JOB_RETRYABLE_STATUSES = ("pending",)
-_JOB_TERMINAL_STATUSES = ("dispatched", "cancelled")
+# Terminal for AUTOMATIC claiming: dispatched/cancelled are never re-run, and
+# failed is the dead-letter state after bounded retry exhaustion. An explicit
+# admin/manual retry is a separate, deliberate workflow (none exists for jobs yet).
+_JOB_TERMINAL_STATUSES = ("dispatched", "cancelled", "failed")
+
+# Bounded retries for scheduled comparison jobs: five total processing attempts
+# (initial + up to four automatic retries). Backoff stays under the 15-minute
+# digest cadence so a recovered checkpoint still delivers within its window,
+# while avoiding a hot retry loop. Delays apply before automatic retries 1..4.
+MAX_SCHEDULED_JOB_ATTEMPTS = 5
+JOB_RETRY_BACKOFF_SECONDS = (60, 180, 300, 600)  # 1m, 3m, 5m, 10m
 
 
 def _job_due_filter(now: datetime):
@@ -550,3 +560,96 @@ def guarded_update_scheduled_job(
     )
     db.commit()
     return result == 1
+
+
+def release_scheduled_job_after_failure(
+    db,
+    job_id: str,
+    *,
+    claim_id: str,
+    lease_version: int,
+    error: Optional[BaseException] = None,
+    now: Optional[datetime] = None,
+) -> Optional[Dict[str, Any]]:
+    """Ownership-guarded failure transition for a claimed scheduled job.
+
+    Called by the dispatcher when job processing raises. It releases the lease
+    and either re-arms the job as ``pending`` with a backoff-pushed
+    ``scheduled_for``, or dead-letters it to terminal ``failed`` once
+    ``MAX_SCHEDULED_JOB_ATTEMPTS`` is reached.
+
+    The terminal write is a conditional UPDATE on
+    ``(id, claim_id, lease_version)`` via :func:`guarded_update_scheduled_job`, so a
+    stale worker whose lease expired and was recovered by another worker can never
+    overwrite the newer owner's state.
+
+    Returns a status dict on a successful owner transition, or ``None`` when the
+    caller is stale/the job is gone (row left untouched).
+    """
+    now = now or _utcnow()
+    try:
+        job = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.id == job_id).first()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return None
+
+    if (
+        job is None
+        or job.claim_id != claim_id
+        or int(job.lease_version or 0) != int(lease_version or 0)
+    ):
+        # Stale owner (lease expired and another worker recovered it) or row gone.
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return None
+
+    new_attempts = int(job.attempts or 0) + 1
+    err_text = (str(error) if error is not None else "scheduled job dispatch failed")[:500]
+
+    lease_clear = {
+        "dispatched_at": None,
+        "locked_by": None,
+        "locked_at": None,
+        "lease_expires_at": None,
+        "claim_id": None,
+        "attempts": new_attempts,
+        "last_error": err_text,
+    }
+
+    if new_attempts >= MAX_SCHEDULED_JOB_ATTEMPTS:
+        values = {**lease_clear, "status": "failed"}
+        next_retry_at = None
+        outcome_status = "failed"
+    else:
+        delay_idx = min(new_attempts - 1, len(JOB_RETRY_BACKOFF_SECONDS) - 1)
+        delay_seconds = JOB_RETRY_BACKOFF_SECONDS[delay_idx]
+        next_retry_at = now + timedelta(seconds=delay_seconds)
+        values = {
+            **lease_clear,
+            "status": "pending",
+            "scheduled_for": next_retry_at,
+        }
+        outcome_status = "pending"
+
+    updated = guarded_update_scheduled_job(
+        db,
+        job_id,
+        claim_id=claim_id,
+        lease_version=lease_version,
+        values=values,
+    )
+    if not updated:
+        # Lost ownership between the read and the conditional write; do not mutate.
+        return None
+
+    return {
+        "job_id": job_id,
+        "attempts": new_attempts,
+        "status": outcome_status,
+        "next_retry_at": next_retry_at.isoformat() if next_retry_at else None,
+    }
