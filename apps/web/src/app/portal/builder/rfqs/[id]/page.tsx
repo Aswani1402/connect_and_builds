@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
+import RfqDigestStatusPanel from "@/components/procurement/digest/RfqDigestStatusPanel";
 
 export default function RFQDetailPage() {
   const params = useParams();
@@ -93,6 +94,8 @@ export default function RFQDetailPage() {
             </div>
           </div>
         </div>
+
+        <RfqDigestStatusPanel rfqId={rfq.id} rfqNumber={rfq.rfq_number} />
 
         <div className="pt-6 border-t border-[#2C2624] flex justify-between items-center">
           <Link

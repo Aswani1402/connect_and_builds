@@ -1275,6 +1275,8 @@ describe("Connected Catalogue, Unit Normalization & Builder Integrations", () =>
           unit: "Bags",
           specifications: "Fresh stock",
           size: "50kg",
+          brand: "UltraTech",
+          manufacturer: "UltraTech Cement Ltd",
           custom_spec: "keep-me",
         },
       ],
@@ -1317,6 +1319,14 @@ describe("Connected Catalogue, Unit Normalization & Builder Integrations", () =>
     assert.ok(rliRow.spec_notes.includes("50kg"));
     assert.equal(rliRow.quantity, 120);
     assert.equal(rliRow.unit, "Bags");
+    assert.ok(
+      rliRow.spec_notes.includes("brand: UltraTech"),
+      `brand must be preserved as its own spec line: ${rliRow.spec_notes}`
+    );
+    assert.ok(
+      rliRow.spec_notes.includes("manufacturer: UltraTech Cement Ltd"),
+      `distinct manufacturer must be preserved (not collapsed into brand): ${rliRow.spec_notes}`
+    );
     const extRef = mockState.external_vendor_references.find((e) => e.org_id === "org_b1");
     assert.equal(extRef.external_vendor_ref, "EXT-28D");
     assert.equal(extRef.vendor_name, "External Quarry");
@@ -1560,5 +1570,41 @@ describe("Connected Catalogue, Unit Normalization & Builder Integrations", () =>
       mockState.rfq_vendor_invitations.filter((i) => i.rfq_id === oldRfqId).length,
       oldInvitesBefore.length
     );
+
+    // Material + service inbound: a service line preserves service_id, duration and capacity
+    // even when there is no catalogue material product to match.
+    const svcBody = {
+      ...rawBody,
+      builder_reference: "AMAL-28D-SVC",
+      external_po_id: "EPO-SVC",
+      title: "28D service inbound",
+      nanjil_vendor_ids: [],
+      external_vendors: [],
+      items: [
+        {
+          service_id: "svc_1",
+          material: "JCB Backhoe Hire",
+          quantity: 12,
+          unit: "Hour",
+          duration_text: "2 Days",
+          capacity_or_workers: "1 JCB 3DX",
+          specifications: "Operator included",
+        },
+      ],
+    };
+    const svcRes = await postInbound(svcBody, "idem-28d-svc");
+    assert.equal(svcRes.status, 200, await svcRes.clone().text());
+    const svcJson = await svcRes.json();
+    const svcRli = mockState.requirement_line_items.find(
+      (li) => li.requirement_id === svcJson.requirement_id
+    );
+    assert.ok(svcRli, "service line item must be persisted");
+    assert.equal(svcRli.service_id, "svc_1");
+    assert.equal(svcRli.material_id, null);
+    assert.equal(Number(svcRli.quantity), 12);
+    assert.equal(svcRli.unit, "Hour");
+    assert.equal(svcRli.duration_text, "2 Days");
+    assert.equal(svcRli.capacity_or_workers, "1 JCB 3DX");
+    assert.ok(String(svcRli.spec_notes || "").includes("Operator included"));
   });
 });

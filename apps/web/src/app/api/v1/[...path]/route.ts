@@ -44,6 +44,8 @@ import {
   handleIntegrationGetRfqQuotes,
   handleIntegrationSelectQuotation,
   handleReviseRfq,
+  handleExtendCollection,
+  handleDigestStatus,
   regenerateIntegrationApiKey,
   retryIntegrationWebhookDelivery,
   revokeIntegrationApiKey,
@@ -7800,6 +7802,12 @@ async function dispatch(req: NextRequest, path: string[]) {
     if (p1 === "rfqs") {
       if (p2 && p3 === "selection" && method === "POST") {
         return handleIntegrationSelectQuotation(req, p2, await req.json().catch(() => ({})));
+      }
+      if (p2 && p3 === "extend-collection" && method === "POST") {
+        return handleExtendCollection(req, p2, await req.json().catch(() => ({})));
+      }
+      if (p2 && p3 === "digest-status" && method === "GET") {
+        return handleDigestStatus(req, p2);
       }
       if (p2 && p3 === "revise" && method === "POST") return handleReviseRfq(req, p2, await req.json().catch(() => ({})));
       if (p2 && p3 === "quotes" && method === "GET") return handleIntegrationGetRfqQuotes(req, p2);

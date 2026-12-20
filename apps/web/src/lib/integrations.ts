@@ -28,11 +28,45 @@ export const RETRY_DELAYS_SECONDS = [60, 300, 1800, 7200, 43200] as const;
 const ALLOWED_WEBHOOK_EVENTS = new Set([
   "rfq.created",
   "quote.received",
+  "quotation.submitted",
+  "quotation.revised",
   "rfq.comparison_ready",
+  "rfq.comparison.ready",
   "rfq.completed",
   "purchase_order.created",
   "purchase_order.status_updated",
+  "rfq.collection_extended",
 ]);
+
+/**
+ * Backward-compatible event equivalence groups. The dotted canonical names
+ * (quotation.submitted / quotation.revised / rfq.comparison.ready) are
+ * equivalent to the legacy names (quote.received / rfq.comparison_ready).
+ * An endpoint subscribed to either spelling receives exactly one delivery
+ * per logical occurrence, under the name it actually subscribed to, and the
+ * stable event id keeps retries and duplicate scheduler ticks idempotent.
+ */
+const EVENT_EQUIVALENCE_GROUPS: string[][] = [
+  ["quotation.submitted", "quote.received"],
+  ["quotation.revised", "quote.received"],
+  ["rfq.comparison.ready", "rfq.comparison_ready"],
+];
+
+function eventEquivalenceNames(eventType: string): string[] {
+  for (const group of EVENT_EQUIVALENCE_GROUPS) {
+    if (group.includes(eventType)) return group;
+  }
+  return [eventType];
+}
+
+/** Returns the event name to deliver for this endpoint, or null if it is not subscribed. */
+function selectDeliveredEventName(subscribed: string[], eventType: string): string | null {
+  if (subscribed.includes(eventType)) return eventType;
+  for (const name of eventEquivalenceNames(eventType)) {
+    if (name !== eventType && subscribed.includes(name)) return name;
+  }
+  return null;
+}
 const ALL_WEBHOOK_EVENTS = Array.from(ALLOWED_WEBHOOK_EVENTS);
 const MAX_COMPARISON_WINDOW_MINUTES = 1440;
 const RATE_WINDOW_MS = 60_000;
@@ -444,6 +478,220 @@ function normalizeUnitForComparison(unit: any) {
   return String(unit || "").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+// ---- Item 5 Stage 1/5: delivery-gated digest checkpoint reconciliation ----
+// Deterministic ids (see scheduleCollectionDigestCheckpoints):
+//   webhook_scheduled_jobs.id = whj_digest_<rfqId>_g<gen>_<stage>
+// The comparison dispatcher emits with stable event id evt_job_<jobId>. The checkpoint
+// row rfq_digest_checkpoints carries the same job_id, generation and stage.
+const DIGEST_JOB_EVENT_PREFIX = "evt_job_whj_digest_";
+const DIGEST_JOB_ID_FROM_EVENT_PREFIX = "evt_job_";
+
+function parseDigestJobIdFromEventId(eventId: any): string | null {
+  const id = String(eventId || "");
+  if (!id.startsWith(DIGEST_JOB_EVENT_PREFIX)) return null;
+  const jobId = id.slice(DIGEST_JOB_ID_FROM_EVENT_PREFIX.length);
+  return jobId.startsWith("whj_digest_") ? jobId : null;
+}
+
+// Advances a digest checkpoint to delivered ONLY after its outbox event is confirmed
+// delivered. Idempotent and concurrency-safe via a single guarded conditional UPDATE.
+// It never invents quote high-water/count values: incremental quote selection populates
+// last_quote_* / cumulative_count / new_count in the digest generation path; for a
+// delivered event that predates that window metadata we record the truthful delivered
+// status/time and leave the high-water columns untouched rather than fabricate them.
+async function reconcileDigestCheckpointFromDelivery(
+  deliv: any
+): Promise<{ action: string; jobId?: string }> {
+  const eventId = String(deliv?.event_id || "");
+  const jobId = parseDigestJobIdFromEventId(eventId);
+  if (!jobId) return { action: "not_digest_job" };
+
+  const cp = await sqlOne<any>(
+    `select c.*, r.collection_generation as rfq_generation
+       from rfq_digest_checkpoints c
+       left join rfqs r on r.id = c.rfq_id
+      where c.job_id = $1
+      order by c.generation desc, c.sequence asc
+      limit 1`,
+    [jobId]
+  );
+  if (!cp) return { action: "checkpoint_missing", jobId };
+
+  const status = String(cp.status || "").toLowerCase();
+  if (status === "delivered" || cp.delivered_at) return { action: "already_delivered", jobId };
+  if (status === "superseded" || status === "cancelled") {
+    return { action: "obsolete_terminal", jobId };
+  }
+
+  // Deterministic ids embed the generation: whj_digest_<rfqId>_g<gen>_<stage>. The exact
+  // job_id join above already selects that generation's checkpoint; parse it independently
+  // so event<->checkpoint identity is proven rather than inferred from the RFQ join alone.
+  const finiteNum = (v: any): number => {
+    if (v === null || v === undefined || v === "") return Number.NaN;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : Number.NaN;
+  };
+  const cpGen = finiteNum(cp.generation);
+  // Do NOT default a missing RFQ generation to the checkpoint generation (the old
+  // `?? cpGen` masked an absent RFQ join). The RFQ is the monotonic lifecycle source of truth.
+  const rfqGen = finiteNum(cp.rfq_generation);
+  const genMatch = /_g(\d+)_(?:15|30|45|final)$/.exec(jobId);
+  const eventGen = genMatch ? finiteNum(genMatch[1]) : Number.NaN;
+
+  // Missing/malformed/conflicting generation data fails closed without any checkpoint write.
+  if (![cpGen, rfqGen, eventGen].every((n) => Number.isFinite(n))) {
+    return { action: "generation_data_invalid", jobId };
+  }
+  // Exact event -> checkpoint generation correspondence. The deterministic id + job_id
+  // join makes a mismatch near-impossible; this is defense-in-depth for backfill/corruption
+  // and covers an old event reaching a newer checkpoint or a new event reaching an old one.
+  if (eventGen !== cpGen) {
+    return { action: "event_checkpoint_generation_mismatch", jobId };
+  }
+  // RFQ collection generation is monotonic and bumped under the extension row lock.
+  if (cpGen < rfqGen) {
+    // Extension superseded this unfinished old generation; it must not finalize/deliver.
+    return { action: "old_generation_skipped", jobId };
+  }
+  if (cpGen > rfqGen) {
+    // Lifecycle invariant violation: a checkpoint/event generation can never be newer than
+    // the RFQ's current collection generation. Do not advance on inconsistent state.
+    return { action: "future_generation_anomaly_skipped", jobId };
+  }
+  // Reaching here means eventGen === cpGen === rfqGen: exact three-way correspondence.
+
+  // Best-effort, non-fabricating extraction of the incremental window HWM/counts from the
+  // immutable delivered outbox payload. The digest emitter may not populate these yet; in
+  // that case every value stays null and the COALESCE UPDATE preserves existing checkpoint
+  // columns. Malformed JSON/fields never throw and never overwrite good state with null.
+  let hwmTs: string | null = null;
+  let hwmId: string | null = null;
+  let newCount: number | null = null;
+  let cumCount: number | null = null;
+  try {
+    const raw = deliv?.payload_json;
+    const p =
+      typeof raw === "string" ? JSON.parse(raw) : raw && typeof raw === "object" ? raw : {};
+    const containers = [p, p?.digest, p?.window].filter(Boolean);
+    const hwm = containers
+      .map((c: any) => c?.high_water_mark || c?.cursor || c?.hwm)
+      .find((h: any) => h && (h.created_at || h.ts) && h.quote_id);
+    if (hwm) {
+      const ts = hwm.created_at ?? hwm.ts;
+      if (typeof ts === "string" && ts.trim() && !Number.isNaN(Date.parse(ts))) hwmTs = ts;
+      if (typeof hwm.quote_id === "string" && hwm.quote_id.trim()) hwmId = hwm.quote_id.trim();
+    }
+    const pickNum = (...vals: any[]): number | null => {
+      for (const v of vals) {
+        const n =
+          typeof v === "number" ? v
+          : typeof v === "string" && v.trim() !== "" ? Number(v)
+          : NaN;
+        if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+      }
+      return null;
+    };
+    for (const c of containers) {
+      if (newCount === null) newCount = pickNum(c?.new_count, c?.newCount, c?.counts?.newCount);
+      if (cumCount === null) cumCount = pickNum(c?.cumulative_count, c?.cumulativeCount, c?.counts?.cumulativeCount);
+    }
+  } catch {
+    hwmTs = null; hwmId = null; newCount = null; cumCount = null;
+  }
+
+  const updated = await sqlOne<any>(
+    `update rfq_digest_checkpoints
+        set status = 'delivered',
+            delivered_at = coalesce(delivered_at, now()),
+            event_id = coalesce(event_id, $2),
+            job_id = coalesce(job_id, $3),
+            last_quote_created_at = coalesce($5::timestamptz, last_quote_created_at),
+            last_quote_id = coalesce($6, last_quote_id),
+            cumulative_count = coalesce($7::int, cumulative_count),
+            new_count = coalesce($8::int, new_count),
+            updated_at = now()
+      where id = $1
+        and status not in ('delivered', 'superseded', 'cancelled')
+        and generation = $4
+      returning id, status, delivered_at`,
+    [cp.id, eventId, jobId, rfqGen, hwmTs, hwmId, cumCount, newCount]
+  );
+
+  return { action: updated ? "advanced_to_delivered" : "guarded_noop", jobId };
+}
+
+/**
+ * Durable, bounded, idempotent recovery for digest outbox rows that were confirmed
+ * delivered to the builder webhook but whose checkpoint advance did not commit
+ * (process crash between the outbox delivery commit and checkpoint reconciliation).
+ *
+ * It ONLY reads already-delivered outbox rows and re-runs the existing guarded
+ * reconciliation; it never calls attemptDelivery / the HTTP transport, so a delivered
+ * event is never POSTed again. Repeated or concurrent cron runs are safe: the
+ * per-checkpoint conditional UPDATE and the already_delivered/terminal/generation
+ * early-returns make every non-advancing path a no-op.
+ */
+export async function recoverDeliveredDigestCheckpoints(
+  options: { batchSize?: number } = {}
+): Promise<Record<string, any>> {
+  const batchSize = Math.min(Math.max(1, Math.trunc(num(options.batchSize) || 100)), 200);
+  const summary: Record<string, any> = {
+    scanned: 0, reconciled: 0, already_delivered: 0, old_generation_skipped: 0,
+    obsolete_terminal: 0, checkpoint_missing: 0, malformed_event: 0,
+    guarded_noop: 0, not_digest_job: 0, errors: 0, batch_size: batchSize,
+  };
+
+  let rows: any[] = [];
+  try {
+    rows = await sql<any>(
+      `select d.* from webhook_deliveries d
+        where d.status = 'delivered'
+          and d.delivered_at is not null
+          and d.event_id like 'evt_job_whj_digest_%'
+          and not exists (
+            select 1 from rfq_digest_checkpoints c
+             where c.job_id = substring(d.event_id from 9)
+               and c.status = 'delivered'
+               and c.delivered_at is not null
+          )
+        order by d.delivered_at asc
+        limit $1`,
+      [batchSize]
+    );
+  } catch {
+    summary.errors += 1;
+    return summary; // DB unavailable: do not fail the cron; next poll retries.
+  }
+
+  for (const d of rows || []) {
+    summary.scanned += 1;
+    // Strict parser + exact job-id join (prefix evt_job_ stripped to whj_digest_<...>).
+    const jobId = parseDigestJobIdFromEventId(d?.event_id);
+    if (!jobId) {
+      summary.malformed_event += 1;
+      continue;
+    }
+    try {
+      const res = await reconcileDigestCheckpointFromDelivery(d);
+      const action = String(res?.action || "error");
+      if (action === "advanced_to_delivered") summary.reconciled += 1;
+      else if (action === "already_delivered") summary.already_delivered += 1;
+      else if (action === "old_generation_skipped") summary.old_generation_skipped += 1;
+      else if (action === "obsolete_terminal") summary.obsolete_terminal += 1;
+      else if (action === "checkpoint_missing") summary.checkpoint_missing += 1;
+      else if (action === "not_digest_job") summary.not_digest_job += 1;
+      else if (action === "guarded_noop") summary.guarded_noop += 1;
+      else summary.errors += 1;
+    } catch {
+      // A reconciliation error must never make the confirmed delivery appear failed.
+      summary.errors += 1;
+    }
+  }
+
+  summary.recovery_count = summary.reconciled;
+  return summary;
+}
+
 async function attemptDelivery(delivery: any, endpoint: any) {
   const attemptNum = num(delivery.attempt_count) + 1;
   let secret: string;
@@ -478,15 +726,25 @@ async function attemptDelivery(delivery: any, endpoint: any) {
     const res = await activeWebhookTransport(endpoint.url, rawBody, headers, 5000);
     statusCode = res.status;
     if (statusCode >= 200 && statusCode < 300) {
-      return (
+      const deliveredRow =
         (await sqlOne<any>(
           `update webhook_deliveries
            set attempt_count = $1, status = 'delivered', last_http_status = $2,
                last_error = null, next_retry_at = null, delivered_at = now(), updated_at = now()
            where id = $3 returning *`,
           [attemptNum, statusCode, delivery.id]
-        )) || delivery
-      );
+        )) || delivery;
+      // Item 5 Stage 1/5: delivery-gated checkpoint reconciliation. Runs only after the
+      // outbox delivery is confirmed delivered; idempotent and failure-isolated so checkpoint
+      // bookkeeping can never roll back an already-confirmed webhook. A crash between this
+      // commit and checkpoint advance is recovered on the next delivery/cron poll, which
+      // re-reads the same delivered outbox event and no-ops/advances without re-sending.
+      try {
+        await reconcileDigestCheckpointFromDelivery(deliveredRow);
+      } catch {
+        /* reconciliation is retried on the next poll; the webhook delivery stays confirmed */
+      }
+      return deliveredRow;
     }
     errText = `HTTP ${statusCode}: ${String(res.body || "").slice(0, 300)}`;
   } catch (err: any) {
@@ -565,7 +823,7 @@ function buildBoundQuoteLinks(rfqId: string, invs: any[]) {
   return links;
 }
 
-export async function emitIntegrationEventBestEffort(opts: {
+export async function emitIntegrationEvent(opts: {
   orgId: string;
   eventType: string;
   entityType: string;
@@ -581,7 +839,6 @@ export async function emitIntegrationEventBestEffort(opts: {
   const deliveryIds: string[] = [];
   if (!dbConfigured()) return deliveryIds;
 
-  try {
     const integrations = await sql<any>(
       `select * from integrations where org_id = $1 and is_enabled = true`,
       [opts.orgId]
@@ -598,13 +855,17 @@ export async function emitIntegrationEventBestEffort(opts: {
         } catch {
           subscribed = [];
         }
-        if (opts.eventType !== "webhook.test" && !subscribed.includes(opts.eventType)) {
+        const isTestEvent = opts.eventType === "webhook.test";
+        const deliveredEventName = isTestEvent
+          ? opts.eventType
+          : selectDeliveredEventName(subscribed, opts.eventType);
+        if (!isTestEvent && !deliveredEventName) {
           continue;
         }
 
         const evtId = opts.eventId || `evt_${crypto.randomBytes(12).toString("hex")}`;
         const body: Record<string, any> = {
-          event: opts.eventType,
+          event: deliveredEventName || opts.eventType,
           event_id: evtId,
           timestamp: new Date().toISOString(),
         };
@@ -794,10 +1055,16 @@ export async function emitIntegrationEventBestEffort(opts: {
         }
       }
     }
+  return deliveryIds;
+}
+
+export async function emitIntegrationEventBestEffort(opts: Parameters<typeof emitIntegrationEvent>[0]): Promise<string[]> {
+  try {
+    return await emitIntegrationEvent(opts);
   } catch {
     // Non-blocking best-effort delivery: domain mutations never roll back on downstream failures
+    return [];
   }
-  return deliveryIds;
 }
 
 /* --------------------- Delayed Comparison Window --------------------- */
@@ -1011,10 +1278,20 @@ export async function handleCronDispatch(req: NextRequest) {
 
   const jobs = await dispatchDueComparisonJobs(null, { force: false, orgId: null, limit: 200 });
   const retries = await retryDueWebhookDeliveries(100);
+  // Durable, bounded, idempotent recovery for digest outbox rows that were confirmed
+  // delivered but whose checkpoint advance was interrupted by a crash. This never sends
+  // HTTP and never fails the cron response; delivered rows are reconciled at most once.
+  let digestRecovery: Record<string, any> | null = null;
+  try {
+    digestRecovery = await recoverDeliveredDigestCheckpoints({ batchSize: 100 });
+  } catch {
+    digestRecovery = { error: "digest_recovery_failed" };
+  }
   return j({
     status: "success",
     dispatched_count: jobs.length,
     retried_deliveries: retries.length,
+    digest_recovery: digestRecovery,
     jobs,
     retries,
     ran_at: new Date().toISOString(),
@@ -1659,7 +1936,8 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
     ["dimensions", ["dimensions"]],
     ["grade_type", ["grade_type", "grade"]],
     ["type", ["type", "material_type"]],
-    ["brand_or_manufacturer", ["brand", "manufacturer"]],
+    ["brand", ["brand"]],
+    ["manufacturer", ["manufacturer"]],
     ["rate", ["unit_rate", "rate"]],
     ["rate_paise", ["unit_rate_paise"]],
     ["gst", ["gst_percent", "gst_rate", "gst"]],
@@ -2128,6 +2406,328 @@ export async function handleIntegrationGetRfqQuotes(req: NextRequest, rfqRef: st
   );
   if (!rfq) return errResp(404, "RFQ not found");
   return j(await buildRfqComparisonData(rfq));
+}
+
+
+type DigestStage = "15" | "30" | "45" | "final";
+
+function digestStageSequence(stage: DigestStage): number {
+  return stage === "15" ? 1 : stage === "30" ? 2 : stage === "45" ? 3 : 4;
+}
+
+function digestStageEventId(rfqId: string, generation: number, stage: DigestStage): string {
+  return `evt_digest_${rfqId}_g${generation}_${stage}`;
+}
+
+function digestStageJobRequestId(rfqId: string, generation: number, stage: DigestStage): string {
+  return `whj_digest_${rfqId}_g${generation}_${stage}`;
+}
+
+function computeDigestSchedule(collectionDeadlineIso: string | null, nowMs = Date.now()): Array<{ stage: DigestStage; scheduledFor: string }> {
+  const now = new Date(nowMs);
+  const deadline = collectionDeadlineIso ? new Date(collectionDeadlineIso) : null;
+  const deadlineMs = deadline && Number.isFinite(deadline.getTime()) ? deadline.getTime() : null;
+  const clamp = (ms: number) => {
+    const v = deadlineMs !== null ? Math.min(ms, deadlineMs) : ms;
+    return new Date(Math.max(v, nowMs)).toISOString();
+  };
+  const finalMs = deadlineMs !== null ? Math.max(deadlineMs, nowMs) : nowMs + 60 * 60 * 1000;
+  return [
+    { stage: "15", scheduledFor: clamp(nowMs + 15 * 60 * 1000) },
+    { stage: "30", scheduledFor: clamp(nowMs + 30 * 60 * 1000) },
+    { stage: "45", scheduledFor: clamp(nowMs + 45 * 60 * 1000) },
+    { stage: "final", scheduledFor: new Date(finalMs).toISOString() },
+  ];
+}
+
+export async function scheduleCollectionDigestCheckpoints(opts: {
+  orgId: string;
+  integrationId: string;
+  rfqId: string;
+  generation: number;
+  collectionDeadline: string | null;
+}): Promise<any[]> {
+  if (!dbConfigured()) return [];
+  const generation = Math.max(1, Math.trunc(num(opts.generation) || 1));
+  const schedule = computeDigestSchedule(opts.collectionDeadline);
+  const scheduled: any[] = [];
+
+  for (const item of schedule) {
+    const eventId = digestStageEventId(opts.rfqId, generation, item.stage);
+    const jobId = digestStageJobRequestId(opts.rfqId, generation, item.stage);
+    const checkpoint = await sqlOne<any>(
+      `insert into rfq_digest_checkpoints
+        (id, org_id, integration_id, rfq_id, stage, generation, status, sequence, scheduled_for, event_id, job_id,
+         last_quote_created_at, last_quote_id, cumulative_count, new_count, attempts, created_at, updated_at)
+       values ($1,$2,$3,$4,$5,$6,'scheduled',$7,$8::timestamptz,$9,$10,null,null,0,0,0,now(),now())
+       on conflict (rfq_id, stage, generation) do nothing
+       returning *`,
+      [newId("rdc"), opts.orgId, opts.integrationId, opts.rfqId, item.stage, generation, digestStageSequence(item.stage), item.scheduledFor, eventId, jobId]
+    );
+
+    const existingCheckpoint = checkpoint || await sqlOne<any>(
+      `select * from rfq_digest_checkpoints where rfq_id = $1 and stage = $2 and generation = $3`,
+      [opts.rfqId, item.stage, generation]
+    );
+    const effectiveJobId = String(existingCheckpoint?.job_id || jobId);
+    const effectiveEventId = String(existingCheckpoint?.event_id || eventId);
+
+    const job = await sqlOne<any>(
+      `insert into webhook_scheduled_jobs
+        (id, org_id, integration_id, rfq_id, event_type, scheduled_for, status, created_at, updated_at)
+       values ($1,$2,$3,$4,'rfq.comparison_ready',$5::timestamptz,'pending',now(),now())
+       on conflict (id) do nothing
+       returning *`,
+      [effectiveJobId, opts.orgId, opts.integrationId, opts.rfqId, item.scheduledFor]
+    );
+    const existingJob = job || await sqlOne<any>(`select * from webhook_scheduled_jobs where id = $1`, [effectiveJobId]);
+
+    if (existingCheckpoint && !existingCheckpoint.job_id) {
+      await sqlOne<any>(
+        `update rfq_digest_checkpoints set job_id = $1, event_id = coalesce(event_id, $2), updated_at = now() where id = $3 returning id`,
+        [effectiveJobId, effectiveEventId, existingCheckpoint.id]
+      ).catch(() => undefined);
+    }
+
+    scheduled.push({
+      stage: item.stage,
+      generation,
+      checkpoint_id: existingCheckpoint?.id || null,
+      event_id: effectiveEventId,
+      job_id: effectiveJobId,
+      scheduled_for: iso(existingJob?.scheduled_for) || item.scheduledFor,
+      status: existingJob?.status || (existingCheckpoint?.status ?? "scheduled"),
+      deduped: !checkpoint,
+    });
+  }
+  return scheduled;
+}
+
+export async function handleExtendCollection(req: NextRequest, rfqRef: string, body: any) {
+  const auth = await authenticateIntegrationRequest(req);
+  if (auth instanceof Response) return auth;
+  const { orgId, intg } = auth;
+  const integrationId = String(intg?.id || "").trim();
+  if (!integrationId) return errResp(403, "Integration is disabled for this organisation.");
+
+  const requestKey = String(req.headers.get("idempotency-key") || body?.request_key || "").trim();
+  if (!requestKey) return errResp(422, "Idempotency-Key header (or request_key) is required.");
+  if (requestKey.length > 128) return errResp(422, "request_key must be at most 128 characters.");
+
+  const minutesRaw = body?.extension_minutes ?? body?.minutes;
+  const extensionMinutes = Number(minutesRaw);
+  if (!Number.isFinite(extensionMinutes) || !Number.isInteger(extensionMinutes) || extensionMinutes < 1 || extensionMinutes > 1440) {
+    return errResp(422, "extension_minutes must be an integer between 1 and 1440.");
+  }
+
+  const row = await sqlOne<any>(
+    `select nanjil_extend_collection_v2($1::jsonb) as result`,
+    [JSON.stringify({
+      org_id: orgId,
+      rfq_id: String(rfqRef || "").trim(),
+      extension_minutes: extensionMinutes,
+      request_key: requestKey,
+      audit_id: newId("aud"),
+    })]
+  );
+  let result = row?.result;
+  if (typeof result === "string") {
+    try { result = JSON.parse(result); } catch { return errResp(500, "Invalid extension result."); }
+  }
+  if (!result || typeof result !== "object") return errResp(500, "Extension operation returned no result.");
+
+  const outcome = String(result.outcome || "");
+  if (outcome === "not_found") return errResp(404, "RFQ not found");
+  if (outcome === "request_key_conflict") return errResp(409, "Idempotency key was already used for a different request.");
+  if (outcome === "invalid_status") {
+    return errResp(409, `RFQ cannot be extended from status '${String(result.status || "unknown")}'.`);
+  }
+  if (outcome !== "extended") {
+    return errResp(500, "Unexpected extension result.");
+  }
+
+  const rfq = await sqlOne<any>(`select * from rfqs where id = $1 and org_id = $2`, [String(result.rfq_id), orgId]);
+  const reqRow = rfq?.requirement_id ? await sqlOne<any>(`select * from requirements where id = $1`, [rfq.requirement_id]) : null;
+
+  let scheduled: any[] = [];
+  let scheduleWarning: string | null = null;
+  if (!result.replay) {
+    try {
+      scheduled = await scheduleCollectionDigestCheckpoints({
+        orgId,
+        integrationId,
+        rfqId: String(result.rfq_id),
+        generation: Number(result.generation || 1),
+        collectionDeadline: result.collection_deadline ? new Date(result.collection_deadline).toISOString() : null,
+      });
+    } catch {
+      scheduleWarning = "Extension persisted but checkpoint scheduling failed; retry the same request with the same Idempotency-Key.";
+    }
+
+    try {
+      await emitIntegrationEventBestEffort({
+        orgId,
+        eventType: "rfq.collection_extended",
+        entityType: "rfq",
+        entityId: String(result.rfq_id),
+        eventId: `evt_rfq_extended_${result.rfq_id}_g${result.generation}_${requestKey}`,
+        rfq: rfq || { id: result.rfq_id, rfq_number: result.rfq_number, org_id: orgId, status: result.status },
+        reqRow,
+        extraData: {
+          rfq_reference: result.rfq_number || result.rfq_id,
+          previous_deadline: result.previous_deadline ? new Date(result.previous_deadline).toISOString() : null,
+          new_deadline: result.collection_deadline ? new Date(result.collection_deadline).toISOString() : null,
+          original_deadline: result.collection_original_deadline ? new Date(result.collection_original_deadline).toISOString() : null,
+          extension_count: Number(result.collection_extended_count || 0),
+          collection_generation: Number(result.generation || 1),
+          request_key: requestKey,
+        },
+      });
+    } catch {
+      // Extension committed; event is best-effort and deduped by stable eventId.
+    }
+  } else {
+    // Replay of an already-committed extension. The v2 DB function made this an
+    // idempotent replay: no deadline extension, no new extension history row, and
+    // no rfq.collection_extended event (emission is first-extension only above).
+    // Reconcile any checkpoints/jobs lost to a partial insert/crash for the ORIGINAL
+    // committed generation. The helper is generation-scoped and idempotent: it uses
+    // ON CONFLICT DO NOTHING and never resets delivered/cancelled/superseded rows,
+    // so old-generation or already-cancelled work is never recreated.
+    try {
+      scheduled = await scheduleCollectionDigestCheckpoints({
+        orgId,
+        integrationId,
+        rfqId: String(result.rfq_id),
+        generation: Number(result.generation || 1),
+        collectionDeadline: result.collection_deadline ? new Date(result.collection_deadline).toISOString() : null,
+      });
+      scheduled = (scheduled || []).map((r: any) => ({ ...r, deduped: true }));
+    } catch {
+      // Reconciliation is best-effort on replay; fall back to whatever is persisted.
+      try {
+        const rows = await sql<any>(
+          `select stage,generation,event_id,job_id,scheduled_for,status from rfq_digest_checkpoints where rfq_id = $1 and generation = $2 order by sequence asc`,
+          [String(result.rfq_id), Number(result.generation || 1)]
+        );
+        scheduled = (rows || []).map((r: any) => ({
+          stage: r.stage, generation: Number(r.generation || 1), event_id: r.event_id, job_id: r.job_id,
+          scheduled_for: iso(r.scheduled_for), status: r.status, deduped: true,
+        }));
+      } catch {
+        scheduled = [];
+      }
+    }
+  }
+
+  return j({
+    status: "success",
+    outcome: "extended",
+    replay: Boolean(result.replay),
+    rfq_id: result.rfq_id,
+    rfq_number: result.rfq_number,
+    status_value: result.status,
+    previous_deadline: result.previous_deadline ? new Date(result.previous_deadline).toISOString() : null,
+    collection_deadline: result.collection_deadline ? new Date(result.collection_deadline).toISOString() : null,
+    collection_original_deadline: result.collection_original_deadline ? new Date(result.collection_original_deadline).toISOString() : null,
+    extension_count: Number(result.collection_extended_count || 0),
+    generation: Number(result.generation || 1),
+    scheduled_checkpoints: scheduled,
+    ...(scheduleWarning ? { warning: scheduleWarning } : {}),
+  });
+}
+
+export async function handleDigestStatus(req: NextRequest, rfqRef: string) {
+  // Production BFF for GET /api/v1/integrations/rfqs/{ref}/digest-status.
+  // Mirrors the FastAPI read endpoint: integration API-key auth + organization
+  // isolation, read-only, and never reports an undelivered checkpoint as delivered.
+  const auth = await authenticateIntegrationRequest(req);
+  if (auth instanceof Response) return auth;
+  const { orgId } = auth;
+
+  const ref = String(rfqRef || "").trim();
+  if (!ref) return errResp(422, "RFQ reference is required.");
+
+  const rfq = await sqlOne<any>(
+    `select id, rfq_number, org_id, status, collection_deadline, collection_original_deadline,
+            collection_extended_count, collection_generation
+       from rfqs
+      where org_id = $1 and (id = $2 or rfq_number = $2)`,
+    [orgId, ref]
+  );
+  // Cross-organization and missing RFQs are intentionally indistinguishable (404).
+  if (!rfq) return errResp(404, "RFQ not found");
+
+  const rfqId = String(rfq.id);
+  const generation = Number(rfq.collection_generation || 1);
+  const isoOr = (v: any) => (v ? iso(v) : null);
+
+  const checkpoints = await sql<any>(
+    `select stage, generation, sequence, status, scheduled_for, delivered_at, event_id, job_id,
+            cumulative_count, new_count, last_quote_created_at, last_quote_id, last_error
+       from rfq_digest_checkpoints
+      where rfq_id = $1
+      order by generation asc, sequence asc, stage asc`,
+    [rfqId]
+  );
+  // NOTE: webhook_scheduled_jobs.attempts/last_error arrive with migration 0035 and may
+  // not be deployed to the live TS/PG schema yet, so the production read path selects
+  // only pre-existing job columns. Checkpoint retry/error fields (0029) are included.
+  const jobs = await sql<any>(
+    `select id, event_type, status, scheduled_for, dispatched_at, delivery_ids_json
+       from webhook_scheduled_jobs
+      where rfq_id = $1
+      order by scheduled_for asc`,
+    [rfqId]
+  );
+
+  const cps = checkpoints || [];
+  const delivered = cps.filter(
+    (c: any) => String(c.status || "").toLowerCase() === "delivered" || c.delivered_at
+  );
+  const withTs = delivered.filter((c: any) => c.delivered_at);
+  const lastCp = withTs.length
+    ? withTs.reduce((a: any, b: any) =>
+        new Date(b.delivered_at).getTime() > new Date(a.delivered_at).getTime() ? b : a
+      )
+    : delivered[0] || null;
+
+  return j({
+    status: "success",
+    rfq_id: rfqId,
+    rfq_number: rfq.rfq_number,
+    generation,
+    collection_deadline: isoOr(rfq.collection_deadline),
+    collection_original_deadline: isoOr(rfq.collection_original_deadline),
+    extension_count: Number(rfq.collection_extended_count || 0),
+    last_successful_digest: lastCp ? isoOr(lastCp.delivered_at) : null,
+    current_generation_checkpoints: cps.filter(
+      (c: any) => Number(c.generation || 1) === generation
+    ).length,
+    checkpoints: cps.map((c: any) => ({
+      stage: c.stage,
+      generation: Number(c.generation || 1),
+      sequence: Number(c.sequence || 0),
+      status: c.status,
+      scheduled_for: isoOr(c.scheduled_for),
+      delivered_at: isoOr(c.delivered_at),
+      event_id: c.event_id,
+      job_id: c.job_id,
+      cumulative_count: Number(c.cumulative_count || 0),
+      new_count: Number(c.new_count || 0),
+      last_quote_created_at: isoOr(c.last_quote_created_at),
+      last_quote_id: c.last_quote_id,
+      last_error: c.last_error ?? null,
+    })),
+    scheduled_jobs: (jobs || []).map((job: any) => ({
+      id: job.id,
+      event_type: job.event_type,
+      status: job.status,
+      scheduled_for: isoOr(job.scheduled_for),
+      dispatched_at: isoOr(job.dispatched_at),
+      delivery_ids_json: job.delivery_ids_json ?? null,
+    })),
+  });
 }
 
 export async function handleIntegrationSelectQuotation(req: NextRequest, rfqRef: string, body: any) {
