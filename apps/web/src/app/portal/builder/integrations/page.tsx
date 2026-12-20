@@ -40,6 +40,10 @@ export default function BuilderIntegrationsPage() {
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState<boolean>(false);
 
+  const [displayName, setDisplayName] = useState<string>("");
+  const [comparisonWindow, setComparisonWindow] = useState<string>("30");
+  const [savingConfig, setSavingConfig] = useState<boolean>(false);
+
   const copyText = async (label: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -56,6 +60,9 @@ export default function BuilderIntegrationsPage() {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       setData(res);
+      const intg = res.integration || {};
+      setDisplayName(String(intg.display_name || ""));
+      setComparisonWindow(String(intg.comparison_window_minutes ?? 30));
       const ep = Array.isArray(res.webhooks) && res.webhooks[0] ? res.webhooks[0] : null;
       if (ep) {
         setWebhookUrl(ep.url || "");
@@ -203,6 +210,25 @@ export default function BuilderIntegrationsPage() {
     setRefreshing(true);
     await loadConfig(token);
     setRefreshing(false);
+  };
+
+  const handleSaveIntegrationConfig = async (patch: Record<string, any>, successMessage: string) => {
+    setError(null);
+    setNotice(null);
+    setSavingConfig(true);
+    try {
+      await fetchApi("/integrations/config", {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify(patch),
+      });
+      setNotice(successMessage);
+      await loadConfig(token);
+    } catch (err: any) {
+      setError(err?.message || "Failed to update integration settings.");
+    } finally {
+      setSavingConfig(false);
+    }
   };
 
   if (loading) {
@@ -360,6 +386,61 @@ export default function BuilderIntegrationsPage() {
             {testResult.error ? ` · ${testResult.error}` : ""}
           </div>
         )}
+      </section>
+
+      {/* 0b. INTEGRATION SETTINGS */}
+      <section className="space-y-4 border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C2624] pb-2">
+          <h2 className="text-base font-black uppercase">Integration Settings</h2>
+          <span className="text-[10px] font-black uppercase text-[#2C2624]/70">ID: {data?.integration?.id || "—"}</span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="block">
+            <div className="mb-1 text-[10px] font-black uppercase text-[#2C2624]/70">Display Name</div>
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              className="w-full border-2 border-[#2C2624] p-2.5 text-xs font-bold"
+              placeholder="Integration display name"
+            />
+          </label>
+          <label className="block">
+            <div className="mb-1 text-[10px] font-black uppercase text-[#2C2624]/70">Comparison Window (minutes)</div>
+            <input
+              type="number"
+              min={0}
+              max={1440}
+              value={comparisonWindow}
+              onChange={(e) => setComparisonWindow(e.target.value)}
+              className="w-full border-2 border-[#2C2624] p-2.5 text-xs font-bold"
+            />
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={savingConfig}
+            onClick={() => handleSaveIntegrationConfig({
+              display_name: displayName,
+              comparison_window_minutes: Number(comparisonWindow || 30),
+            }, "Integration settings saved.")}
+            className="border-2 border-[#2C2624] bg-[#2C2624] px-4 py-2 text-xs font-black uppercase text-white hover:bg-[#B94D24] disabled:opacity-50"
+          >
+            {savingConfig ? "Saving…" : "Save Settings"}
+          </button>
+          <button
+            type="button"
+            disabled={savingConfig}
+            onClick={() => handleSaveIntegrationConfig({ is_enabled: !connection.integration_active }, connection.integration_active ? "Integration disabled. Inbound API requests will be rejected until re-enabled." : "Integration enabled.")}
+            className="border-2 border-[#2C2624] bg-white px-4 py-2 text-xs font-black uppercase hover:bg-[#FEF7EC] disabled:opacity-50"
+          >
+            {connection.integration_active ? "Disable Integration" : "Enable Integration"}
+          </button>
+        </div>
+        <p className="text-[10px] font-bold text-[#2C2624]/60">
+          Disabling the integration blocks inbound authenticated API requests for this organization. Existing credentials remain stored but cannot be used while disabled.
+        </p>
       </section>
 
       {/* 1. API KEY */}

@@ -92,11 +92,16 @@ class RFQ(Base, TimestampMixin):
     eligibility_mode = Column(String(32), default="invite_only", server_default="invite_only", nullable=False) # invite_only | all_eligible
     eligibility_location = Column(String(100), nullable=True)
     comparison_window_minutes = Column(Integer, nullable=True)
+    collection_generation = Column(Integer, default=1, server_default="1", nullable=False)
+    collection_deadline = Column(DateTime(timezone=True), nullable=True)
+    collection_original_deadline = Column(DateTime(timezone=True), nullable=True)
+    collection_extended_count = Column(Integer, default=0, server_default="0", nullable=False)
 
     requirement = relationship("Requirement", back_populates="rfqs")
     line_items = relationship("RFQLineItem", back_populates="rfq", cascade="all, delete-orphan")
     invitations = relationship("RFQVendorInvitation", back_populates="rfq", cascade="all, delete-orphan")
     quotes = relationship("Quote", back_populates="rfq", cascade="all, delete-orphan")
+    digest_checkpoints = relationship("RFQDigestCheckpoint", back_populates="rfq", cascade="all, delete-orphan")
 
 class RFQLineItem(Base):
     __tablename__ = "rfq_line_items"
@@ -125,6 +130,14 @@ class RFQVendorInvitation(Base, TimestampMixin):
     token_nonce = Column(String(128), nullable=False, default=_new_invitation_token_nonce)
     revoked_at = Column(DateTime(timezone=True), nullable=True)
     token_expires_at = Column(DateTime(timezone=True), nullable=False, default=_default_invitation_token_expiry)
+    # Per-invitation notification/delivery tracking (additive, Stage 4).
+    # Lifecycle is separate from invitation status (invited/viewed/quoted/declined).
+    # notify_status: queued | sent | delivered | failed | skipped ; NULL = not dispatched.
+    notify_status = Column(String(32), nullable=True)
+    notify_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    notified_at = Column(DateTime(timezone=True), nullable=True)
+    notify_error = Column(Text, nullable=True)
+    notify_message_id = Column(String(64), nullable=True)
 
     rfq = relationship("RFQ", back_populates="invitations")
     vendor = relationship("Vendor")
@@ -132,6 +145,18 @@ class RFQVendorInvitation(Base, TimestampMixin):
     __table_args__ = (
         Index("ix_rvi_rfq_vendor", "rfq_id", "vendor_id", unique=True),
     )
+
+
+class RFQCollectionExtension(Base):
+    __tablename__ = "rfq_collection_extensions"
+    id = Column(String(32), primary_key=True, default=lambda: generate_ulid("rfx"))
+    rfq_id = Column(String(32), ForeignKey("rfqs.id", ondelete="CASCADE"), nullable=False, index=True)
+    org_id = Column(String(32), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    request_key = Column(String(128), nullable=False, unique=True)
+    generation = Column(Integer, nullable=False)
+    previous_deadline = Column(DateTime(timezone=True), nullable=False)
+    new_deadline = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
 class ActiveRFQLineItemClaim(Base):
     """
@@ -155,4 +180,39 @@ class ActiveRFQLineItemClaim(Base):
         index=True
     )
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class RFQDigestCheckpoint(Base, TimestampMixin):
+    """Durable digest/final-comparison checkpoint for incremental quotation collection."""
+    __tablename__ = "rfq_digest_checkpoints"
+
+    id = Column(String(32), primary_key=True, default=lambda: generate_ulid("rdc"))
+    org_id = Column(String(32), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    integration_id = Column(String(32), ForeignKey("integrations.id", ondelete="CASCADE"), nullable=True, index=True)
+    rfq_id = Column(String(32), ForeignKey("rfqs.id", ondelete="CASCADE"), nullable=False, index=True)
+    stage = Column(String(16), nullable=False)  # "15" | "30" | "45" | "final"
+    generation = Column(Integer, default=1, server_default="1", nullable=False)
+    status = Column(String(24), default="scheduled", server_default="scheduled", nullable=False)  # scheduled | claimed | processing | delivered | failed | superseded
+    sequence = Column(Integer, default=0, server_default="0", nullable=False)
+    scheduled_for = Column(DateTime(timezone=True), nullable=True)
+    event_id = Column(String(64), nullable=True)
+    # Deterministic digest job id (whj_digest_<rfq>_g<gen>_<stage>) exceeds 32 chars.
+    job_id = Column(String(128), nullable=True)
+    last_quote_created_at = Column(DateTime(timezone=True), nullable=True)
+    last_quote_id = Column(String(32), nullable=True)
+    cumulative_count = Column(Integer, default=0, server_default="0", nullable=False)
+    new_count = Column(Integer, default=0, server_default="0", nullable=False)
+    attempts = Column(Integer, default=0, server_default="0", nullable=False)
+    last_error = Column(Text, nullable=True)
+    delivered_at = Column(DateTime(timezone=True), nullable=True)
+
+    rfq = relationship("RFQ", back_populates="digest_checkpoints")
+
+    __table_args__ = (
+        Index("uq_rfq_digest_stage_gen", "rfq_id", "stage", "generation", unique=True),
+        Index("ix_rdc_status_due", "status", "scheduled_for"),
+        Index("ix_rdc_rfq_status", "rfq_id", "status"),
+        Index("ix_rdc_org", "org_id"),
+        Index("ix_rdc_event_id", "event_id"),
+    )
 

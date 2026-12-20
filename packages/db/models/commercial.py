@@ -23,6 +23,7 @@ class Quote(Base, TimestampMixin):
     payment_terms = Column(String(255), nullable=True)
     notes = Column(Text, nullable=True)
     submission_fingerprint = Column(String(64), nullable=True)
+    submission_outcome = Column(String(16), nullable=True)
 
     __table_args__ = (
         Index(

@@ -223,15 +223,22 @@ class WhatsAppMessage(Base, TimestampMixin):
 class WebhookScheduledJob(Base, TimestampMixin):
     __tablename__ = "webhook_scheduled_jobs"
 
-    id = Column(String(32), primary_key=True, default=lambda: generate_ulid("whj"))
+    # Widened to 128: deterministic digest ids (whj_digest_<rfq>_g<gen>_<stage>) exceed 32 chars.
+    id = Column(String(128), primary_key=True, default=lambda: generate_ulid("whj"))
     org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
     integration_id = Column(String(32), ForeignKey("integrations.id", ondelete="CASCADE"), nullable=False, index=True)
     rfq_id = Column(String(32), ForeignKey("rfqs.id", ondelete="CASCADE"), nullable=False, index=True)
     event_type = Column(String(64), default="rfq.comparison_ready", nullable=False)
     scheduled_for = Column(DateTime(timezone=True), nullable=False)
-    status = Column(String(32), default="pending", nullable=False) # pending | dispatched | cancelled
+    status = Column(String(32), default="pending", nullable=False) # pending | processing | dispatched | cancelled | failed
     dispatched_at = Column(DateTime(timezone=True), nullable=True)
     delivery_ids_json = Column(Text, nullable=True)
+    # Bounded automatic retries for failed job execution. ``attempts`` counts
+    # processing failures and ``last_error`` records the most recent reason.
+    # Backoff is applied by pushing ``scheduled_for`` forward while a retried job
+    # stays pending; exhaustion transitions status to terminal ``failed``.
+    attempts = Column(Integer, nullable=False, server_default="0", default=0)
+    last_error = Column(Text, nullable=True)
     # 28H-A atomic claim / lease for the scheduled-job dispatcher (same queue semantics).
     claim_id = Column(String(64), nullable=True, index=True)
     locked_by = Column(String(64), nullable=True)

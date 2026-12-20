@@ -66,6 +66,8 @@ _alembic_cfg = Config(
     os.path.join(REPO_ROOT, "packages", "db", "alembic.ini"),
     attributes={"configure_logger": False},
 )
+# Fix script_location to absolute path since alembic.ini is loaded from tests directory
+_alembic_cfg.set_main_option("script_location", os.path.join(REPO_ROOT, "packages", "db", "alembic"))
 _alembic_cfg.set_main_option("sqlalchemy.url", _ISOLATED_DB_URL)
 
 alembic_command.upgrade(_alembic_cfg, "head")

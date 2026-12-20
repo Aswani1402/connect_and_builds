@@ -5,7 +5,7 @@ import os
 import secrets
 import time
 from collections import defaultdict, deque
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -19,6 +19,7 @@ from apps.api.src.core.security import log_audit_event, require_roles
 from apps.api.src.core.ssrf import OutboundUrlError, validate_outbound_webhook_url
 from apps.api.src.core.webhooks import (
     _attempt_delivery,
+    _build_rfq_created_payload,
     build_rfq_comparison_data,
     dispatch_due_comparison_jobs,
     emit_integration_event_best_effort,
@@ -33,6 +34,8 @@ from apps.api.src.modules.procurement import (
 )
 from packages.db.models import (
     ActiveRFQLineItemClaim,
+    AmalSyncLog,
+    AuditLog,
     ExternalVendorReference,
     InboundIdempotencyRecord,
     Integration,
@@ -44,6 +47,8 @@ from packages.db.models import (
     RFQ,
     RFQLineItem,
     RFQVendorInvitation,
+    RFQCollectionExtension,
+    RFQDigestCheckpoint,
     Requirement,
     RequirementLineItem,
     Service,
@@ -68,6 +73,7 @@ ALLOWED_WEBHOOK_EVENTS = {
     "quote.received",
     "rfq.comparison_ready",
     "rfq.completed",
+    "rfq.collection_extended",
     "purchase_order.created",
     "purchase_order.status_updated",
 }
@@ -170,6 +176,41 @@ def require_integration_auth(
     return cred, intg, cred.org_id
 
 
+MAX_INBOUND_PAYLOAD_BYTES = 1_000_000  # 1 MB hard cap for external purchase payloads
+
+
+async def _enforce_inbound_payload_limit(request: Request) -> bool:
+    """Reject oversized inbound purchase payloads (defence-in-depth).
+
+    Pydantic validates field types/required values; this caps the actual received
+    body size. The declared Content-Length is used as a fast early reject, but the
+    received bytes are always measured too, so chunked / HTTP-2 / missing or
+    under-declared Content-Length bodies are still bounded. Starlette caches the
+    body on ``request``, so the downstream Pydantic model can still parse it.
+    """
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_INBOUND_PAYLOAD_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="Request payload is too large.",
+                )
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid Content-Length header.",
+            )
+
+    body = await request.body()
+    if len(body) > MAX_INBOUND_PAYLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Request payload is too large.",
+        )
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Portal Management Endpoints (Builder Settings -> Integrations -> API & Webhooks)
 # ---------------------------------------------------------------------------
@@ -228,7 +269,82 @@ def get_integration_config(
         .all()
     )
 
+    webhooks = [
+        {
+            "id": ep.id,
+            "url": ep.url,
+            "secret_prefix": ep.secret_prefix,
+            "subscribed_events": json.loads(ep.subscribed_events or "[]"),
+            "is_enabled": bool(ep.is_enabled),
+            "last_verified_at": ep.last_verified_at.isoformat() if ep.last_verified_at else None,
+            "updated_at": ep.updated_at.isoformat() if getattr(ep, "updated_at", None) else None,
+        }
+        for ep in endpoints
+    ]
+    deliveries_payload = [
+        {
+            "id": d.id,
+            "event_id": d.event_id,
+            "event_type": d.event_type,
+            "entity_type": d.entity_type,
+            "entity_id": d.entity_id,
+            "status": d.status,
+            "attempt_count": d.attempt_count,
+            "last_http_status": d.last_http_status,
+            "last_error": d.last_error,
+            "next_retry_at": d.next_retry_at.isoformat() if d.next_retry_at else None,
+            "delivered_at": d.delivered_at.isoformat() if d.delivered_at else None,
+            "created_at": d.created_at.isoformat() if d.created_at else None,
+            "updated_at": d.updated_at.isoformat() if getattr(d, "updated_at", None) else None,
+        }
+        for d in deliveries
+    ]
+
+    visible_creds = [c for c in creds if c.api_key_hash is not None]
+    active_creds = [c for c in visible_creds if bool(c.is_active) and c.revoked_at is None]
+    active_endpoint = next((ep for ep in endpoints if bool(ep.is_enabled)), None)
+    last_api_use = max(
+        (c.last_used_at for c in visible_creds if c.last_used_at is not None),
+        default=None,
+    )
+    delivered = [d for d in deliveries if d.delivered_at or str(d.status or "").lower() == "delivered"]
+    last_webhook_success = max(
+        (d.delivered_at or d.created_at for d in delivered if (d.delivered_at or d.created_at) is not None),
+        default=None,
+    )
+    latest_error_delivery = next((d for d in deliveries if d.last_error), None)
+    is_connected = bool(intg.is_enabled) and len(active_creds) > 0 and active_endpoint is not None
+    public_base = (os.getenv("NANJIL_PUBLIC_BASE_URL") or "https://connectandbuilds.vercel.app").rstrip("/")
+
     return {
+        "organization": {"id": org.id, "name": org.name, "org_type": org.org_type},
+        "connection_status": {
+            "status": "connected" if is_connected else "disconnected",
+            "integration_active": bool(intg.is_enabled),
+            "api_key_status": "active" if active_creds else "not_configured",
+            "active_api_keys": len(active_creds),
+            "callback_url": endpoints[0].url if endpoints else None,
+            "webhook_active": active_endpoint is not None,
+            "last_successful_api_request": last_api_use.isoformat() if last_api_use else None,
+            "last_successful_webhook_delivery": last_webhook_success.isoformat() if last_webhook_success else None,
+            "last_error": latest_error_delivery.last_error if latest_error_delivery else None,
+            "last_error_at": (
+                (latest_error_delivery.updated_at or latest_error_delivery.created_at).isoformat()
+                if latest_error_delivery and (getattr(latest_error_delivery, "updated_at", None) or latest_error_delivery.created_at)
+                else None
+            ),
+        },
+        "api": {
+            "status": "configured" if is_connected else "unconfigured",
+            "api_base_url": f"{public_base}/api/v1",
+            "inbound_endpoints": [
+                {"method": "POST", "path": "/integrations/requirements", "description": "Create a purchase requirement and RFQ."},
+                {"method": "GET", "path": "/integrations/requirements/{ref}", "description": "Fetch a requirement by Connect and Builds reference or builder reference."},
+                {"method": "GET", "path": "/integrations/rfqs/{ref}", "description": "Fetch an RFQ with signed vendor quote links."},
+                {"method": "POST", "path": "/integrations/rfqs/{ref}/revise", "description": "Create the next RFQ revision."},
+                {"method": "GET", "path": "/integrations/rfqs/{ref}/quotes", "description": "Fetch quotations and the comparison matrix."},
+            ],
+        },
         "integration": {
             "id": intg.id,
             "org_id": intg.org_id,
@@ -241,44 +357,19 @@ def get_integration_config(
             {
                 "id": c.id,
                 "key_prefix": c.key_prefix or c.client_id,
+                "label": getattr(c, "key_label", None),
                 "integration_name": c.integration_name,
                 "is_active": bool(c.is_active) and c.revoked_at is None,
                 "created_at": c.created_at.isoformat() if c.created_at else None,
                 "last_used_at": c.last_used_at.isoformat() if getattr(c, "last_used_at", None) else None,
                 "revoked_at": c.revoked_at.isoformat() if getattr(c, "revoked_at", None) else None,
             }
-            for c in creds
-            if c.api_key_hash is not None
+            for c in visible_creds
         ],
-        "webhook": (
-            {
-                "id": endpoints[0].id,
-                "url": endpoints[0].url,
-                "secret_prefix": endpoints[0].secret_prefix,
-                "subscribed_events": json.loads(endpoints[0].subscribed_events or "[]"),
-                "is_enabled": bool(endpoints[0].is_enabled),
-                "last_verified_at": endpoints[0].last_verified_at.isoformat() if endpoints[0].last_verified_at else None,
-            }
-            if endpoints
-            else None
-        ),
-        "deliveries": [
-            {
-                "id": d.id,
-                "event_id": d.event_id,
-                "event_type": d.event_type,
-                "entity_type": d.entity_type,
-                "entity_id": d.entity_id,
-                "status": d.status,
-                "attempt_count": d.attempt_count,
-                "last_http_status": d.last_http_status,
-                "last_error": d.last_error,
-                "next_retry_at": d.next_retry_at.isoformat() if d.next_retry_at else None,
-                "delivered_at": d.delivered_at.isoformat() if d.delivered_at else None,
-                "created_at": d.created_at.isoformat() if d.created_at else None,
-            }
-            for d in deliveries
-        ],
+        "webhook": webhooks[0] if webhooks else None,
+        "webhooks": webhooks,
+        "deliveries": deliveries_payload,
+        "recent_deliveries": deliveries_payload,
         "recent_inbound_requirements": [
             {
                 "id": r.id,
@@ -372,6 +463,7 @@ def generate_api_key(
         secret_key="[bearer_hashed_only]",
         key_prefix=key_prefix,
         api_key_hash=key_hash,
+        key_label=(req.label or "").strip()[:100] or None,
         created_by=user.id,
         is_active=True,
     )
@@ -425,6 +517,69 @@ def revoke_api_key(
         details={"key_prefix": cred.key_prefix or cred.client_id},
     )
     return {"status": "revoked", "id": cred.id}
+
+
+@router.post("/api-keys/{key_id}/regenerate")
+def regenerate_api_key(
+    key_id: str,
+    user: User = Depends(require_roles("buyer", "approver", "admin")),
+    db: Session = Depends(get_db),
+):
+    """Rotate an active API key.
+
+    A brand-new raw key is generated and returned ONCE. Only its SHA-256 hash and a
+    non-secret display prefix are stored; the previous raw key's hash is overwritten,
+    so it stops authenticating immediately. Revoked keys cannot be resurrected —
+    create a new key instead.
+    """
+    org = _ensure_builder_org(user, db)
+    cred = (
+        db.query(IntegrationCredential)
+        .filter(IntegrationCredential.id == key_id, IntegrationCredential.org_id == org.id)
+        .first()
+    )
+    if not cred:
+        raise HTTPException(status_code=404, detail="API key not found")
+    if not cred.is_active or cred.revoked_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot regenerate a revoked key; create a new API key instead.",
+        )
+
+    key_mode = (os.getenv("INTEGRATION_KEY_MODE") or os.getenv("NANJIL_INTEGRATION_KEY_MODE") or "").strip().lower()
+    live_mode = key_mode == "live" or (os.getenv("ENVIRONMENT") or "").strip().lower() == "production"
+    key_prefix_env = "nb_live_" if live_mode else "nb_test_"
+    raw_key = f"{key_prefix_env}{secrets.token_urlsafe(24)}"
+    new_prefix = raw_key[:16]
+    new_hash = _hash_api_key(raw_key)
+    previous_prefix = cred.key_prefix or cred.client_id
+
+    cred.api_key_hash = new_hash
+    cred.key_prefix = new_prefix
+    cred.is_active = True
+    cred.revoked_at = None
+    db.commit()
+    db.refresh(cred)
+
+    log_audit_event(
+        db,
+        "INTEGRATION_KEY_REGENERATED",
+        "integration_credential",
+        cred.id,
+        user=user,
+        org_id=org.id,
+        details={"key_prefix": new_prefix, "previous_prefix": previous_prefix},
+    )
+
+    return {
+        "id": cred.id,
+        "key_prefix": new_prefix,
+        "api_key": raw_key,  # Displayed ONCE only; never stored or logged in plaintext.
+        "regenerated": True,
+        "is_active": bool(cred.is_active) and cred.revoked_at is None,
+        "created_at": cred.created_at.isoformat() if cred.created_at else None,
+        "warning": "Copy this new API key now. It cannot be retrieved again. The previous key is immediately invalid.",
+    }
 
 
 @router.put("/webhook")
@@ -601,6 +756,7 @@ class IntegrationItemInput(BaseModel):
     specifications: Optional[str] = None
     spec_notes: Optional[str] = None
     subcategory_name: Optional[str] = None
+    brand: Optional[str] = Field(default=None, max_length=255)
 
 
 class ExternalVendorInput(BaseModel):
@@ -631,6 +787,11 @@ class ReviseRfqRequest(BaseModel):
     instructions: Optional[str] = None
     items: Optional[List[IntegrationItemInput]] = None
     comparison_window_minutes: Optional[int] = None
+
+
+class ExtendCollectionRequest(BaseModel):
+    extension_minutes: int
+    request_key: str  # Idempotency key for retry-safe extension
 
 
 def _resolve_project_for_org(
@@ -688,8 +849,22 @@ def _resolve_project_for_org(
     return direct
 
 
-def _resolve_catalog_ref(db: Session, item: IntegrationItemInput) -> tuple[Optional[str], Optional[str], str, str]:
-    """Return (material_id, service_id, resolved_name, resolved_subcategory)."""
+def _resolve_catalog_ref(db: Session, item: IntegrationItemInput) -> tuple[Optional[str], Optional[str], str, str, dict]:
+    """Resolve an inbound purchase item to catalogue IDs.
+
+    Returns ``(material_id, service_id, resolved_name, resolved_subcategory, match_info)``
+    where ``match_info`` is::
+
+        {"status": "matched"|"ambiguous"|"unmatched", "ambiguous": bool,
+         "candidates": [{"id", "name", "material_code"}], "match_by": str|None,
+         "reason"?: str}
+
+    Explicit id/code references and unique name/alias matches behave exactly as before.
+    When free text matches more than one distinct catalogue material we do NOT silently
+    choose one: ``material_id`` is left unset, the raw name is preserved, and the candidate
+    list is returned so the caller/human can disambiguate. Requested brands are free text
+    and are never matched or invented against catalogue data.
+    """
     raw_name = (item.material or item.material_name or "").strip()
     subcat = (item.subcategory_name or "General").strip() or "General"
 
@@ -701,7 +876,9 @@ def _resolve_catalog_ref(db: Session, item: IntegrationItemInput) -> tuple[Optio
             )
         ).first()
         if svc:
-            return None, svc.id, raw_name or svc.name, svc.service_category.name if svc.service_category else "Services"
+            return None, svc.id, raw_name or svc.name, (svc.service_category.name if svc.service_category else "Services"), {
+                "status": "matched", "ambiguous": False, "candidates": [], "match_by": "service",
+            }
 
     if item.material_id or item.material_code:
         mat = db.query(Material).filter(
@@ -712,19 +889,75 @@ def _resolve_catalog_ref(db: Session, item: IntegrationItemInput) -> tuple[Optio
         ).first()
         if mat:
             sname = mat.subcategory.name if mat.subcategory else subcat
-            return mat.id, None, raw_name or mat.name, sname
+            return mat.id, None, raw_name or mat.name, sname, {
+                "status": "matched", "ambiguous": False, "candidates": [], "match_by": "material_ref",
+            }
 
     if raw_name:
-        mat = db.query(Material).filter(Material.name.ilike(raw_name)).first()
-        if mat:
+        # 1) Exact (case-insensitive) material name. Multiple distinct materials sharing a
+        # name is an ambiguous catalogue match — never auto-pick the first row.
+        name_matches = db.query(Material).filter(Material.name.ilike(raw_name)).all()
+        if len(name_matches) == 1:
+            mat = name_matches[0]
             sname = mat.subcategory.name if mat.subcategory else subcat
-            return mat.id, None, raw_name, sname
-        mal = db.query(MaterialAlias).filter(MaterialAlias.alias_name.ilike(raw_name)).first()
-        if mal and mal.material:
-            sname = mal.material.subcategory.name if mal.material.subcategory else subcat
-            return mal.material_id, None, raw_name, sname
+            return mat.id, None, raw_name, sname, {
+                "status": "matched", "ambiguous": False, "candidates": [], "match_by": "name",
+            }
+        if len(name_matches) > 1:
+            candidates = [
+                {"id": m.id, "name": m.name, "material_code": m.material_code}
+                for m in name_matches
+            ]
+            return None, None, raw_name, subcat, {
+                "status": "ambiguous",
+                "ambiguous": True,
+                "candidates": candidates,
+                "match_by": "name",
+                "reason": f"Multiple catalogue materials match '{raw_name}'; specify material_id or material_code to disambiguate.",
+            }
 
-    return None, None, raw_name, subcat
+        # 2) Alias lookup (only when no exact material name matched). The unique constraint
+        # is (material_id, alias_name), so several alias rows for one alias text point at
+        # distinct materials.
+        alias_rows = db.query(MaterialAlias).filter(MaterialAlias.alias_name.ilike(raw_name)).all()
+        if len(alias_rows) == 1 and alias_rows[0].material is not None:
+            mal = alias_rows[0]
+            sname = mal.material.subcategory.name if mal.material.subcategory else subcat
+            return mal.material_id, None, raw_name, sname, {
+                "status": "matched", "ambiguous": False, "candidates": [], "match_by": "alias",
+            }
+        if len(alias_rows) > 1:
+            candidates = []
+            seen_ids = []
+            for mal in alias_rows:
+                if not mal.material_id or mal.material_id in seen_ids:
+                    continue
+                seen_ids.append(mal.material_id)
+                m = mal.material
+                candidates.append({
+                    "id": mal.material_id,
+                    "name": (m.name if m else raw_name),
+                    "material_code": (m.material_code if m else None),
+                })
+            if len(seen_ids) > 1:
+                return None, None, raw_name, subcat, {
+                    "status": "ambiguous",
+                    "ambiguous": True,
+                    "candidates": candidates,
+                    "match_by": "alias",
+                    "reason": f"Multiple catalogue materials match alias '{raw_name}'; specify material_id or material_code to disambiguate.",
+                }
+            if seen_ids:
+                mal = alias_rows[0]
+                m = mal.material
+                sname = m.subcategory.name if (m and m.subcategory) else subcat
+                return seen_ids[0], None, raw_name, sname, {
+                    "status": "matched", "ambiguous": False, "candidates": [], "match_by": "alias",
+                }
+
+    return None, None, raw_name, subcat, {
+        "status": "unmatched", "ambiguous": False, "candidates": [], "match_by": None,
+    }
 
 
 def _resolve_or_create_external_vendor(
@@ -779,7 +1012,7 @@ def _resolve_or_create_external_vendor(
     return shadow_vendor
 
 
-@router.post("/requirements")
+@router.post("/requirements", dependencies=[Depends(_enforce_inbound_payload_limit)])
 def ingest_integration_requirement(
     req: CreateIntegrationRequirementRequest,
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
@@ -803,6 +1036,8 @@ def ingest_integration_requirement(
         raise HTTPException(status_code=422, detail="delivery_location is required.")
     if not req.items:
         raise HTTPException(status_code=422, detail="At least one material or service item is required.")
+    if len(req.items) > 200:
+        raise HTTPException(status_code=422, detail="At most 200 purchase items are allowed per request.")
 
     for idx, item in enumerate(req.items):
         mat_label = (item.material or item.material_name or "").strip()
@@ -907,8 +1142,11 @@ def ingest_integration_requirement(
                 raise HTTPException(status_code=500, detail="Failed to allocate unique requirement code.")
 
     line_items: List[RequirementLineItem] = []
-    for item in req.items:
-        mat_id, svc_id, r_name, r_sub = _resolve_catalog_ref(db, item)
+    match_results: List[dict] = []
+    warnings: List[str] = []
+    for idx, item in enumerate(req.items):
+        mat_id, svc_id, r_name, r_sub, match_info = _resolve_catalog_ref(db, item)
+        brand = (item.brand or "").strip() or None
         rli = RequirementLineItem(
             requirement_id=new_req.id,
             material_id=mat_id,
@@ -921,6 +1159,24 @@ def ingest_integration_requirement(
         )
         db.add(rli)
         line_items.append(rli)
+        match_results.append({
+            "index": idx,
+            "material_name": r_name,
+            "brand": brand,
+            "quantity": item.quantity,
+            "unit": item.unit.strip()[:50],
+            "specifications": (item.specifications or item.spec_notes or "").strip() or None,
+            "match_status": match_info.get("status"),
+            "ambiguous": bool(match_info.get("ambiguous")),
+            "material_id": mat_id,
+            "service_id": svc_id,
+            "candidates": match_info.get("candidates", []),
+        })
+        if match_info.get("ambiguous"):
+            warnings.append(
+                f"Item #{idx+1} '{r_name}': multiple catalogue matches; no material was "
+                "auto-selected. Confirm material_id/material_code or review the candidate list."
+            )
     db.flush()
 
     new_rfq: Optional[RFQ] = None
@@ -970,6 +1226,23 @@ def ingest_integration_requirement(
             db.add(RFQVendorInvitation(rfq_id=new_rfq.id, vendor_id=shadow_v.id, status="invited"))
             invited_v_ids.add(shadow_v.id)
 
+    db.flush()
+
+    # Reuse the canonical rfq.created payload builder so the synchronous response carries
+    # the same signed public quote links as the outbound webhook event. Link generation is
+    # derived/read-only: never let it roll back the committed RFQ (the webhook retries after).
+    quote_links: List[dict] = []
+    public_link: Optional[str] = None
+    try:
+        created_links = _build_rfq_created_payload(db, new_rfq, new_req)
+        if isinstance(created_links, dict):
+            quote_links = created_links.get("quote_links", []) or []
+        primary_link = quote_links[0] if quote_links else {}
+        public_link = primary_link.get("url") or primary_link.get("signed_path")
+    except Exception:
+        quote_links = []
+        public_link = None
+
     resp_payload = {
         "nanjil_requirement_id": new_req.requirement_code,
         "requirement_id": new_req.id,
@@ -978,7 +1251,26 @@ def ingest_integration_requirement(
         "revision": new_rfq.revision,
         "status": "rfq_created",
         "invited_vendors_count": len(invited_v_ids),
+        "builder_reference": builder_ref,
+        "external_request_id": builder_ref,
+        "public_link": public_link,
+        "quote_links": quote_links,
+        "warnings": warnings,
+        "items": match_results,
     }
+
+    # Preserve the exact original inbound payload (external ids, brand, specifications,
+    # quantities and material details) in the existing external inbound sync/archive log,
+    # linked to the authenticated org and the created requirement. Append-only archive; it
+    # never drives material/vendor matching or selection.
+    db.add(AmalSyncLog(
+        org_id=org_id,
+        external_indent_id=builder_ref[:100],
+        status="processed",
+        requirement_id=new_req.id,
+        request_payload=canonical_payload,
+        response_payload=json.dumps(resp_payload),
+    ))
 
     db.add(
         InboundIdempotencyRecord(
@@ -1072,7 +1364,7 @@ def revise_integration_rfq(
         for idx, item in enumerate(req.items):
             if item.quantity <= 0 or not (item.unit or "").strip():
                 raise HTTPException(status_code=422, detail=f"Item #{idx+1} requires positive quantity and unit.")
-            mat_id, svc_id, r_name, r_sub = _resolve_catalog_ref(db, item)
+            mat_id, svc_id, r_name, r_sub, _match_info = _resolve_catalog_ref(db, item)
             rli = RequirementLineItem(
                 requirement_id=req_obj.id,
                 material_id=mat_id,
@@ -1131,6 +1423,575 @@ def revise_integration_rfq(
         "rfq_id": new_rfq.id,
         "nanjil_rfq_id": new_rfq.rfq_number,
         "revision": new_rfq.revision,
+    }
+
+
+def _digest_iso_dt(value):
+    try:
+        return value.isoformat() if value is not None else None
+    except Exception:
+        return None
+
+
+@router.get("/rfqs/{rfq_ref}/digest-status")
+def get_rfq_digest_status(
+    rfq_ref: str,
+    auth=Depends(require_integration_auth),
+    db: Session = Depends(get_db),
+):
+    """Builder-facing incremental digest / checkpoint status for an RFQ.
+
+    Read-only and organization-scoped. Returns the current collection generation,
+    deadline/extension metadata, the high-water cursor and delivery status of each
+    15/30/45/final checkpoint, plus the scheduled comparison jobs. The digest cursor
+    (``last_quote_created_at`` / ``cumulative_count``) only advances after successful
+    outbox delivery; this endpoint never mutates that state.
+    """
+    _, _intg, org_id = auth
+    rfq = (
+        db.query(RFQ)
+        .filter(RFQ.org_id == org_id, or_(RFQ.id == rfq_ref, RFQ.rfq_number == rfq_ref))
+        .first()
+    )
+    if rfq is None:
+        raise HTTPException(status_code=404, detail="RFQ not found")
+
+    generation = int(getattr(rfq, "collection_generation", 1) or 1)
+
+    checkpoints = (
+        db.query(RFQDigestCheckpoint)
+        .filter(RFQDigestCheckpoint.rfq_id == rfq.id)
+        .order_by(
+            RFQDigestCheckpoint.generation.asc(),
+            RFQDigestCheckpoint.sequence.asc(),
+            RFQDigestCheckpoint.stage.asc(),
+        )
+        .all()
+    )
+    jobs = (
+        db.query(WebhookScheduledJob)
+        .filter(WebhookScheduledJob.rfq_id == rfq.id)
+        .order_by(WebhookScheduledJob.scheduled_for.asc())
+        .all()
+    )
+
+    delivered = [
+        c for c in checkpoints
+        if (c.status or "").lower() == "delivered" or c.delivered_at is not None
+    ]
+    with_ts = [c for c in delivered if c.delivered_at is not None]
+    if with_ts:
+        last_cp = max(with_ts, key=lambda c: c.delivered_at)
+    elif delivered:
+        last_cp = delivered[0]
+    else:
+        last_cp = None
+
+    def _cp(c):
+        return {
+            "stage": c.stage,
+            "generation": int(c.generation or 1),
+            "sequence": int(c.sequence or 0),
+            "status": c.status,
+            "scheduled_for": _digest_iso_dt(c.scheduled_for),
+            "delivered_at": _digest_iso_dt(c.delivered_at),
+            "event_id": c.event_id,
+            "job_id": c.job_id,
+            "cumulative_count": int(c.cumulative_count or 0),
+            "new_count": int(c.new_count or 0),
+            "last_quote_created_at": _digest_iso_dt(c.last_quote_created_at),
+            "last_quote_id": c.last_quote_id,
+            "last_error": c.last_error,
+        }
+
+    def _job(j):
+        return {
+            "id": j.id,
+            "event_type": j.event_type,
+            "status": j.status,
+            "scheduled_for": _digest_iso_dt(j.scheduled_for),
+            "dispatched_at": _digest_iso_dt(j.dispatched_at),
+            "attempts": int(getattr(j, "attempts", 0) or 0),
+            "last_error": getattr(j, "last_error", None),
+            "delivery_ids_json": j.delivery_ids_json,
+        }
+
+    current = [c for c in checkpoints if int(c.generation or 1) == generation]
+
+    return {
+        "rfq_id": rfq.id,
+        "rfq_number": rfq.rfq_number,
+        "generation": generation,
+        "collection_deadline": _digest_iso_dt(getattr(rfq, "collection_deadline", None)),
+        "collection_original_deadline": _digest_iso_dt(getattr(rfq, "collection_original_deadline", None)),
+        "extension_count": int(getattr(rfq, "collection_extended_count", 0) or 0),
+        "last_successful_digest": _digest_iso_dt(last_cp.delivered_at) if last_cp else None,
+        "current_generation_checkpoints": len(current),
+        "checkpoints": [_cp(c) for c in checkpoints],
+        "scheduled_jobs": [_job(j) for j in jobs],
+    }
+
+
+@router.post("/rfqs/{rfq_ref}/extend-collection")
+def extend_rfq_collection(
+    rfq_ref: str,
+    req: ExtendCollectionRequest,
+    request: Request,
+    auth=Depends(require_integration_auth),
+    db: Session = Depends(get_db),
+):
+    """
+    Extend the RFQ quotation collection window.
+    
+    This endpoint uses the database function nanjil_extend_collection_v2 for atomic,
+    idempotent extension with request-key deduplication. It:
+    - Validates org ownership and RFQ lifecycle
+    - Preserves original deadline on first extension
+    - Increments generation counter (supersedes old checkpoints/jobs)
+    - Returns persisted extension history
+    - Is safe to retry with the same request_key
+    """
+    _, intg, org_id = auth
+    
+    # Validate extension_minutes
+    ext_minutes = req.extension_minutes
+    if ext_minutes < 1 or ext_minutes > 1440:
+        raise HTTPException(status_code=422, detail="extension_minutes must be between 1 and 1440")
+    
+    request_key = (req.request_key or "").strip() or (request.headers.get("Idempotency-Key") or "").strip()
+    if not request_key:
+        raise HTTPException(status_code=422, detail="Idempotency-Key header (or request_key) is required")
+    if len(request_key) > 128:
+        raise HTTPException(status_code=422, detail="request_key must be at most 128 characters")
+    
+    # Call the PostgreSQL function via raw SQL (function is PG-only)
+    # For SQLite (tests), we implement the logic in Python
+    from sqlalchemy import text
+    
+    is_pg = db.bind.dialect.name == "postgresql"
+    
+    if is_pg:
+        # Use the atomic v2 function
+        result = db.execute(
+            text("SELECT nanjil_extend_collection_v2(:p)"),
+            {"p": {
+                "org_id": org_id,
+                "rfq_id": rfq_ref,
+                "extension_minutes": ext_minutes,
+                "request_key": request_key,
+                "actor_user_id": "",  # API key auth, no user context
+            }}
+        ).scalar()
+        import json
+        result = json.loads(result) if isinstance(result, str) else result
+        # Commit the extension atomically before any best-effort side effects.
+        db.commit()
+    else:
+        # SQLite fallback for tests - implement the logic in Python
+        result = _extend_collection_sqlite(db, org_id, rfq_ref, ext_minutes, request_key)
+    
+    outcome = result.get("outcome")
+    is_replay = result.get("replay", False)
+    
+    if outcome == "not_found":
+        raise HTTPException(status_code=404, detail="RFQ not found")
+    elif outcome == "invalid_status":
+        raise HTTPException(status_code=400, detail=f"Cannot extend RFQ with status: {result.get('status')}")
+    elif outcome == "request_key_conflict":
+        raise HTTPException(status_code=409, detail="Request key already used for a different RFQ or organization")
+    elif outcome != "extended":
+        raise HTTPException(status_code=500, detail=f"Unexpected outcome: {outcome}")
+    
+    rfq = db.query(RFQ).filter(RFQ.org_id == org_id, or_(RFQ.id == rfq_ref, RFQ.rfq_number == rfq_ref)).first()
+    req_obj = db.query(Requirement).filter(Requirement.id == rfq.requirement_id).first() if rfq else None
+
+    # Persist/reconcile the 4 digest checkpoints + scheduled jobs for the committed generation.
+    scheduled = _ensure_collection_digest_schedule(
+        db,
+        org_id=org_id,
+        integration_id=getattr(intg, "id", None),
+        rfq=rfq,
+        generation=int(result.get("generation") or (rfq.collection_generation if rfq else 1) or 1),
+        collection_deadline=result.get("collection_deadline"),
+    )
+
+    # Emit rfq.collection_extended event only on first extension (not replay). Stable event id prevents duplicates.
+    if rfq and not is_replay:
+        emit_integration_event_best_effort(
+            db,
+            org_id=org_id,
+            event_type="rfq.collection_extended",
+            entity_type="rfq",
+            entity_id=rfq.id,
+            rfq=rfq,
+            req_obj=req_obj,
+            event_id=f"evt_rfq_extended_{rfq.id}_g{int(result.get('generation') or 1)}_{request_key}",
+            extra_data={
+                "extension_minutes": ext_minutes,
+                "request_key": request_key,
+                "generation": result.get("generation"),
+                "collection_deadline": result.get("collection_deadline"),
+                "collection_original_deadline": result.get("collection_original_deadline"),
+                "collection_extended_count": result.get("collection_extended_count"),
+                "replay": False,
+            },
+        )
+        # Schedule new comparison window for the extended deadline (legacy comparison summary job).
+        schedule_comparison_window_if_configured(db, org_id=org_id, rfq=rfq)
+    
+    # Return the extension result
+    response = {
+        "rfq_id": result["rfq_id"],
+        "rfq_number": result["rfq_number"],
+        "status": result["status"],
+        "collection_deadline": result["collection_deadline"],
+        "collection_original_deadline": result["collection_original_deadline"],
+        "collection_extended_count": result["collection_extended_count"],
+        "generation": result["generation"],
+        "replay": result.get("replay", False),
+        "scheduled_checkpoints": scheduled,
+    }
+    
+    return response
+
+
+def _ensure_tz(dt):
+    if dt is None:
+        return None
+    if getattr(dt, "tzinfo", None) is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _digest_stage_plan(collection_deadline: Optional[datetime]) -> list[dict]:
+    """Exactly 4 checkpoints for the committed generation: 15,30,45,final(deadline)."""
+    now = datetime.now(timezone.utc)
+    dl = _ensure_tz(collection_deadline)
+    if dl is None:
+        dl = now + timedelta(minutes=60)
+    # Never schedule in the past; preserve stage identity even if window is short.
+    final_at = max(dl, now)
+    def at_or_before(target: datetime) -> datetime:
+        t = target if target <= final_at else final_at
+        return max(t, now)
+    return [
+        {"stage": "15", "sequence": 1, "scheduled_for": at_or_before(now + timedelta(minutes=15))},
+        {"stage": "30", "sequence": 2, "scheduled_for": at_or_before(now + timedelta(minutes=30))},
+        {"stage": "45", "sequence": 3, "scheduled_for": at_or_before(now + timedelta(minutes=45))},
+        {"stage": "final", "sequence": 4, "scheduled_for": final_at},
+    ]
+
+
+def _ensure_collection_digest_schedule(
+    db: Session,
+    *,
+    org_id: str,
+    integration_id: Optional[str],
+    rfq: Optional[RFQ],
+    generation: int,
+    collection_deadline: Optional[Any],
+) -> list[dict]:
+    """Create/reconcile missing digest checkpoints + scheduled jobs for a committed generation.
+
+    Idempotent and concurrency-safe:
+    - unique (rfq_id, stage, generation) prevents duplicate checkpoints.
+    - deterministic job id per (rfq,generation,stage) prevents duplicate jobs.
+    - never recreates superseded/cancelled old-generation work; only touches the given generation.
+    - preserves delivered history (does not overwrite delivered checkpoints/jobs).
+    """
+    if rfq is None:
+        return []
+    if isinstance(collection_deadline, str):
+        try:
+            collection_deadline = datetime.fromisoformat(collection_deadline.replace("Z", "+00:00"))
+        except Exception:
+            collection_deadline = None
+    dl = _ensure_tz(collection_deadline) or _ensure_tz(getattr(rfq, "collection_deadline", None))
+    plan = _digest_stage_plan(dl)
+    scheduled: list[dict] = []
+
+    for item in plan:
+        stage = item["stage"]
+        job_id = f"whj_digest_{rfq.id}_g{generation}_{stage}"
+        event_id = f"evt_digest_{rfq.id}_g{generation}_{stage}"
+
+        cp = (
+            db.query(RFQDigestCheckpoint)
+            .filter(
+                RFQDigestCheckpoint.rfq_id == rfq.id,
+                RFQDigestCheckpoint.stage == stage,
+                RFQDigestCheckpoint.generation == generation,
+            )
+            .first()
+        )
+        if cp is None:
+            cp = RFQDigestCheckpoint(
+                id=f"rdc_{secrets.token_hex(12)}",
+                org_id=org_id,
+                integration_id=integration_id,
+                rfq_id=rfq.id,
+                stage=stage,
+                generation=generation,
+                status="scheduled",
+                sequence=item["sequence"],
+                scheduled_for=item["scheduled_for"],
+                event_id=event_id,
+                job_id=job_id,
+            )
+            db.add(cp)
+            try:
+                db.flush()
+            except IntegrityError:
+                db.rollback()
+                cp = (
+                    db.query(RFQDigestCheckpoint)
+                    .filter(
+                        RFQDigestCheckpoint.rfq_id == rfq.id,
+                        RFQDigestCheckpoint.stage == stage,
+                        RFQDigestCheckpoint.generation == generation,
+                    )
+                    .first()
+                )
+        else:
+            # Reconcile missing linkage only; never clobber delivered/superseded history.
+            if not cp.job_id:
+                cp.job_id = job_id
+            if not cp.event_id:
+                cp.event_id = event_id
+            if cp.scheduled_for is None and cp.status in ("scheduled", "failed"):
+                cp.scheduled_for = item["scheduled_for"]
+            if cp.integration_id is None and integration_id:
+                cp.integration_id = integration_id
+
+        # Ensure scheduled job exists (deterministic id). Never resurrect delivered/cancelled old work.
+        job = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.id == (cp.job_id if cp else job_id)).first()
+        if job is None:
+            job = WebhookScheduledJob(
+                id=(cp.job_id if cp and cp.job_id else job_id),
+                org_id=org_id,
+                integration_id=integration_id or (cp.integration_id if cp else None) or "",
+                rfq_id=rfq.id,
+                event_type="rfq.comparison_ready",
+                scheduled_for=item["scheduled_for"],
+                status="pending",
+            )
+            # integration_id is non-nullable in model; fall back to RFQ's org integration lookup not available here.
+            # If missing, skip job creation rather than corrupting data.
+            if job.integration_id:
+                db.add(job)
+                try:
+                    db.flush()
+                except IntegrityError:
+                    db.rollback()
+                    job = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.id == job.id).first()
+            else:
+                job = None
+        else:
+            # Do not touch dispatched/cancelled/delivered-history jobs; only reconcile missing schedule on pending.
+            if job.status == "pending" and job.scheduled_for is None:
+                job.scheduled_for = item["scheduled_for"]
+
+        scheduled.append({
+            "stage": stage,
+            "generation": generation,
+            "checkpoint_id": getattr(cp, "id", None),
+            "event_id": getattr(cp, "event_id", event_id),
+            "job_id": getattr(cp, "job_id", job_id),
+            "scheduled_for": (job.scheduled_for.isoformat() if job and job.scheduled_for else item["scheduled_for"].isoformat()),
+            "status": (job.status if job else (cp.status if cp else "scheduled")),
+        })
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        # Best-effort idempotent reconcile under race: re-read existing rows.
+        scheduled = []
+        for item in plan:
+            stage = item["stage"]
+            cp = db.query(RFQDigestCheckpoint).filter(
+                RFQDigestCheckpoint.rfq_id == rfq.id,
+                RFQDigestCheckpoint.stage == stage,
+                RFQDigestCheckpoint.generation == generation,
+            ).first()
+            job = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.id == (cp.job_id if cp and cp.job_id else f"whj_digest_{rfq.id}_g{generation}_{stage}")).first()
+            if cp:
+                scheduled.append({
+                    "stage": stage, "generation": generation, "checkpoint_id": cp.id,
+                    "event_id": cp.event_id, "job_id": cp.job_id,
+                    "scheduled_for": (job.scheduled_for.isoformat() if job and job.scheduled_for else (cp.scheduled_for.isoformat() if cp.scheduled_for else None)),
+                    "status": (job.status if job else cp.status),
+                })
+    return scheduled
+
+
+def _extend_collection_sqlite(db: Session, org_id: str, rfq_ref: str, ext_minutes: int, request_key: str) -> dict:
+    """SQLite fallback implementation of collection extension logic (for tests)."""
+    from datetime import datetime, timezone
+    import json
+    
+    # Serialize same-key requests (advisory lock not available in SQLite)
+    # The UNIQUE constraint on request_key provides the hard backstop
+    
+    rfq = (
+        db.query(RFQ)
+        .filter(RFQ.org_id == org_id, or_(RFQ.id == rfq_ref, RFQ.rfq_number == rfq_ref))
+        .with_for_update()
+        .first()
+    )
+    
+    if not rfq:
+        return {"outcome": "not_found"}
+    
+    if (rfq.status or "").lower() in ("awarded", "cancelled", "closed"):
+        return {"outcome": "invalid_status", "status": rfq.status, "rfq_id": rfq.id, "rfq_number": rfq.rfq_number}
+    
+    # Check idempotency replay
+    existing = (
+        db.query(RFQCollectionExtension)
+        .filter(RFQCollectionExtension.request_key == request_key)
+        .with_for_update()
+        .first()
+    )
+    
+    if existing:
+        if existing.org_id == org_id and existing.rfq_id == rfq.id:
+            # Same key, same org+RFQ: return the ORIGINAL persisted result
+            return {
+                "outcome": "extended",
+                "replay": True,
+                "request_key": request_key,
+                "rfq_id": rfq.id,
+                "rfq_number": rfq.rfq_number,
+                "status": rfq.status,
+                "previous_deadline": existing.previous_deadline.isoformat() if existing.previous_deadline else None,
+                "collection_deadline": existing.new_deadline.isoformat() if existing.new_deadline else None,
+                "collection_original_deadline": rfq.collection_original_deadline.isoformat() if rfq.collection_original_deadline else existing.previous_deadline.isoformat() if existing.previous_deadline else None,
+                "collection_extended_count": rfq.collection_extended_count or 0,
+                "generation": existing.generation,
+            }
+        # Key was already used for a different RFQ/org
+        return {"outcome": "request_key_conflict"}
+    
+    now = datetime.now(timezone.utc)
+    
+    def _ensure_tz(dt):
+        """Ensure datetime is timezone-aware (UTC)."""
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt
+    
+    # Snapshot the previous deadline
+    prev_deadline = _ensure_tz(rfq.collection_deadline)
+    if prev_deadline is None:
+        if rfq.submission_deadline:
+            prev_deadline = datetime.combine(rfq.submission_deadline, datetime.min.time(), tzinfo=timezone.utc)
+        else:
+            prev_deadline = now
+    
+    # Snapshot the original deadline once
+    orig_deadline = _ensure_tz(rfq.collection_original_deadline)
+    if orig_deadline is None:
+        orig_deadline = _ensure_tz(rfq.collection_deadline)
+        if orig_deadline is None:
+            if rfq.submission_deadline:
+                orig_deadline = datetime.combine(rfq.submission_deadline, datetime.min.time(), tzinfo=timezone.utc)
+            else:
+                orig_deadline = now
+    
+    # Extend from current deadline; if elapsed, reopen relative to now
+    base = _ensure_tz(rfq.collection_deadline)
+    if base is None:
+        if rfq.submission_deadline:
+            base = datetime.combine(rfq.submission_deadline, datetime.min.time(), tzinfo=timezone.utc)
+        else:
+            base = now
+    if base < now:
+        base = now
+    
+    from datetime import timedelta
+    new_deadline = base + timedelta(minutes=ext_minutes)
+    
+    # Update RFQ
+    rfq.collection_original_deadline = orig_deadline
+    rfq.collection_deadline = new_deadline
+    rfq.collection_extended_count = (rfq.collection_extended_count or 0) + 1
+    rfq.collection_generation = (rfq.collection_generation or 1) + 1
+    rfq.updated_at = now
+    
+    new_gen = rfq.collection_generation
+    new_count = rfq.collection_extended_count
+    
+    # Persist extension history
+    import secrets
+    history_id = "rfx_" + secrets.token_hex(12)
+    ext_record = RFQCollectionExtension(
+        id=history_id,
+        rfq_id=rfq.id,
+        org_id=org_id,
+        request_key=request_key,
+        generation=new_gen,
+        previous_deadline=prev_deadline,
+        new_deadline=new_deadline,
+        created_at=now,
+    )
+    db.add(ext_record)
+    
+    # Supersede old-generation checkpoints (non-delivered only)
+    from packages.db.models import RFQDigestCheckpoint
+    db.query(RFQDigestCheckpoint).filter(
+        RFQDigestCheckpoint.rfq_id == rfq.id,
+        RFQDigestCheckpoint.generation < new_gen,
+        RFQDigestCheckpoint.status.in_(["scheduled", "claimed", "processing", "failed"])
+    ).update({"status": "superseded", "updated_at": now}, synchronize_session=False)
+    
+    # Cancel pending scheduled jobs
+    db.query(WebhookScheduledJob).filter(
+        WebhookScheduledJob.rfq_id == rfq.id,
+        WebhookScheduledJob.status == "pending"
+    ).update({"status": "cancelled", "updated_at": now}, synchronize_session=False)
+    
+    # Audit log
+    audit_id = "aud_" + secrets.token_hex(12)
+    from packages.db.models import AuditLog
+    audit = AuditLog(
+        id=audit_id,
+        org_id=org_id,
+        user_id=None,
+        action="RFQ_COLLECTION_EXTENDED",
+        entity_type="rfq",
+        entity_id=rfq.id,
+        details=json.dumps({
+            "rfq_number": rfq.rfq_number,
+            "extension_minutes": ext_minutes,
+            "request_key": request_key,
+            "previous_deadline": prev_deadline.isoformat() if prev_deadline else None,
+            "collection_deadline": new_deadline.isoformat() if new_deadline else None,
+            "collection_original_deadline": orig_deadline.isoformat() if orig_deadline else None,
+            "generation": new_gen,
+            "collection_extended_count": new_count,
+        }),
+        ip_address="server",
+        created_at=now,
+    )
+    db.add(audit)
+    
+    db.commit()
+    
+    return {
+        "outcome": "extended",
+        "replay": False,
+        "request_key": request_key,
+        "rfq_id": rfq.id,
+        "rfq_number": rfq.rfq_number,
+        "status": rfq.status,
+        "previous_deadline": prev_deadline.isoformat() if prev_deadline else None,
+        "collection_deadline": new_deadline.isoformat() if new_deadline else None,
+        "collection_original_deadline": orig_deadline.isoformat() if orig_deadline else None,
+        "collection_extended_count": new_count,
+        "generation": new_gen,
     }
 
 

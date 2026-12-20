@@ -11,6 +11,7 @@ class Vendor(Base, TimestampMixin):
     name = Column(String(255), nullable=False, index=True)
     phone = Column(String(100), nullable=False)
     contact_person = Column(String(255), nullable=True)
+    gstin = Column(String(20), nullable=True)
     address = Column(Text, nullable=True)
     raw_town = Column(String(100), nullable=True)
     town = Column(String(100), nullable=False, index=True)

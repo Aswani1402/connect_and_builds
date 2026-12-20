@@ -15,7 +15,7 @@ from packages.db.models.vendor import (
     VendorMaterialMapping, VendorServiceMapping, VendorProductListing,
     VendorImportBatch, VendorImportRow,
 )
-from packages.db.models.procurement import Project, Requirement, RequirementLineItem, RFQ, RFQLineItem, RFQVendorInvitation, ActiveRFQLineItemClaim
+from packages.db.models.procurement import Project, Requirement, RequirementLineItem, RFQ, RFQLineItem, RFQVendorInvitation, RFQCollectionExtension, ActiveRFQLineItemClaim, RFQDigestCheckpoint
 from packages.db.models.commercial import (
     DocumentCounter, Quote, QuoteLineItem, PurchaseOrder, PurchaseOrderItem,
     PurchaseOrderApproval, PurchaseOrderRevision,
@@ -72,7 +72,9 @@ __all__ = [
     "RFQ",
     "RFQLineItem",
     "RFQVendorInvitation",
+    "RFQCollectionExtension",
     "ActiveRFQLineItemClaim",
+    "RFQDigestCheckpoint",
     "DocumentCounter",
     "Quote",
     "QuoteLineItem",
