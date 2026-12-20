@@ -34,7 +34,26 @@ function buildComparisonFallback(matrixData: any, rfqDetail: any) {
     capacity_or_workers: item.capacity_or_workers || null,
   }));
 
-  const matrix = (Array.isArray(matrixData?.comparison_matrix) ? matrixData.comparison_matrix : []).map((quote: any) => {
+  const EXCLUDED_STATUSES = new Set(["rejected", "cancelled", "withdrawn", "draft"]);
+  const statusOf = (q: any) => normalizeText(q?.status);
+  const isActiveQuote = (q: any) => !EXCLUDED_STATUSES.has(statusOf(q));
+  const quoteTs = (q: any) => {
+    const t = q?.created_at ? new Date(q.created_at).getTime() : q?.submitted_at ? new Date(q.submitted_at).getTime() : 0;
+    return Number.isFinite(t) ? t : 0;
+  };
+  const latestByVendor: Record<string, any> = {};
+  const rawQuotes = Array.isArray(matrixData?.comparison_matrix) ? matrixData.comparison_matrix : [];
+  rawQuotes.forEach((quote: any) => {
+    if (!isActiveQuote(quote)) return;
+    const key = String(quote.vendor_id || quote.vendor_name || "");
+    const cur = latestByVendor[key];
+    if (!cur || quoteTs(quote) > quoteTs(cur) || (quoteTs(quote) === quoteTs(cur) && String(quote.quote_id) > String(cur.quote_id))) {
+      latestByVendor[key] = quote;
+    }
+  });
+  const latestIds = new Set(Object.values(latestByVendor).map((q: any) => String(q.quote_id)));
+
+  const matrix = rawQuotes.map((quote: any) => {
     const quoteItems: any[] = Array.isArray(quote.items) ? quote.items : Object.values(quote.line_items || {});
     const byRequirementId: Record<string, any> = {};
     quoteItems.forEach((line: any) => {
@@ -58,11 +77,21 @@ function buildComparisonFallback(matrixData: any, rfqDetail: any) {
         missingItems.push(`${reqItem.material_name} (quantity/unit mismatch)`);
       }
     });
+    const active = isActiveQuote(quote);
+    const latestForVendor = latestByVendor[String(quote.vendor_id || quote.vendor_name || "")];
+    const isLatestRevision = typeof quote.is_latest_revision === "boolean" ? quote.is_latest_revision : latestIds.has(String(quote.quote_id));
+    const isSuperseded = typeof quote.is_superseded === "boolean" ? quote.is_superseded : active && !isLatestRevision;
     return {
       ...quote,
+      status: quote.status || null,
       line_items_by_requirement_id: { ...(quote.line_items_by_requirement_id || {}), ...byRequirementId },
       is_comparable: typeof quote.is_comparable === "boolean" ? quote.is_comparable : requirementItems.length > 0 && missingItems.length === 0,
       missing_items: Array.isArray(quote.missing_items) && quote.missing_items.length > 0 ? quote.missing_items : missingItems,
+      is_latest_revision: isLatestRevision,
+      is_superseded: isSuperseded,
+      superseded_by_quote_id: quote.superseded_by_quote_id || (isSuperseded && latestForVendor ? latestForVendor.quote_id : null),
+      superseded_by_quote_number: quote.superseded_by_quote_number || (isSuperseded && latestForVendor ? latestForVendor.quote_number : null),
+      can_award: typeof quote.can_award === "boolean" ? quote.can_award : active && isLatestRevision && statusOf(quote) !== "awarded",
     };
   });
 
@@ -82,7 +111,7 @@ function buildComparisonFallback(matrixData: any, rfqDetail: any) {
       };
 
   const completeQuotes = matrix
-    .filter((quote: any) => quote.is_comparable)
+    .filter((quote: any) => quote.is_comparable && quote.can_award !== false && !quote.is_superseded)
     .sort((a: any, b: any) => (Number(a.total_paise) || 0) - (Number(b.total_paise) || 0));
   const existingRecommendation = matrixData?.recommendation || null;
   const recommendation =
@@ -122,6 +151,8 @@ export default function CompareQuotesPage() {
   const [awardSuccess, setAwardSuccess] = useState<any>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmAward, setConfirmAward] = useState<any>(null);
+  const [sortMode, setSortMode] = useState<string>("lowest_total");
+  const [filterMode, setFilterMode] = useState<string>("all");
 
   const loadComparison = async (authToken: string) => {
     setLoading(true);
@@ -255,9 +286,28 @@ export default function CompareQuotesPage() {
 
   const matrix: any[] = Array.isArray(data?.comparison_matrix) ? data.comparison_matrix : [];
   const requirementItems: any[] = Array.isArray(data?.requirement_items) ? data.requirement_items : [];
-  const comparableQuotes = matrix.filter((q) => q.is_comparable);
+  const comparableQuotes = matrix.filter((q) => q.is_comparable && q.can_award !== false && !q.is_superseded);
   const lowestTotalPaise =
     comparableQuotes.length > 0 ? Math.min(...comparableQuotes.map((q) => Number(q.total_paise) || 0)) : null;
+  const displayedMatrix = matrix
+    .filter((q) => {
+      if (filterMode === "comparable") return Boolean(q.is_comparable);
+      if (filterMode === "incomplete") return !q.is_comparable;
+      if (filterMode === "current") return !q.is_superseded;
+      return true;
+    })
+    .slice()
+    .sort((a, b) => {
+      if (sortMode === "vendor") return String(a.vendor_name || "").localeCompare(String(b.vendor_name || ""));
+      if (sortMode === "newest") {
+        const ta = a.submitted_at ? new Date(a.submitted_at).getTime() : 0;
+        const tb = b.submitted_at ? new Date(b.submitted_at).getTime() : 0;
+        return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+      }
+      if (sortMode === "subtotal") return (Number(a.subtotal_paise) || 0) - (Number(b.subtotal_paise) || 0);
+      return (Number(a.total_paise) || 0) - (Number(b.total_paise) || 0);
+    });
+  const supersededCount = matrix.filter((q) => q.is_superseded).length;
   const summary = data?.summary || {};
   const summaryCards = [
     { label: "RFQ Reference", value: data?.rfq_number || rfqId },
@@ -373,6 +423,52 @@ export default function CompareQuotesPage() {
           </Link>
         </div>
       ) : (
+        <>
+          <div className="bg-white border-2 border-[#2C2624] p-3 shadow-[2px_2px_0px_#2C2624] flex flex-wrap items-end gap-4">
+            <label className="flex flex-col gap-1 text-[10px] font-black uppercase tracking-wide text-[#2C2624]/70">
+              Sort quotations
+              <select
+                aria-label="Sort quotations"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value)}
+                className="text-xs font-bold text-[#2C2624] bg-[#FEF7EC] border-2 border-[#2C2624] px-2 py-1.5"
+              >
+                <option value="lowest_total">Lowest total landed price</option>
+                <option value="subtotal">Lowest item subtotal</option>
+                <option value="newest">Newest submission</option>
+                <option value="vendor">Vendor name (A–Z)</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-[10px] font-black uppercase tracking-wide text-[#2C2624]/70">
+              Filter quotations
+              <select
+                aria-label="Filter quotations"
+                value={filterMode}
+                onChange={(e) => setFilterMode(e.target.value)}
+                className="text-xs font-bold text-[#2C2624] bg-[#FEF7EC] border-2 border-[#2C2624] px-2 py-1.5"
+              >
+                <option value="all">All quotations ({matrix.length})</option>
+                <option value="comparable">Complete &amp; comparable only</option>
+                <option value="incomplete">Incomplete / missing items only</option>
+                <option value="current">Latest revisions only{supersededCount > 0 ? ` (${supersededCount} superseded hidden)` : ""}</option>
+              </select>
+            </label>
+            <div className="text-[10px] font-bold text-[#2C2624]/70 pb-1">
+              Showing {displayedMatrix.length} of {matrix.length} quotation(s). Sorting and filtering are view-only and never change stored quotations.
+            </div>
+          </div>
+          {displayedMatrix.length === 0 ? (
+            <div className="bg-white border-2 border-[#2C2624] p-6 text-center space-y-2">
+              <div className="text-sm font-black uppercase text-[#2C2624]">No quotations match this filter</div>
+              <button
+                type="button"
+                onClick={() => setFilterMode("all")}
+                className="px-4 py-2 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-[#2C2624]"
+              >
+                Show all quotations
+              </button>
+            </div>
+          ) : (
         <div className="bg-white border-2 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] overflow-x-auto">
           <table className="min-w-full divide-y-2 divide-[#2C2624] text-left text-xs">
             <thead className="bg-[#FEF7EC] text-[#2C2624]">
@@ -380,7 +476,7 @@ export default function CompareQuotesPage() {
                 <th className="px-4 py-3 font-black uppercase text-[10px] sticky left-0 bg-[#FEF7EC] z-10">
                   Comparison Parameter
                 </th>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <th key={q.quote_id} className="px-4 py-3 min-w-[230px] align-top">
                     <div className="text-sm font-black text-[#2C2624]">{q.vendor_name}</div>
                     <div className="text-[11px] font-bold text-[#2C2624]/80 mt-0.5">
@@ -412,6 +508,20 @@ export default function CompareQuotesPage() {
                           Incomplete comparison
                         </span>
                       )}
+                      {statusOf(q) === "awarded" && (
+                        <span className="inline-block text-[9px] font-black uppercase bg-[#2C2624] text-white px-1.5 py-0.5">
+                          Awarded
+                        </span>
+                      )}
+                      {q.is_superseded && (
+                        <span
+                          className="inline-block text-[9px] font-black uppercase bg-[#FFE1C3] text-[#2C2624] px-1.5 py-0.5 border border-[#2C2624]"
+                          title="An earlier submission from this supplier has been replaced by a newer revision"
+                        >
+                          Superseded revision
+                          {q.superseded_by_quote_number ? ` → ${q.superseded_by_quote_number}` : ""}
+                        </span>
+                      )}
                     </div>
                     <div className="mt-1 font-mono text-[10px] font-bold text-[#2C2624]/80">{q.quote_number}</div>
                   </th>
@@ -421,7 +531,7 @@ export default function CompareQuotesPage() {
             <tbody className="divide-y divide-[#2C2624]/40">
               {/* Line-by-line comparison */}
               {requirementItems.map((reqItem, idx) => {
-                const lineRates = matrix.map((q) => {
+                const lineRates = displayedMatrix.map((q) => {
                   const line =
                     q.line_items_by_requirement_id?.[reqItem.requirement_line_item_id] ||
                     q.line_items?.[reqItem.material_name] ||
@@ -436,7 +546,7 @@ export default function CompareQuotesPage() {
                 return (
                   <React.Fragment key={reqItem.requirement_line_item_id || idx}>
                     <tr className="bg-[#FEF7EC]">
-                      <td colSpan={matrix.length + 1} className="px-4 py-2 font-black uppercase text-[10px] tracking-wide text-[#2C2624]">
+                      <td colSpan={displayedMatrix.length + 1} className="px-4 py-2 font-black uppercase text-[10px] tracking-wide text-[#2C2624]">
                         Item #{idx + 1}: {reqItem.material_name}
                         {(reqItem.spec_notes || reqItem.duration_text || reqItem.capacity_or_workers)
                           ? ` — ${[reqItem.spec_notes, reqItem.duration_text, reqItem.capacity_or_workers].filter(Boolean).join(" • ")}`
@@ -503,49 +613,49 @@ export default function CompareQuotesPage() {
 
               <tr>
                 <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Submitted On</td>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-3 text-[#2C2624] font-bold">{formatDate(q.submitted_at)}</td>
                 ))}
               </tr>
               <tr>
                 <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Delivery Timeline</td>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-3 text-[#2C2624] font-bold">{q.delivery_timeline || "Not specified"}</td>
                 ))}
               </tr>
               <tr>
                 <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Quote Validity</td>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-3 text-[#2C2624] font-bold">{formatDate(q.valid_until)}</td>
                 ))}
               </tr>
               <tr>
                 <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Payment Terms</td>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-3 text-[#2C2624] font-bold">{q.payment_terms || "30 days"}</td>
                 ))}
               </tr>
               <tr>
                 <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Item Subtotal (before GST)</td>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-3 font-mono text-[#2C2624]">{formatPaise(q.subtotal_paise)}</td>
                 ))}
               </tr>
               <tr>
                 <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Total GST</td>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-3 font-mono text-[#2C2624]">{formatPaise(q.tax_paise)}</td>
                 ))}
               </tr>
               <tr>
                 <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Delivery Charges</td>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-3 font-mono text-[#2C2624]">{formatPaise(q.delivery_paise)}</td>
                 ))}
               </tr>
               <tr className="bg-[#FFE1C3]/50">
                 <td className="px-4 py-4 font-black text-[#2C2624] sticky left-0 bg-[#FFE1C3]">Total Landed Price (GST incl.)</td>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-4">
                     <div
                       className={`font-mono text-base font-black ${
@@ -571,25 +681,44 @@ export default function CompareQuotesPage() {
               </tr>
               <tr>
                 <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Additional Terms / Notes</td>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-3 text-[#2C2624] font-bold">{q.notes || "None"}</td>
                 ))}
               </tr>
               <tr>
                 <td className="px-4 py-4 font-black text-[#2C2624] sticky left-0 bg-white">Builder Decision</td>
-                {matrix.map((q) => (
+                {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-4">
                     <button
                       type="button"
-                      disabled={awardingId === q.quote_id}
+                      disabled={
+                        awardingId === q.quote_id ||
+                        q.can_award === false ||
+                        q.is_superseded ||
+                        statusOf(q) === "awarded"
+                      }
                       onClick={() => {
                         setActionError(null);
                         setConfirmAward(q);
                       }}
                       className="w-full py-2 px-3 bg-[#B94D24] text-white border-2 border-[#2C2624] text-xs font-black uppercase hover:bg-[#7D301A] transition disabled:opacity-50"
                     >
-                      {awardingId === q.quote_id ? "Issuing PO..." : "Review & Issue PO"}
+                      {awardingId === q.quote_id
+                        ? "Issuing PO..."
+                        : statusOf(q) === "awarded"
+                        ? "Already awarded"
+                        : q.is_superseded
+                        ? "Superseded revision"
+                        : q.can_award === false
+                        ? "Not awardable"
+                        : "Review & Issue PO"}
                     </button>
+                    {q.is_superseded && (
+                      <p className="text-[10px] font-bold text-[#2C2624]/70 mt-1">
+                        This older revision is kept for history only. Award the latest revision from this supplier
+                        {q.superseded_by_quote_number ? ` (${q.superseded_by_quote_number})` : ""} instead.
+                      </p>
+                    )}
                     {!q.is_comparable && (
                       <p className="text-[10px] font-bold text-[#2C2624]/70 mt-1">
                         This quotation has missing or mismatched line items. Verify with the supplier before issuing a PO.
@@ -601,6 +730,8 @@ export default function CompareQuotesPage() {
             </tbody>
           </table>
         </div>
+          )}
+        </>
       )}
 
       {/* Award Confirmation */}

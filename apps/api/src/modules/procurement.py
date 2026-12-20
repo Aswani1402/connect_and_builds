@@ -2884,6 +2884,53 @@ def _po_snapshot(db: Session, po: PurchaseOrder) -> dict:
     }
 
 
+def _notify_vendor_purchase_order_issued(
+    db: Session, po: PurchaseOrder, rfq: Optional[RFQ]
+) -> dict:
+    """Best-effort consented WhatsApp notice to the awarded supplier.
+
+    Delivery is never claimed from provider acceptance; mock/sent stay
+    sent/queued until a provider receipt arrives. Never raises to the award flow.
+    """
+    vendor = db.query(Vendor).filter(Vendor.id == po.vendor_id).first()
+    if not vendor:
+        return {"channel": "whatsapp", "status": "skipped", "reason": "vendor_not_found"}
+    recipient = (getattr(vendor, "phone", "") or "").strip()
+    if not recipient or recipient.lower() == "external" or recipient.lower().startswith("external"):
+        return {"channel": "whatsapp", "status": "skipped", "reason": "no_direct_supplier_phone"}
+    try:
+        result = send_template_message(
+            db,
+            template_name="purchase_order_issued",
+            recipient=recipient,
+            parameters={
+                "po_number": po.po_number,
+                "rfq_title": (rfq.title if rfq and rfq.title else po.po_number),
+            },
+            vendor_id=vendor.id,
+            require_consent=True,
+            purpose="purchase_order_issued",
+        )
+    except Exception as exc:
+        return {"channel": "whatsapp", "status": "failed", "error": str(exc)[:500]}
+    status = (result.get("status") or "").lower()
+    if result.get("error"):
+        status = "failed"
+    elif status in {"delivered", "read"}:
+        status = "delivered"
+    elif status == "queued":
+        status = "queued"
+    else:
+        status = "sent"
+    return {
+        "channel": "whatsapp",
+        "status": status,
+        "message_id": result.get("message_id"),
+        "provider": result.get("provider"),
+        "error": result.get("error"),
+    }
+
+
 @router.post("/quotes/{quote_id}/award")
 def award_quote_and_create_po(
     quote_id: str,
@@ -2933,6 +2980,29 @@ def award_quote_and_create_po(
                 if quote_status in {"rejected", "cancelled", "withdrawn"}:
                     db.rollback()
                     raise HTTPException(status_code=400, detail=f"Quotation in status '{quote.status}' cannot be awarded.")
+
+                _excluded = {"rejected", "cancelled", "withdrawn", "draft"}
+                _vendor_quotes = (
+                    db.query(Quote)
+                    .filter(Quote.rfq_id == rfq.id, Quote.vendor_id == quote.vendor_id)
+                    .all()
+                )
+                _active_vendor_quotes = [
+                    q for q in _vendor_quotes
+                    if (q.status or "").strip().lower() not in _excluded
+                ]
+                if _active_vendor_quotes:
+                    def _q_key(q):
+                        ca = q.created_at
+                        ts = ca.timestamp() if (ca and ca.tzinfo) else (ca.replace(tzinfo=timezone.utc).timestamp() if ca else 0.0)
+                        return (ts, q.id)
+                    _latest = max(_active_vendor_quotes, key=_q_key)
+                    if _latest.id != quote.id:
+                        db.rollback()
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"This quotation has been superseded by newer revision {_latest.quote_number}. Award the latest quotation instead.",
+                        )
 
                 award_err = _get_rfq_award_rejection_reason(rfq, requirement)
                 if award_err:
@@ -3141,6 +3211,9 @@ def award_quote_and_create_po(
             req_obj=po_req,
             po=committed_po,
         )
+        vendor_notification = _notify_vendor_purchase_order_issued(db, committed_po, po_rfq)
+    else:
+        vendor_notification = None
 
     return {
         "status": "success",
@@ -3155,6 +3228,7 @@ def award_quote_and_create_po(
         "required_approvals": po_result.get("required_approvals"),
         "requires_second_approval": po_result.get("requires_second_approval", False),
         "revision": po_result.get("revision", 1),
+        "vendor_notification": vendor_notification,
     }
 
 _PO_ALLOWED_TRANSITIONS = {
@@ -3260,6 +3334,9 @@ def approve_purchase_order(
             req_obj=po_req,
             po=po,
         )
+        vendor_notification = _notify_vendor_purchase_order_issued(db, po, po_rfq)
+    else:
+        vendor_notification = None
 
     return {
         "status": "success",
@@ -3269,6 +3346,7 @@ def approve_purchase_order(
         "approvals_recorded": approved_count,
         "required_approvals": int(po.required_approvals or 0),
         "issued": issued,
+        "vendor_notification": vendor_notification,
     }
 
 

@@ -352,6 +352,22 @@ export async function buildRfqComparisonData(rfq: any) {
   }
 
   const toPaise = (value: any) => num(value);
+  const excludedStatuses = new Set(["rejected", "cancelled", "withdrawn", "draft"]);
+  const statusOf = (q: any) => String(q.status || "").trim().toLowerCase();
+  const isActive = (q: any) => !excludedStatuses.has(statusOf(q));
+  const quoteTs = (q: any) => {
+    const t = q.created_at ? new Date(q.created_at).getTime() : 0;
+    return Number.isFinite(t) ? t : 0;
+  };
+  const latestByVendor: Record<string, any> = {};
+  for (const q of quotes) {
+    if (!isActive(q)) continue;
+    const cur = latestByVendor[String(q.vendor_id)];
+    if (!cur || quoteTs(q) > quoteTs(cur) || (quoteTs(q) === quoteTs(cur) && String(q.id) > String(cur.id))) {
+      latestByVendor[String(q.vendor_id)] = q;
+    }
+  }
+  const latestIds = new Set(Object.values(latestByVendor).map((q: any) => String(q.id)));
   const matrix: any[] = [];
   for (const q of quotes) {
     const lines = await sql<any>(`select * from quote_line_items where quote_id = $1`, [q.id]);
@@ -418,9 +434,16 @@ export async function buildRfqComparisonData(rfq: any) {
         ? lineList.some((l: any) => l.quoted_unit_rate_paise > 0)
         : missingItems.length === 0 && speculativeMismatches.length === 0;
 
+    const active = isActive(q);
+    const isLatestRevision = latestIds.has(String(q.id));
+    const isSuperseded = active && !isLatestRevision;
+    const latestQuote = latestByVendor[String(q.vendor_id)] || null;
+    const canAward = active && isLatestRevision && statusOf(q) !== "awarded";
+
     matrix.push({
       quote_id: q.id,
       quote_number: q.quote_number,
+      status: q.status || null,
       vendor_id: q.vendor_id,
       vendor_name: q.vendor_name || "Unknown",
       vendor_source: q.external_vendor_ref ? "external" : "nanjilbuilds",
@@ -442,14 +465,19 @@ export async function buildRfqComparisonData(rfq: any) {
       is_comparable: isComparable,
       missing_items: missingItems,
       unit_or_qty_mismatches: speculativeMismatches,
+      is_latest_revision: isLatestRevision,
+      is_superseded: isSuperseded,
+      superseded_by_quote_id: isSuperseded && latestQuote ? latestQuote.id : null,
+      superseded_by_quote_number: isSuperseded && latestQuote ? latestQuote.quote_number : null,
+      can_award: canAward,
       line_items: lineDict,
       line_items_by_requirement_id: lineByRli,
       items: lineList,
     });
   }
 
-  matrix.sort((a, b) => a.total_paise - b.total_paise);
-  const comparableQuotes = matrix.filter((m) => m.is_comparable);
+  matrix.sort((a, b) => a.total_paise - b.total_paise || String(a.quote_id).localeCompare(String(b.quote_id)));
+  const comparableQuotes = matrix.filter((m) => m.is_comparable && m.can_award);
   const best = comparableQuotes[0] || null;
 
   return {

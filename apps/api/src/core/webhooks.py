@@ -177,20 +177,96 @@ def _public_base_url() -> str:
     return (os.getenv("NANJIL_PUBLIC_BASE_URL") or "https://connectandbuilds.vercel.app").rstrip("/")
 
 
+_COMPARISON_EXCLUDED_QUOTE_STATUSES = {"rejected", "cancelled", "withdrawn", "draft"}
+
+
+def _comparison_norm_unit(unit) -> str:
+    return " ".join(str(unit or "").strip().lower().split())
+
+
+def _comparison_ts(value) -> float:
+    if value is None:
+        return 0.0
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return 0.0
+    if getattr(value, "tzinfo", None) is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.timestamp()
+
+
 def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
-    """Build deterministic quote comparison summary for Portal API, Integration API, and Webhooks."""
+    """Deterministic quotation comparison matrix (parity with Next.js builder).
+
+    Includes each RFQ's expected requirement lines so every quote can be checked
+    for missing / unpriced / mismatched lines, and marks superseded vendor
+    revisions so older submissions stay in history without being recommended or
+    awarded. Filtering/sorting is left to callers; stored data is never mutated.
+    """
     quotes = db.query(Quote).filter(Quote.rfq_id == rfq.id).all()
+
+    expected_items = []
+    for ri in list(getattr(rfq, "line_items", None) or []):
+        rli = getattr(ri, "requirement_line_item", None)
+        if not rli:
+            continue
+        expected_items.append({
+            "requirement_line_item_id": rli.id,
+            "material_name": rli.material_name,
+            "requirement_kind": getattr(rli, "requirement_kind", None) or ("service" if getattr(rli, "service_id", None) else "material"),
+            "subcategory_name": rli.subcategory_name or "General",
+            "spec_notes": rli.spec_notes or None,
+            "quantity": int(rli.quantity or 0),
+            "unit": rli.unit,
+            "duration_text": getattr(rli, "duration_text", None),
+            "capacity_or_workers": getattr(rli, "capacity_or_workers", None),
+            "target_price_paise": int(rli.target_price_paise) if getattr(rli, "target_price_paise", None) is not None else None,
+        })
+
+    invitation_rows = db.query(RFQVendorInvitation).filter(RFQVendorInvitation.rfq_id == rfq.id).all()
+    invited_ids = {
+        i.vendor_id for i in invitation_rows
+        if (i.status or "").strip().lower() != "declined"
+    }
+    quoted_vendor_ids = {q.vendor_id for q in quotes}
+    quoted_invited_count = len([v for v in invited_ids if v in quoted_vendor_ids])
+    summary = {
+        "invited_vendors": len(invited_ids),
+        "quotes_received": len(quotes),
+        "pending_responses": max(0, len(invited_ids) - quoted_invited_count),
+        "closing_time": rfq.submission_deadline.isoformat() if getattr(rfq, "submission_deadline", None) else None,
+    }
+
+    base = {
+        "rfq_id": rfq.id,
+        "rfq_number": rfq.rfq_number,
+        "revision": getattr(rfq, "revision", 1) or 1,
+        "status": rfq.status,
+        "quotes_count": 0,
+        "suppliers_quoted": [],
+        "comparison_matrix": [],
+        "requirement_items": expected_items,
+        "summary": summary,
+        "recommendation": None,
+    }
     if not quotes:
-        return {
-            "rfq_id": rfq.id,
-            "rfq_number": rfq.rfq_number,
-            "revision": getattr(rfq, "revision", 1) or 1,
-            "status": rfq.status,
-            "quotes_count": 0,
-            "suppliers_quoted": [],
-            "comparison_matrix": [],
-            "recommendation": None,
-        }
+        return base
+
+    def _is_active(q: Quote) -> bool:
+        return (q.status or "").strip().lower() not in _COMPARISON_EXCLUDED_QUOTE_STATUSES
+
+    # Latest active quotation per vendor is the awardable revision; earlier
+    # active revisions remain listed as history with is_superseded=True.
+    latest_by_vendor: Dict[str, Quote] = {}
+    for q in quotes:
+        if not _is_active(q):
+            continue
+        cur = latest_by_vendor.get(q.vendor_id)
+        if cur is None or (_comparison_ts(q.created_at), q.id) > (_comparison_ts(cur.created_at), cur.id):
+            latest_by_vendor[q.vendor_id] = q
+    latest_ids = {q.id for q in latest_by_vendor.values()}
 
     ext_refs = {
         r.shadow_vendor_id: r.external_vendor_ref
@@ -202,6 +278,8 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
         lines = db.query(QuoteLineItem).filter(QuoteLineItem.quote_id == q.id).all()
         line_dict = {}
         line_list = []
+        line_by_rli: Dict[str, dict] = {}
+        line_by_name: Dict[str, List[dict]] = {}
         for li in lines:
             item_entry = {
                 "quote_line_item_id": li.id,
@@ -217,8 +295,40 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
                 "tax_paise": int(li.tax_paise),
                 "total_paise": int(li.total_paise),
             }
-            line_dict[li.material_name] = item_entry
+            rli_key = str(li.requirement_line_item_id or "").strip()
+            if rli_key:
+                line_by_rli[rli_key] = item_entry
+            name_key = str(li.material_name or "").strip()
+            line_dict[name_key] = item_entry
+            line_by_name.setdefault(name_key, []).append(item_entry)
             line_list.append(item_entry)
+
+        missing_items: List[str] = []
+        mismatches: List[str] = []
+        for exp in expected_items:
+            candidates = line_by_name.get(exp["material_name"]) or []
+            matched = line_by_rli.get(exp["requirement_line_item_id"]) or (
+                candidates[0] if len(candidates) == 1 else None
+            )
+            if not matched:
+                missing_items.append(exp["material_name"])
+                continue
+            if matched["quantity"] != exp["quantity"] or _comparison_norm_unit(matched["unit"]) != _comparison_norm_unit(exp["unit"]):
+                mismatches.append(exp["material_name"])
+            if not matched["unit_price_paise"] or matched["unit_price_paise"] <= 0:
+                if exp["material_name"] not in missing_items:
+                    missing_items.append(exp["material_name"])
+        if expected_items:
+            is_comparable = len(missing_items) == 0 and len(mismatches) == 0
+        else:
+            is_comparable = any(line["unit_price_paise"] > 0 for line in line_list)
+
+        status_norm = (q.status or "").strip().lower()
+        active = _is_active(q)
+        is_latest_revision = q.id in latest_ids
+        is_superseded = active and not is_latest_revision
+        latest_q = latest_by_vendor.get(q.vendor_id)
+        can_award = active and is_latest_revision and status_norm != "awarded"
 
         summaries.append({
             "quote_id": q.id,
@@ -229,6 +339,8 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
             "vendor_source": "external" if q.vendor_id in ext_refs else "nanjilbuilds",
             "vendor_name": v.name if v else "Unknown",
             "vendor_town": v.town if v else "",
+            "contact_person": getattr(v, "contact_person", None) if v else None,
+            "contact_phone": getattr(v, "phone", None) if v else None,
             "is_verified": bool(v.is_verified) if v else False,
             "subtotal_paise": int(q.subtotal_paise),
             "tax_paise": int(q.tax_paise),
@@ -238,13 +350,23 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
             "payment_terms": q.payment_terms,
             "delivery_timeline": getattr(q, "delivery_timeline", None),
             "valid_until": q.valid_until.isoformat() if q.valid_until else None,
+            "notes": getattr(q, "notes", None),
             "submitted_at": q.created_at.isoformat() if q.created_at else None,
+            "is_comparable": is_comparable,
+            "missing_items": missing_items,
+            "unit_or_qty_mismatches": mismatches,
+            "is_latest_revision": is_latest_revision,
+            "is_superseded": is_superseded,
+            "superseded_by_quote_id": (latest_q.id if (is_superseded and latest_q is not None) else None),
+            "superseded_by_quote_number": (latest_q.quote_number if (is_superseded and latest_q is not None) else None),
+            "can_award": can_award,
             "line_items": line_dict,
+            "line_items_by_requirement_id": line_by_rli,
             "items": line_list,
         })
 
-    summaries.sort(key=lambda x: x["total_paise"])
-    best = summaries[0]
+    summaries.sort(key=lambda x: (x["total_paise"], x["quote_id"]))
+    best = next((m for m in summaries if m["is_comparable"] and m["can_award"]), None)
     return {
         "rfq_id": rfq.id,
         "rfq_number": rfq.rfq_number,
@@ -253,12 +375,14 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
         "quotes_count": len(summaries),
         "suppliers_quoted": [s["vendor_name"] for s in summaries],
         "comparison_matrix": summaries,
+        "requirement_items": expected_items,
+        "summary": summary,
         "recommendation": {
             "recommended_quote_id": best["quote_id"],
             "vendor_name": best["vendor_name"],
             "lowest_total_inr": best["total_inr"],
-            "reason": "Lowest landed commercial price based on vendor-declared tax rates and local delivery.",
-        },
+            "reason": "Lowest total landed price among complete, like-for-like quotations. This is a comparison aid only — the builder must review and choose the supplier.",
+        } if best else None,
     }
 
 

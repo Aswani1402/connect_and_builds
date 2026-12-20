@@ -234,6 +234,17 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
            and lower(req.status) not in ('awarded', 'closed', 'cancelled', 'draft')
            and ep.quote_po_count = 0
            and ep.rfq_po_count = 0
+           and not exists (
+             select 1 from quotes newer
+             where newer.rfq_id = q.rfq_id
+               and newer.vendor_id = q.vendor_id
+               and newer.id <> q.id
+               and lower(coalesce(newer.status, '')) not in ('rejected', 'cancelled', 'withdrawn', 'draft')
+               and (
+                 newer.created_at > q.created_at
+                 or (newer.created_at = q.created_at and newer.id > q.id)
+               )
+           )
        ),
        upd_rfq as (
          update rfqs
@@ -280,6 +291,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
               req.id as req_id,
               req.status as req_status,
               q.id as quote_id,
+              q.vendor_id as quote_vendor_id,
               q.status as quote_status,
               ep.quote_po_count,
               ep.rfq_po_count,
@@ -346,6 +358,28 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
     if (rfqStatus === "expired") throw new PurchaseAwardError(400, "Cannot award an expired RFQ.");
     if (!OPEN_RFQ_STATUSES.has(rfqStatus)) {
       throw new PurchaseAwardError(400, `This RFQ (${rfqStatus || "inactive"}) is not open for award.`);
+    }
+    const newer = await sqlOne<any>(
+      `select newer.quote_number
+       from quotes newer
+       join quotes current on current.id = $3
+       where newer.rfq_id = $1
+         and newer.vendor_id = $2
+         and newer.id <> $3
+         and lower(coalesce(newer.status, '')) not in ('rejected', 'cancelled', 'withdrawn', 'draft')
+         and (
+           newer.created_at > current.created_at
+           or (newer.created_at = current.created_at and newer.id > current.id)
+         )
+       order by newer.created_at desc, newer.id desc
+       limit 1`,
+      [result.rfq_id, result.quote_vendor_id, result.quote_id]
+    );
+    if (newer?.quote_number) {
+      throw new PurchaseAwardError(
+        400,
+        `This quotation has been superseded by newer revision ${newer.quote_number}. Award the latest quotation instead.`
+      );
     }
     throw new PurchaseAwardError(400, "This RFQ or quotation is no longer eligible to be awarded.");
   }
