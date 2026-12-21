@@ -147,6 +147,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     webhook_endpoints: [],
     webhook_deliveries: [],
     webhook_scheduled_jobs: [],
+    notification_logs: [],
     inbound_idempotency_records: [],
     amal_sync_logs: [],
     external_vendor_references: [],
@@ -1711,8 +1712,14 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     }    if (q.startsWith("select * from integration_credentials where api_key_hash = $1")) {
       return state.integration_credentials.filter((c) => c.api_key_hash === params[0]);
     }
+    if (q.startsWith("select * from integration_credentials where integration_id = $1 or (integration_id is null and org_id = $2)")) {
+      return state.integration_credentials.filter((c) => c.integration_id === params[0] || (!c.integration_id && c.org_id === params[1]));
+    }
     if (q.startsWith("select * from integration_credentials where id = $1 and org_id = $2")) {
       return state.integration_credentials.filter((c) => c.id === params[0] && c.org_id === params[1]);
+    }
+    if (q.startsWith("select * from integration_credentials where id = $1")) {
+      return state.integration_credentials.filter((c) => c.id === params[0]);
     }
     if (q.startsWith("select * from integration_credentials where org_id = $1 order by")) {
       return state.integration_credentials.filter((c) => c.org_id === params[0]);
@@ -1733,6 +1740,16 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       if (c) c.last_used_at = nowIso();
       return c ? [c] : [];
     }
+    if (q.startsWith("update integration_credentials") && q.includes("revoked_at = $2")) {
+      const c = state.integration_credentials.find((x) => x.id === params[0]);
+      if (!c) return [];
+      if (q.includes("is_active = true") && !c.is_active) return [];
+      c.is_active = false;
+      c.revoked_at = params[1];
+      c.api_key_encrypted = null;
+      c.updated_at = nowIso();
+      return [c];
+    }
     if (q.startsWith("update integration_credentials") && q.includes("revoked_at = now()")) {
       const c = state.integration_credentials.find((x) => x.id === params[0] && x.org_id === params[1]);
       if (!c) return [];
@@ -1751,6 +1768,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select * from webhook_endpoints where integration_id = $1 order by")) {
       return state.webhook_endpoints.filter((ep) => ep.integration_id === params[0]);
     }
+    if (q.startsWith("select * from webhook_endpoints where id = $1 and integration_id = $2")) {
+      return state.webhook_endpoints.filter((ep) => ep.id === params[0] && ep.integration_id === params[1]);
+    }
     if (q.startsWith("select * from webhook_endpoints where id = $1")) {
       return state.webhook_endpoints.filter((ep) => ep.id === params[0]);
     }
@@ -1762,6 +1782,13 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       };
       state.webhook_endpoints.push(rec);
       return [rec];
+    }
+    if (q.startsWith("update webhook_endpoints") && q.includes("set is_enabled = $2, updated_at = now() where id = $1 and integration_id = $3")) {
+      const ep = state.webhook_endpoints.find((x) => x.id === params[0] && x.integration_id === params[2]);
+      if (!ep) return [];
+      ep.is_enabled = params[1];
+      ep.updated_at = nowIso();
+      return [{ id: ep.id }];
     }
     if (q.startsWith("update webhook_endpoints")) {
       const whereId = params[params.length - 1];
@@ -2130,14 +2157,49 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         builder_name: state.organizations.find((o) => o.id === i.org_id)?.name || null,
       }));
     }
+    if (q.startsWith("update integrations set is_enabled = $2, updated_at = now() where id = $1")) {
+      const intg = state.integrations.find((i) => i.id === params[0]);
+      if (!intg) return [];
+      intg.is_enabled = params[1];
+      intg.updated_at = nowIso();
+      return [{ ...intg }];
+    }
+    if (q.startsWith("select id, org_id, integration_id, is_active, revoked_at, last_used_at, key_label, key_prefix, created_at from integration_credentials order by created_at desc")) {
+      return [...state.integration_credentials]
+        .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+        .map((c) => ({
+          id: c.id, org_id: c.org_id, integration_id: c.integration_id, is_active: c.is_active,
+          revoked_at: c.revoked_at || null, last_used_at: c.last_used_at || null,
+          key_label: c.key_label || null, key_prefix: c.key_prefix || null, created_at: c.created_at,
+        }));
+    }
     if (q.startsWith("select id, org_id, integration_id, is_active, revoked_at, last_used_at, created_at from integration_credentials order by created_at desc")) {
       return [...state.integration_credentials].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    }
+    if (q.startsWith("select id, org_id, integration_id, url, is_enabled, subscribed_events, secret_prefix, last_verified_at, created_at, updated_at from webhook_endpoints order by created_at desc")) {
+      return [...state.webhook_endpoints]
+        .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+        .map((ep) => ({
+          id: ep.id, org_id: ep.org_id, integration_id: ep.integration_id, url: ep.url || null,
+          is_enabled: ep.is_enabled, subscribed_events: ep.subscribed_events || null,
+          secret_prefix: ep.secret_prefix || null, last_verified_at: ep.last_verified_at || null,
+          created_at: ep.created_at, updated_at: ep.updated_at,
+        }));
     }
     if (q.startsWith("select id, org_id, integration_id, is_enabled, created_at, updated_at from webhook_endpoints order by created_at desc")) {
       return [...state.webhook_endpoints].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
     }
+    if (q.startsWith("select id, org_id, integration_id, webhook_endpoint_id, event_id, event_type, entity_type, entity_id, status, attempt_count, last_http_status, last_error, next_retry_at, delivered_at, created_at from webhook_deliveries order by created_at desc limit 1000")) {
+      return [...state.webhook_deliveries].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    }
     if (q.startsWith("select id, org_id, integration_id, status, delivered_at, created_at from webhook_deliveries order by created_at desc limit 500")) {
       return [...state.webhook_deliveries].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    }
+    if (q.startsWith("select id, org_id, integration_id, rfq_id, event_type, scheduled_for, status, dispatched_at, attempts, last_error, created_at from webhook_scheduled_jobs order by scheduled_for desc limit 1000")) {
+      return [...state.webhook_scheduled_jobs].sort((a, b) => String(b.scheduled_for || "").localeCompare(String(a.scheduled_for || "")));
+    }
+    if (q.startsWith("select id, channel, template_name, status, recipient, created_at from notification_logs order by created_at desc limit 500")) {
+      return [...state.notification_logs].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
     }
     if (q.startsWith("select name, contact_person from vendors where id = $1") || q.startsWith("select name from vendors where id = $1") || q.startsWith("select id from vendors where id = $1 and is_active = true and is_public_directory = true")) {
       return state.vendors.filter((v) => v.id === params[0]).map((v) => ({ id: v.id, name: v.name, contact_person: v.contact_person || null }));
@@ -3785,6 +3847,224 @@ describe("Next.js signing secrets & security regression suite", () => {
     const serialized = JSON.stringify(overview.body).toLowerCase();
     for (const forbidden of ["hashsecretvalue", "api_key_hash", "signing_secret", "akgcm_", "enc_v1:"]) {
       assert.equal(serialized.includes(forbidden), false, `admin overview leaked ${forbidden}`);
+    }
+  });
+
+  it("Batch 15 (Stage 9): admin integration dashboard enforces authz, filters, secret redaction and containment actions", async () => {
+    activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
+    const state = activeMockDb.state;
+    state.organizations.push({ id: "org_builder2", name: "Other Builders Ltd", org_type: "builder", is_active: true });
+    const adminTok = serverAuth.signToken({ sub: "usr_admin", role: "admin", org_id: "org_admin", email: "admin@nanjilbuilds.in" });
+    const buyerTok = serverAuth.signToken({ sub: "usr_buyer", role: "buyer", org_id: "org_builder", email: "buyer@kbuilders.in" });
+
+    state.integrations.push(
+      {
+        id: "intg_s9_a", org_id: "org_builder", provider: "generic", display_name: "Alpha ERP",
+        is_enabled: true, created_at: "2026-12-01T10:00:00.000Z", updated_at: "2026-12-01T10:05:00.000Z",
+      },
+      {
+        id: "intg_s9_b", org_id: "org_builder2", provider: "amal", display_name: "Beta Sync",
+        is_enabled: true, created_at: "2026-12-01T11:00:00.000Z", updated_at: "2026-12-01T11:05:00.000Z",
+      }
+    );
+    state.integration_credentials.push(
+      {
+        id: "cred_s9_a", org_id: "org_builder", integration_id: "intg_s9_a", is_active: true, revoked_at: null,
+        last_used_at: "2026-12-02T09:00:00.000Z", key_label: "Primary key", key_prefix: "nb_test_abc123",
+        created_at: "2026-12-01T10:00:00.000Z", api_key_hash: "topsecretcredentialhash", api_key_encrypted: "enc_v1:secretcopy",
+      },
+      {
+        id: "cred_s9_b", org_id: "org_builder2", integration_id: "intg_s9_b", is_active: true, revoked_at: null,
+        last_used_at: null, key_label: "Other key", key_prefix: "nb_test_other",
+        created_at: "2026-12-01T11:00:00.000Z", api_key_hash: "otherhashsecret",
+      }
+    );
+    state.webhook_endpoints.push(
+      {
+        id: "whk_s9_a", org_id: "org_builder", integration_id: "intg_s9_a",
+        url: "https://example.com/hooks/alpha?token=supersecretquery", subscribed_events: '["rfq.created"]',
+        is_enabled: true, secret_prefix: "whsec_ab", signing_secret_encrypted: "enc_v1:webhooksecret",
+        last_verified_at: null, created_at: "2026-12-01T10:01:00.000Z", updated_at: "2026-12-01T10:01:00.000Z",
+      },
+      {
+        id: "whk_s9_b", org_id: "org_builder2", integration_id: "intg_s9_b",
+        url: "https://other.example/hooks/beta", subscribed_events: '["rfq.created"]',
+        is_enabled: true, secret_prefix: "whsec_ot", signing_secret_encrypted: "enc_v1:otherwebhooksecret",
+        last_verified_at: null, created_at: "2026-12-01T11:01:00.000Z", updated_at: "2026-12-01T11:01:00.000Z",
+      }
+    );
+    state.webhook_deliveries.push(
+      {
+        id: "whd_s9_retry", webhook_endpoint_id: "whk_s9_a", integration_id: "intg_s9_a", org_id: "org_builder",
+        event_id: "evt_s9_retry", event_type: "quote.submitted", entity_type: "rfq", entity_id: "rfq_s9",
+        payload_json: "{}", attempt_count: 3, status: "retrying", last_http_status: 503,
+        last_error: "upstream timeout", next_retry_at: "2026-12-21T12:00:00.000Z", delivered_at: null,
+        created_at: "2026-12-02T10:00:00.000Z",
+      },
+      {
+        id: "whd_s9_failed", webhook_endpoint_id: "whk_s9_a", integration_id: "intg_s9_a", org_id: "org_builder",
+        event_id: "evt_s9_failed", event_type: "rfq.comparison_ready", entity_type: "rfq", entity_id: "rfq_s9",
+        payload_json: "{}", attempt_count: 6, status: "failed", last_http_status: 500,
+        last_error: "x".repeat(500), next_retry_at: null, delivered_at: null,
+        created_at: "2026-12-02T09:00:00.000Z",
+      },
+      {
+        id: "whd_s9_done", webhook_endpoint_id: "whk_s9_a", integration_id: "intg_s9_a", org_id: "org_builder",
+        event_id: "evt_s9_done", event_type: "quote.submitted", entity_type: "rfq", entity_id: "rfq_s9",
+        payload_json: "{}", attempt_count: 1, status: "delivered", last_http_status: 200,
+        last_error: null, next_retry_at: null, delivered_at: "2026-12-01T12:00:00.000Z",
+        created_at: "2026-12-01T12:00:00.000Z",
+      }
+    );
+    state.webhook_scheduled_jobs.push(
+      {
+        id: "whj_s9_failed", org_id: "org_builder", integration_id: "intg_s9_a", rfq_id: "rfq_1",
+        event_type: "rfq.comparison_ready", scheduled_for: "2026-12-01T12:30:00.000Z", status: "failed",
+        dispatched_at: null, attempts: 3, last_error: "dispatcher exhausted retries",
+        created_at: "2026-12-01T12:00:00.000Z",
+      },
+      {
+        id: "whj_s9_pending", org_id: "org_builder", integration_id: "intg_s9_a", rfq_id: "rfq_1",
+        event_type: "rfq.comparison_ready", scheduled_for: "2026-12-02T12:30:00.000Z", status: "pending",
+        dispatched_at: null, attempts: 0, last_error: null, created_at: "2026-12-02T12:00:00.000Z",
+      }
+    );
+    state.notification_logs.push({
+      id: "not_s9_1", channel: "whatsapp", recipient: "9876543210", template_name: "purchase_order_issued",
+      status: "failed", payload: "{}", created_at: "2026-12-02T12:00:00.000Z",
+    });
+
+    assert.equal((await callRoute("GET", "/api/v1/admin/integrations")).status, 401);
+    assert.equal((await callRoute("GET", "/api/v1/admin/integrations", { token: buyerTok })).status, 403);
+    assert.equal(
+      (await callRoute("POST", "/api/v1/admin/integrations/intg_s9_a/disable", { token: buyerTok, body: {} })).status,
+      403
+    );
+    assert.equal((await callRoute("POST", "/api/v1/admin/integrations/intg_s9_a/disable", { body: {} })).status, 401);
+    assert.equal((await callRoute("GET", "/api/v1/admin/integrations?status=nope", { token: adminTok })).status, 400);
+
+    const overview = await callRoute("GET", "/api/v1/admin/integrations", { token: adminTok });
+    assert.equal(overview.status, 200, JSON.stringify(overview.body));
+    assert.equal(overview.body.integrations.length, 2);
+    const row = overview.body.integrations.find((r) => r.integration_id === "intg_s9_a");
+    assert.equal(row.builder_name, "KBuilders Constructions");
+    assert.equal(row.health_status, "attention");
+    assert.equal(row.retrying_delivery_count, 1);
+    assert.equal(row.terminal_failure_count, 1);
+    assert.equal(row.failed_delivery_count, 2);
+    assert.equal(row.deliveries.total_count, 3);
+    assert.equal(row.deliveries.retry_attempts_total, 7);
+    assert.equal(row.scheduled_jobs.failed_count, 1);
+    assert.equal(row.scheduled_jobs.pending_count, 1);
+    assert.equal(row.scheduled_jobs.retry_attempts_total, 3);
+    assert.ok(row.attention_reasons.includes("terminal_delivery_failures"));
+    assert.ok(row.attention_reasons.includes("delivery_retries_pending"));
+    assert.ok(row.attention_reasons.includes("scheduled_jobs_failed"));
+    assert.equal(row.webhook.url, "https://example.com/hooks/alpha?…");
+    assert.deepEqual(row.webhook.subscribed_events, ["rfq.created"]);
+    const failedView = row.deliveries.recent.find((d) => d.status === "failed");
+    assert.ok(failedView.last_error.length <= 301);
+    assert.ok(overview.body.notifications.status_counts.failed >= 1);
+    assert.ok(overview.body.notifications.recent.some((n) => n.recipient_masked === "***10"));
+
+    const filtered = await callRoute("GET", "/api/v1/admin/integrations?org_id=org_builder2&status=connected", { token: adminTok });
+    assert.equal(filtered.status, 200, JSON.stringify(filtered.body));
+    assert.deepEqual(filtered.body.integrations.map((r) => r.integration_id), ["intg_s9_b"]);
+    const search = await callRoute("GET", "/api/v1/admin/integrations?q=alpha&provider=generic", { token: adminTok });
+    assert.equal(search.status, 200);
+    assert.deepEqual(search.body.integrations.map((r) => r.integration_id), ["intg_s9_a"]);
+
+    const serialized = JSON.stringify(overview.body).toLowerCase();
+    for (const forbidden of [
+      "topsecretcredentialhash", "otherhashsecret", "enc_v1:", "webhooksecret", "supersecretquery",
+      "api_key_hash", "api_key_encrypted", "signing_secret", "9876543210",
+    ]) {
+      assert.equal(serialized.includes(forbidden), false, `stage9 overview leaked ${forbidden}`);
+    }
+
+    // Containment: disable stops webhooks, enable leaves webhooks disabled, endpoint toggle works.
+    const disable = await callRoute("POST", "/api/v1/admin/integrations/intg_s9_a/disable", {
+      token: adminTok,
+      body: { reason: "compromised" },
+    });
+    assert.equal(disable.status, 200, JSON.stringify(disable.body));
+    assert.equal(disable.body.is_enabled, false);
+    assert.equal(disable.body.webhook_endpoints_disabled, 1);
+    assert.equal(state.integrations.find((i) => i.id === "intg_s9_a").is_enabled, false);
+    assert.equal(state.webhook_endpoints.find((e) => e.id === "whk_s9_a").is_enabled, false);
+
+    const enable = await callRoute("POST", "/api/v1/admin/integrations/intg_s9_a/enable", {
+      token: adminTok,
+      body: { reason: "false alarm" },
+    });
+    assert.equal(enable.status, 200, JSON.stringify(enable.body));
+    assert.equal(state.integrations.find((i) => i.id === "intg_s9_a").is_enabled, true);
+    assert.equal(state.webhook_endpoints.find((e) => e.id === "whk_s9_a").is_enabled, false);
+
+    const epEnable = await callRoute("POST", "/api/v1/admin/integrations/intg_s9_a/webhooks/whk_s9_a/enable", {
+      token: adminTok,
+      body: {},
+    });
+    assert.equal(epEnable.status, 200, JSON.stringify(epEnable.body));
+    assert.equal(state.webhook_endpoints.find((e) => e.id === "whk_s9_a").is_enabled, true);
+
+    // Credential revocation: single idempotent revoke, cross-integration 404, revoke-all.
+    const revoke = await callRoute("POST", "/api/v1/admin/integrations/intg_s9_a/credentials/cred_s9_a/revoke", {
+      token: adminTok,
+      body: { reason: "rotated" },
+    });
+    assert.equal(revoke.status, 200, JSON.stringify(revoke.body));
+    assert.equal(revoke.body.already_revoked, false);
+    assert.equal(revoke.body.credential.is_active, false);
+    assert.equal(state.integration_credentials.find((c) => c.id === "cred_s9_a").is_active, false);
+    assert.ok(state.integration_credentials.find((c) => c.id === "cred_s9_a").revoked_at);
+    const revokeAgain = await callRoute("POST", "/api/v1/admin/integrations/intg_s9_a/credentials/cred_s9_a/revoke", {
+      token: adminTok,
+      body: {},
+    });
+    assert.equal(revokeAgain.status, 200);
+    assert.equal(revokeAgain.body.already_revoked, true);
+
+    const crossCred = await callRoute("POST", "/api/v1/admin/integrations/intg_s9_b/credentials/cred_s9_a/revoke", {
+      token: adminTok,
+      body: {},
+    });
+    assert.equal(crossCred.status, 404);
+    const crossEp = await callRoute("POST", "/api/v1/admin/integrations/intg_s9_b/webhooks/whk_s9_a/disable", {
+      token: adminTok,
+      body: {},
+    });
+    assert.equal(crossEp.status, 404);
+    const missing = await callRoute("POST", "/api/v1/admin/integrations/intg_missing/disable", {
+      token: adminTok,
+      body: {},
+    });
+    assert.equal(missing.status, 404);
+
+    state.integration_credentials.push({
+      id: "cred_s9_a2", org_id: "org_builder", integration_id: "intg_s9_a", is_active: true, revoked_at: null,
+      last_used_at: null, key_label: "Second key", key_prefix: "nb_test_second",
+      created_at: "2026-12-02T11:00:00.000Z", api_key_hash: "secondhash",
+    });
+    const revokeAll = await callRoute("POST", "/api/v1/admin/integrations/intg_s9_a/credentials/revoke-all", {
+      token: adminTok,
+      body: { reason: "containment" },
+    });
+    assert.equal(revokeAll.status, 200, JSON.stringify(revokeAll.body));
+    assert.equal(revokeAll.body.revoked_count, 1);
+    assert.equal(state.integration_credentials.find((c) => c.id === "cred_s9_a2").is_active, false);
+    assert.equal(state.integration_credentials.find((c) => c.id === "cred_s9_b").is_active, true);
+
+    const auditActions = state.audit_logs.map((a) => a.action);
+    for (const expected of [
+      "ADMIN_INTEGRATIONS_VIEWED",
+      "ADMIN_INTEGRATION_DISABLED",
+      "ADMIN_INTEGRATION_ENABLED",
+      "ADMIN_INTEGRATION_WEBHOOK_ENABLED",
+      "ADMIN_INTEGRATION_CREDENTIAL_REVOKED",
+      "ADMIN_INTEGRATION_CREDENTIALS_REVOKED_ALL",
+    ]) {
+      assert.ok(auditActions.includes(expected), `missing audit action ${expected}`);
     }
   });
 

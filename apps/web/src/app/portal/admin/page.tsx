@@ -25,6 +25,16 @@ export default function AdminConsolePage() {
   const [duplicatesList, setDuplicatesList] = useState<any[]>([]);
   const [buildersList, setBuildersList] = useState<any[]>([]);
   const [integrationsList, setIntegrationsList] = useState<any[]>([]);
+  const [integrationSummary, setIntegrationSummary] = useState<any>(null);
+  const [integrationNotifications, setIntegrationNotifications] = useState<any>(null);
+  const [integrationStatusFilter, setIntegrationStatusFilter] = useState<string>("all");
+  const [integrationProviderFilter, setIntegrationProviderFilter] = useState<string>("");
+  const [integrationOrgFilter, setIntegrationOrgFilter] = useState<string>("");
+  const [integrationSearch, setIntegrationSearch] = useState<string>("");
+  const [integrationBusyId, setIntegrationBusyId] = useState<string | null>(null);
+  const [integrationError, setIntegrationError] = useState<string | null>(null);
+  const [integrationNotice, setIntegrationNotice] = useState<string | null>(null);
+  const [expandedIntegrationId, setExpandedIntegrationId] = useState<string | null>(null);
   const [categoriesList, setCategoriesList] = useState<any[]>([]);
   const [waProvider, setWaProvider] = useState<any>(null);
   const [waTemplates, setWaTemplates] = useState<any[]>([]);
@@ -85,6 +95,8 @@ export default function AdminConsolePage() {
       setDuplicatesList(dups?.vendors || []);
       setBuildersList(blds || []);
       setIntegrationsList(intgs?.integrations || []);
+      setIntegrationSummary(intgs?.summary || null);
+      setIntegrationNotifications(intgs?.notifications || null);
       setCategoriesList(cats || []);
       setWaProvider(waProv);
       setWaTemplates(waTpl || []);
@@ -171,6 +183,54 @@ export default function AdminConsolePage() {
       setLoginError(err.message || "Admin authentication failed");
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const loadIntegrations = async (token: string = adminToken) => {
+    const params = new URLSearchParams();
+    if (integrationStatusFilter) params.set("status", integrationStatusFilter);
+    if (integrationProviderFilter.trim()) params.set("provider", integrationProviderFilter.trim());
+    if (integrationOrgFilter.trim()) params.set("org_id", integrationOrgFilter.trim());
+    if (integrationSearch.trim()) params.set("q", integrationSearch.trim());
+    const query = params.toString();
+    try {
+      const data = await fetchApi<any>(`/admin/integrations${query ? `?${query}` : ""}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setIntegrationsList(data?.integrations || []);
+      setIntegrationSummary(data?.summary || null);
+      setIntegrationNotifications(data?.notifications || null);
+      setIntegrationError(null);
+    } catch (err: any) {
+      setIntegrationError(err?.message || "Unable to load integrations");
+    }
+  };
+
+  const runIntegrationAction = async (
+    integrationId: string,
+    path: string,
+    label: string,
+    successMessage: string,
+    body: Record<string, any> = {}
+  ) => {
+    if (typeof window !== "undefined" && !window.confirm(`${label}? This action is recorded in the audit log.`)) {
+      return;
+    }
+    setIntegrationBusyId(integrationId);
+    setIntegrationError(null);
+    setIntegrationNotice(null);
+    try {
+      await fetchApi(path, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify(body),
+      });
+      setIntegrationNotice(successMessage);
+      await loadIntegrations();
+    } catch (err: any) {
+      setIntegrationError(err?.message || `${label} failed`);
+    } finally {
+      setIntegrationBusyId(null);
     }
   };
 
@@ -818,71 +878,317 @@ export default function AdminConsolePage() {
             <div>
               <h3 className="text-base font-black uppercase text-[#2C2624]">Builder API Integrations</h3>
               <p className="text-xs text-[#2C2624] font-bold">
-                Connection status and delivery health for builder integrations. API keys and webhook signing secrets are never shown here.
+                Health, webhook delivery, scheduled jobs and credential lifecycle for builder integrations. API keys and webhook signing secrets are never shown here.
               </p>
             </div>
             <span className="text-xs font-black bg-[#2C2624] text-white px-2.5 py-1 border-2 border-[#2C2624]">
-              Total: {integrationsList.length}
+              Showing: {integrationsList.length}
             </span>
           </div>
 
+          <form
+            className="grid grid-cols-1 md:grid-cols-5 gap-2 items-end bg-[#FEF7EC] border-2 border-[#2C2624] p-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              loadIntegrations();
+            }}
+          >
+            <div>
+              <label className="block text-[10px] font-black uppercase text-[#2C2624]">Status</label>
+              <select
+                value={integrationStatusFilter}
+                onChange={(e) => setIntegrationStatusFilter(e.target.value)}
+                className="w-full border-2 border-[#2C2624] px-2 py-1 text-xs font-bold bg-white"
+              >
+                {["all", "healthy", "attention", "inactive", "disabled", "connected", "disconnected"].map((s) => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] font-black uppercase text-[#2C2624]">Provider</label>
+              <input
+                value={integrationProviderFilter}
+                onChange={(e) => setIntegrationProviderFilter(e.target.value)}
+                placeholder="e.g. generic"
+                className="w-full border-2 border-[#2C2624] px-2 py-1 text-xs font-bold bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-black uppercase text-[#2C2624]">Organisation ID</label>
+              <input
+                value={integrationOrgFilter}
+                onChange={(e) => setIntegrationOrgFilter(e.target.value)}
+                placeholder="org_..."
+                className="w-full border-2 border-[#2C2624] px-2 py-1 text-xs font-bold bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-black uppercase text-[#2C2624]">Search</label>
+              <input
+                value={integrationSearch}
+                onChange={(e) => setIntegrationSearch(e.target.value)}
+                placeholder="Builder or integration name"
+                className="w-full border-2 border-[#2C2624] px-2 py-1 text-xs font-bold bg-white"
+              />
+            </div>
+            <button
+              type="submit"
+              className="bg-[#2C2624] text-white border-2 border-[#2C2624] px-3 py-1.5 text-xs font-black uppercase hover:bg-[#B94D24]"
+            >
+              Apply Filters
+            </button>
+          </form>
+
+          {integrationSummary && (
+            <div className="flex flex-wrap gap-2 text-[11px] font-black uppercase text-[#2C2624]">
+              <span className="border-2 border-[#2C2624] bg-[#FEF7EC] px-2 py-1">Total: {integrationSummary.total ?? integrationsList.length}</span>
+              <span className="border-2 border-[#2C2624] bg-[#FEF7EC] px-2 py-1">Healthy: {integrationSummary.healthy ?? 0}</span>
+              <span className="border-2 border-[#2C2624] bg-[#FFE1C3] px-2 py-1">Attention: {integrationSummary.attention ?? 0}</span>
+              <span className="border-2 border-[#2C2624] bg-[#FEF7EC] px-2 py-1">Disabled: {integrationSummary.disabled ?? 0}</span>
+              <span className="border-2 border-[#2C2624] bg-[#FEF7EC] px-2 py-1">Inactive: {integrationSummary.inactive ?? 0}</span>
+            </div>
+          )}
+
+          {integrationError && (
+            <div className="p-3 bg-[#FFE1C3] border-2 border-[#B94D24] text-xs font-black text-[#7D301A]">⚠ {integrationError}</div>
+          )}
+          {integrationNotice && (
+            <div className="p-3 bg-[#FEF7EC] border-2 border-[#15803D] text-xs font-black text-[#15803D]">✓ {integrationNotice}</div>
+          )}
+
           {integrationsList.length === 0 ? (
             <p className="text-xs font-bold text-[#2C2624]/80 border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
-              No builder integrations have been configured yet.
+              No builder integrations match these filters.
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="min-w-full divide-y-2 divide-black text-left text-xs">
-                <thead className="bg-[#FEF7EC] text-[#2C2624] font-black uppercase tracking-wider">
-                  <tr>
-                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Builder Name</th>
-                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Integration Identifier</th>
-                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Status</th>
-                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Created</th>
-                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Last Activity</th>
-                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Last Successful Request</th>
-                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Last Successful Webhook</th>
-                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Failed / Retrying Deliveries</th>
-                    <th className="px-4 py-2.5">Active</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y border-[#2C2624] font-bold text-[#2C2624]">
-                  {integrationsList.map((intg: any) => (
-                    <tr key={intg.integration_id} className="hover:bg-[#FEF7EC] align-top">
-                      <td className="px-4 py-3 font-black border-r border-[#2C2624]">
-                        {intg.builder_name}
-                        {intg.display_name ? (
-                          <div className="text-[10px] font-bold text-[#2C2624]/70">{intg.display_name}</div>
-                        ) : null}
-                      </td>
-                      <td className="px-4 py-3 font-mono border-r border-[#2C2624]">
-                        {intg.integration_identifier}
-                        <div className="text-[10px] text-[#2C2624]/60">{intg.integration_id}</div>
-                      </td>
-                      <td className="px-4 py-3 border-r border-[#2C2624]">
-                        <span
-                          className={`inline-block border border-[#2C2624] px-2 py-0.5 text-[10px] font-black uppercase ${
-                            intg.connection_status === "connected" ? "bg-[#15803D] text-white" : "bg-[#FEF7EC] text-[#2C2624]"
-                          }`}
-                        >
-                          {intg.connection_status === "connected" ? "Connected" : "Disconnected"}
+            <div className="space-y-3">
+              {integrationsList.map((intg: any) => {
+                const busy = integrationBusyId === intg.integration_id;
+                const expanded = expandedIntegrationId === intg.integration_id;
+                const credItems = intg.credentials?.items || [];
+                const webhookEndpoints = intg.webhook?.endpoints || [];
+                const recentDeliveries = intg.deliveries?.recent || [];
+                const recentJobs = intg.scheduled_jobs?.recent || [];
+                const health = String(intg.health_status || intg.connection_status || "unknown");
+                const healthClass =
+                  health === "healthy" || health === "connected"
+                    ? "bg-[#15803D] text-white"
+                    : health === "attention"
+                    ? "bg-[#B94D24] text-white"
+                    : "bg-[#FEF7EC] text-[#2C2624]";
+                return (
+                  <div key={intg.integration_id} className="border-2 border-[#2C2624] bg-white">
+                    <div className="grid grid-cols-1 lg:grid-cols-6 gap-3 p-3 items-start">
+                      <div className="lg:col-span-1">
+                        <div className="font-black text-xs text-[#2C2624]">{intg.builder_name}</div>
+                        <div className="text-[10px] font-bold text-[#2C2624]/70">{intg.display_name || "Integration"}</div>
+                        <div className="font-mono text-[10px] text-[#2C2624]/70 break-all">{intg.integration_id}</div>
+                      </div>
+                      <div>
+                        <span className={`inline-block border border-[#2C2624] px-2 py-0.5 text-[10px] font-black uppercase ${healthClass}`}>
+                          {health}
                         </span>
                         <div className="mt-1 text-[10px] font-bold text-[#2C2624]/70">
+                          Provider: {intg.integration_identifier || "—"}
+                        </div>
+                        <div className="text-[10px] font-bold text-[#2C2624]/70">
                           API key: {String(intg.api_key_status || "").replace(/_/g, " ")} • Webhook: {String(intg.webhook_status || "").replace(/_/g, " ")}
                         </div>
-                      </td>
-                      <td className="px-4 py-3 border-r border-[#2C2624]">{formatAdminDate(intg.created_at)}</td>
-                      <td className="px-4 py-3 border-r border-[#2C2624]">{formatAdminDate(intg.last_activity)}</td>
-                      <td className="px-4 py-3 border-r border-[#2C2624]">{formatAdminDate(intg.last_successful_api_request)}</td>
-                      <td className="px-4 py-3 border-r border-[#2C2624]">{formatAdminDate(intg.last_successful_webhook_delivery)}</td>
-                      <td className="px-4 py-3 border-r border-[#2C2624] font-mono">
-                        {intg.failed_delivery_count ?? 0}
-                      </td>
-                      <td className="px-4 py-3 uppercase">{intg.is_active ? "Active" : "Inactive"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      </div>
+                      <div className="text-[10px] font-bold text-[#2C2624]/80 space-y-0.5">
+                        <div>Last activity: {formatAdminDate(intg.last_activity)}</div>
+                        <div>Last API success: {formatAdminDate(intg.last_successful_api_request)}</div>
+                        <div>Last webhook success: {formatAdminDate(intg.last_successful_webhook_delivery)}</div>
+                        <div>Created: {formatAdminDate(intg.created_at)}</div>
+                      </div>
+                      <div className="text-[10px] font-bold text-[#2C2624]/80 space-y-0.5">
+                        <div>Deliveries: {intg.deliveries?.total_count ?? 0}</div>
+                        <div>Retrying: {intg.retrying_delivery_count ?? 0}</div>
+                        <div>Terminal failures: {intg.terminal_failure_count ?? 0}</div>
+                        <div>Retry attempts: {intg.deliveries?.retry_attempts_total ?? 0}</div>
+                        <div>Jobs failed: {intg.scheduled_jobs?.failed_count ?? 0}</div>
+                      </div>
+                      <div className="text-[10px] font-bold text-[#2C2624]/80 space-y-0.5">
+                        <div>Active credentials: {intg.credentials?.active_count ?? 0}</div>
+                        <div>Revoked credentials: {intg.credentials?.revoked_count ?? 0}</div>
+                        <div>Webhook endpoints: {webhookEndpoints.length}</div>
+                        <div>Subscribed events: {(intg.webhook?.subscribed_events || []).length}</div>
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            runIntegrationAction(
+                              intg.integration_id,
+                              `/admin/integrations/${intg.integration_id}/${intg.is_active ? "disable" : "enable"}`,
+                              intg.is_active ? "Disable integration and webhooks" : "Re-enable integration",
+                              intg.is_active ? "Integration disabled and webhook endpoints stopped." : "Integration re-enabled. Webhook endpoints remain disabled until enabled individually.",
+                              { reason: "admin console action" }
+                            )
+                          }
+                          className={`border-2 border-[#2C2624] px-2 py-1 text-[10px] font-black uppercase disabled:opacity-50 ${
+                            intg.is_active ? "bg-[#B94D24] text-white" : "bg-[#15803D] text-white"
+                          }`}
+                        >
+                          {busy ? "Working..." : intg.is_active ? "Disable" : "Enable"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || (intg.credentials?.active_count ?? 0) === 0}
+                          onClick={() =>
+                            runIntegrationAction(
+                              intg.integration_id,
+                              `/admin/integrations/${intg.integration_id}/credentials/revoke-all`,
+                              "Revoke all active API credentials",
+                              "All active credentials revoked.",
+                              { reason: "admin console credential revocation" }
+                            )
+                          }
+                          className="border-2 border-[#2C2624] bg-[#FEF7EC] px-2 py-1 text-[10px] font-black uppercase disabled:opacity-40"
+                        >
+                          Revoke All Keys
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedIntegrationId(expanded ? null : intg.integration_id)}
+                          className="border-2 border-[#2C2624] bg-white px-2 py-1 text-[10px] font-black uppercase"
+                        >
+                          {expanded ? "Hide Details" : "View Details"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {(intg.attention_reasons || []).length > 0 && (
+                      <div className="px-3 pb-2 text-[10px] font-bold text-[#B94D24]">
+                        Attention: {(intg.attention_reasons || []).map((r: string) => r.replace(/_/g, " ")).join(", ")}
+                      </div>
+                    )}
+
+                    {expanded && (
+                      <div className="border-t-2 border-[#2C2624] bg-[#FEF7EC] p-3 grid grid-cols-1 lg:grid-cols-2 gap-3 text-[11px] font-bold text-[#2C2624]">
+                        <div className="space-y-2">
+                          <div className="font-black uppercase text-[10px]">API Credentials</div>
+                          {credItems.length === 0 ? (
+                            <div className="text-[10px] text-[#2C2624]/70">No credentials configured.</div>
+                          ) : (
+                            credItems.map((cred: any) => (
+                              <div key={cred.id} className="border border-[#2C2624] bg-white p-2 flex justify-between gap-2 items-center">
+                                <div>
+                                  <div className="font-mono text-[10px]">{cred.key_prefix || cred.id}</div>
+                                  <div className="text-[10px] text-[#2C2624]/70">
+                                    {cred.key_label || "Unlabelled"} • {cred.is_active ? "active" : "revoked"}
+                                  </div>
+                                  <div className="text-[10px] text-[#2C2624]/60">Last used: {formatAdminDate(cred.last_used_at)}</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={busy || !cred.is_active}
+                                  onClick={() =>
+                                    runIntegrationAction(
+                                      intg.integration_id,
+                                      `/admin/integrations/${intg.integration_id}/credentials/${cred.id}/revoke`,
+                                      "Revoke API credential",
+                                      "Credential revoked.",
+                                      { reason: "admin console credential revocation" }
+                                    )
+                                  }
+                                  className="border-2 border-[#2C2624] bg-[#B94D24] text-white px-2 py-1 text-[9px] font-black uppercase disabled:opacity-40"
+                                >
+                                  Revoke
+                                </button>
+                              </div>
+                            ))
+                          )}
+                          <div className="font-black uppercase text-[10px] pt-2">Webhook Configuration</div>
+                          {webhookEndpoints.length === 0 ? (
+                            <div className="text-[10px] text-[#2C2624]/70">No webhook endpoints configured.</div>
+                          ) : (
+                            webhookEndpoints.map((ep: any) => (
+                              <div key={ep.id} className="border border-[#2C2624] bg-white p-2 space-y-1">
+                                <div className="font-mono text-[10px] break-all">{ep.url || ep.id}</div>
+                                <div className="text-[10px] text-[#2C2624]/70">
+                                  {ep.is_enabled ? "enabled" : "disabled"} • secret {ep.secret_prefix || "not set"} • verified {formatAdminDate(ep.last_verified_at)}
+                                </div>
+                                <div className="text-[10px] text-[#2C2624]/70">
+                                  Events: {(ep.subscribed_events || []).join(", ") || "none"}
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    runIntegrationAction(
+                                      intg.integration_id,
+                                      `/admin/integrations/${intg.integration_id}/webhooks/${ep.id}/${ep.is_enabled ? "disable" : "enable"}`,
+                                      ep.is_enabled ? "Disable webhook endpoint" : "Enable webhook endpoint",
+                                      ep.is_enabled ? "Webhook endpoint disabled." : "Webhook endpoint enabled.",
+                                      { reason: "admin console webhook control" }
+                                    )
+                                  }
+                                  className="border-2 border-[#2C2624] bg-white px-2 py-1 text-[9px] font-black uppercase disabled:opacity-40"
+                                >
+                                  {ep.is_enabled ? "Disable Webhook" : "Enable Webhook"}
+                                </button>
+                              </div>
+                            ))
+                          )}
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="font-black uppercase text-[10px]">Recent Deliveries ({intg.deliveries?.total_count ?? 0})</div>
+                          <div className="text-[10px] text-[#2C2624]/70">
+                            Status counts: {Object.entries(intg.deliveries?.status_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "none"}
+                          </div>
+                          {recentDeliveries.length === 0 ? (
+                            <div className="text-[10px] text-[#2C2624]/70">No deliveries recorded.</div>
+                          ) : (
+                            recentDeliveries.slice(0, 10).map((d: any) => (
+                              <div key={d.id} className="border border-[#2C2624] bg-white p-2 text-[10px]">
+                                <div className="font-black">{d.event_type || "event"} • {d.status}</div>
+                                <div>Attempts: {d.attempt_count ?? 0} • HTTP: {d.last_http_status ?? "—"}</div>
+                                <div>Next retry: {formatAdminDate(d.next_retry_at)} • Delivered: {formatAdminDate(d.delivered_at)}</div>
+                                {d.last_error ? <div className="text-[#B94D24] break-all">Error: {d.last_error}</div> : null}
+                              </div>
+                            ))
+                          )}
+
+                          <div className="font-black uppercase text-[10px] pt-2">Scheduled Digests ({intg.scheduled_jobs?.total_count ?? 0})</div>
+                          <div className="text-[10px] text-[#2C2624]/70">
+                            Pending: {intg.scheduled_jobs?.pending_count ?? 0} • Processing: {intg.scheduled_jobs?.processing_count ?? 0} • Dispatched: {intg.scheduled_jobs?.dispatched_count ?? 0} • Failed: {intg.scheduled_jobs?.failed_count ?? 0} • Retry attempts: {intg.scheduled_jobs?.retry_attempts_total ?? 0}
+                          </div>
+                          {recentJobs.length === 0 ? (
+                            <div className="text-[10px] text-[#2C2624]/70">No scheduled jobs recorded.</div>
+                          ) : (
+                            recentJobs.slice(0, 10).map((j: any) => (
+                              <div key={j.id} className="border border-[#2C2624] bg-white p-2 text-[10px]">
+                                <div className="font-black">{j.event_type || "digest"} • {j.status}</div>
+                                <div>RFQ: {j.rfq_id || "—"} • Scheduled: {formatAdminDate(j.scheduled_for)}</div>
+                                <div>Attempts: {j.attempts ?? 0} • Dispatched: {formatAdminDate(j.dispatched_at)}</div>
+                                {j.last_error ? <div className="text-[#B94D24] break-all">Error: {j.last_error}</div> : null}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {integrationNotifications && (
+            <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3 space-y-1">
+              <div className="font-black uppercase text-xs text-[#2C2624]">Notification Dispatch Status</div>
+              <div className="text-[11px] font-bold text-[#2C2624]/80">
+                {Object.entries(integrationNotifications.status_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "No notification logs recorded."}
+              </div>
+              {(integrationNotifications.recent || []).slice(0, 5).map((n: any) => (
+                <div key={n.id} className="text-[10px] font-bold text-[#2C2624]/70">
+                  {n.channel || "channel"} • {n.template_name || "template"} • {n.status || "status"} • {n.recipient_masked || "recipient hidden"} • {formatAdminDate(n.created_at)}
+                </div>
+              ))}
             </div>
           )}
         </div>

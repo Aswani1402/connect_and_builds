@@ -6619,7 +6619,78 @@ async function adminBuilders() {
   );
 }
 
-async function adminIntegrationOverview(user: SessionUser) {
+function adminMaskRecipient(value: any): string {
+  const raw = String(value || "").trim();
+  return raw.length <= 2 ? "***" : `***${raw.slice(-2)}`;
+}
+
+function adminSafeUrl(value: any): string {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  try {
+    const u = new URL(raw);
+    return `${u.protocol}//${u.host}${u.pathname}${u.search ? "?…" : ""}`;
+  } catch {
+    return raw.split("?")[0].slice(0, 300);
+  }
+}
+
+function adminTruncate(value: any, limit = 300): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  const text = String(value);
+  return text.length <= limit ? text : `${text.slice(0, limit)}…`;
+}
+
+function adminParseEvents(raw: any): string[] {
+  if (Array.isArray(raw)) return raw.map((e: any) => String(e));
+  try {
+    const parsed = JSON.parse(String(raw || "[]"));
+    return Array.isArray(parsed) ? parsed.map((e: any) => String(e)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function adminCredentialView(c: any) {
+  const revoked = !c.is_active || Boolean(c.revoked_at);
+  return {
+    id: c.id,
+    key_label: c.key_label || null,
+    key_prefix: c.key_prefix || null,
+    status: revoked ? "revoked" : "active",
+    is_active: !revoked,
+    last_used_at: iso(c.last_used_at),
+    revoked_at: iso(c.revoked_at),
+    created_at: iso(c.created_at),
+  };
+}
+
+function adminEndpointView(ep: any) {
+  return {
+    id: ep.id,
+    url: adminSafeUrl(ep.url),
+    is_enabled: Boolean(ep.is_enabled),
+    subscribed_events: adminParseEvents(ep.subscribed_events),
+    secret_prefix: ep.secret_prefix || null,
+    last_verified_at: iso(ep.last_verified_at),
+    created_at: iso(ep.created_at),
+    updated_at: iso(ep.updated_at),
+  };
+}
+
+const ADMIN_INTEGRATION_STATUSES = new Set([
+  "all", "connected", "disconnected", "disabled", "attention", "healthy", "inactive",
+]);
+
+async function adminIntegrationOverview(user: SessionUser, searchParams?: URLSearchParams) {
+  const statusFilter = String(searchParams?.get("status") || "all").trim().toLowerCase();
+  if (!ADMIN_INTEGRATION_STATUSES.has(statusFilter)) {
+    fail(400, `status must be one of ${[...ADMIN_INTEGRATION_STATUSES].sort().join(", ")}`);
+  }
+  const providerFilter = String(searchParams?.get("provider") || "").trim().toLowerCase();
+  const orgFilter = String(searchParams?.get("org_id") || "").trim();
+  const qFilter = String(searchParams?.get("q") || "").trim().toLowerCase();
+
   const integrations = await sql<any>(
     `select i.id, i.org_id, i.provider, i.display_name, i.is_enabled, i.created_at, i.updated_at,
             o.name as builder_name
@@ -6628,16 +6699,28 @@ async function adminIntegrationOverview(user: SessionUser) {
      order by i.created_at desc`
   );
   const creds = await sql<any>(
-    `select id, org_id, integration_id, is_active, revoked_at, last_used_at, created_at
+    `select id, org_id, integration_id, is_active, revoked_at, last_used_at, key_label, key_prefix, created_at
      from integration_credentials order by created_at desc`
   );
   const endpoints = await sql<any>(
-    `select id, org_id, integration_id, is_enabled, created_at, updated_at
+    `select id, org_id, integration_id, url, is_enabled, subscribed_events, secret_prefix,
+            last_verified_at, created_at, updated_at
      from webhook_endpoints order by created_at desc`
   );
   const deliveries = await sql<any>(
-    `select id, org_id, integration_id, status, delivered_at, created_at
-     from webhook_deliveries order by created_at desc limit 500`
+    `select id, org_id, integration_id, webhook_endpoint_id, event_id, event_type, entity_type,
+            entity_id, status, attempt_count, last_http_status, last_error, next_retry_at,
+            delivered_at, created_at
+     from webhook_deliveries order by created_at desc limit 1000`
+  );
+  const jobs = await sql<any>(
+    `select id, org_id, integration_id, rfq_id, event_type, scheduled_for, status,
+            dispatched_at, attempts, last_error, created_at
+     from webhook_scheduled_jobs order by scheduled_for desc limit 1000`
+  );
+  const notifications = await sql<any>(
+    `select id, channel, template_name, status, recipient, created_at
+     from notification_logs order by created_at desc limit 500`
   );
 
   const maxIso = (values: any[]): string | null =>
@@ -6646,14 +6729,83 @@ async function adminIntegrationOverview(user: SessionUser) {
       return v && (!latest || String(v) > String(latest)) ? v : latest;
     }, null);
 
-  const list = integrations.map((intg: any) => {
+  const deliveryStatusCounts: Record<string, Record<string, number>> = {};
+  for (const d of deliveries) {
+    const key = String(d.integration_id || "");
+    const st = String(d.status || "unknown").trim().toLowerCase();
+    deliveryStatusCounts[key] = deliveryStatusCounts[key] || {};
+    deliveryStatusCounts[key][st] = (deliveryStatusCounts[key][st] || 0) + 1;
+  }
+  const jobStatusCounts: Record<string, Record<string, number>> = {};
+  const jobRetryAttempts: Record<string, number> = {};
+  for (const j of jobs) {
+    const key = String(j.integration_id || "");
+    const st = String(j.status || "unknown").trim().toLowerCase();
+    jobStatusCounts[key] = jobStatusCounts[key] || {};
+    jobStatusCounts[key][st] = (jobStatusCounts[key][st] || 0) + 1;
+    jobRetryAttempts[key] = (jobRetryAttempts[key] || 0) + num(j.attempts);
+  }
+  const notificationStatusCounts: Record<string, number> = {};
+  for (const n of notifications) {
+    const st = String(n.status || "unknown").trim().toLowerCase();
+    notificationStatusCounts[st] = (notificationStatusCounts[st] || 0) + 1;
+  }
+
+  const rows = integrations.map((intg: any) => {
     const matches = (row: any) =>
       String(row.integration_id || "") === String(intg.id) ||
       (!row.integration_id && String(row.org_id || "") === String(intg.org_id));
     const intgCreds = creds.filter(matches);
     const activeCreds = intgCreds.filter((c: any) => Boolean(c.is_active) && !c.revoked_at);
-    const intgEndpoints = endpoints.filter(matches);
-    const intgDeliveries = deliveries.filter(matches);
+    const credViews = intgCreds.map(adminCredentialView);
+    const intgEndpoints = endpoints.filter((ep: any) => String(ep.integration_id || "") === String(intg.id));
+    const endpointViews = intgEndpoints.map(adminEndpointView);
+    const activeEndpoints = intgEndpoints.filter((ep: any) => Boolean(ep.is_enabled));
+    const intgDeliveries = deliveries.filter((d: any) => String(d.integration_id || "") === String(intg.id));
+    const intgJobs = jobs.filter((j: any) => String(j.integration_id || "") === String(intg.id));
+
+    const dCounts = deliveryStatusCounts[String(intg.id)] || {};
+    const terminalFailures = ["failed", "failed_permanent", "dead_letter"].reduce(
+      (sum, st) => sum + (dCounts[st] || 0),
+      0
+    );
+    const retryingCount = dCounts["retrying"] || 0;
+    const failedOrRetrying = terminalFailures + retryingCount;
+    const retryAttemptsTotal = intgDeliveries.reduce(
+      (sum: number, d: any) => sum + Math.max(0, num(d.attempt_count) - 1),
+      0
+    );
+    const jCounts = jobStatusCounts[String(intg.id)] || {};
+    const schedFailed = jCounts["failed"] || 0;
+    const schedPending = jCounts["pending"] || 0;
+
+    const isEnabled = Boolean(intg.is_enabled);
+    const activeKey = activeCreds.length > 0;
+    const activeWebhook = activeEndpoints.length > 0;
+    const connectionStatus = !isEnabled
+      ? "disabled"
+      : activeKey && activeWebhook
+      ? "connected"
+      : "disconnected";
+    const apiKeyStatus = activeKey ? "active" : intgCreds.length > 0 ? "revoked" : "not_configured";
+    const webhookStatus = activeWebhook ? "active" : intgEndpoints.length > 0 ? "disabled" : "not_configured";
+
+    const attentionReasons: string[] = [];
+    if (isEnabled) {
+      if (terminalFailures > 0) attentionReasons.push("terminal_delivery_failures");
+      if (retryingCount > 0) attentionReasons.push("delivery_retries_pending");
+      if (schedFailed > 0) attentionReasons.push("scheduled_jobs_failed");
+      if (intgEndpoints.length > 0 && !activeWebhook) attentionReasons.push("webhook_disabled");
+      if (!activeKey) attentionReasons.push("no_active_api_key");
+    }
+    const healthStatus = !isEnabled
+      ? "disabled"
+      : attentionReasons.length > 0
+      ? "attention"
+      : activeKey && activeWebhook
+      ? "healthy"
+      : "inactive";
+
     const lastApiRequest = maxIso(intgCreds.map((c: any) => c.last_used_at));
     const lastWebhookSuccess = maxIso(
       intgDeliveries
@@ -6661,22 +6813,24 @@ async function adminIntegrationOverview(user: SessionUser) {
         .map((d: any) => d.delivered_at || d.created_at)
     );
     const lastDeliveryActivity = maxIso(intgDeliveries.map((d: any) => d.created_at));
-    const failedDeliveries = intgDeliveries.filter((d: any) =>
-      ["failed", "failed_permanent", "retrying"].includes(String(d.status || "").toLowerCase())
-    ).length;
-    const activeWebhook = intgEndpoints.some((ep: any) => Boolean(ep.is_enabled));
-    const activeKey = activeCreds.length > 0;
+    const webhookPrimary = endpointViews[0] || null;
+    const dStatusCounts = { ...dCounts };
+    const jStatusCounts = { ...jCounts };
+
     return {
       integration_id: intg.id,
       integration_identifier: intg.provider,
       display_name: intg.display_name,
       builder_name: intg.builder_name || "Builder organisation",
       org_id: intg.org_id,
-      is_active: Boolean(intg.is_enabled),
-      connection_status: activeKey && activeWebhook && intg.is_enabled ? "connected" : "disconnected",
-      api_key_status: activeKey ? "active" : "not_configured",
-      webhook_status: activeWebhook ? "active" : "not_configured",
+      is_active: isEnabled,
+      connection_status: connectionStatus,
+      health_status: healthStatus,
+      attention_reasons: attentionReasons,
+      api_key_status: apiKeyStatus,
+      webhook_status: webhookStatus,
       created_at: iso(intg.created_at),
+      updated_at: iso(intg.updated_at),
       last_activity: maxIso([
         intg.updated_at,
         lastApiRequest,
@@ -6686,17 +6840,320 @@ async function adminIntegrationOverview(user: SessionUser) {
       ]),
       last_successful_api_request: lastApiRequest,
       last_successful_webhook_delivery: lastWebhookSuccess,
-      failed_delivery_count: failedDeliveries,
+      failed_delivery_count: failedOrRetrying,
+      terminal_failure_count: terminalFailures,
+      retrying_delivery_count: retryingCount,
+      credentials: {
+        active_count: activeCreds.length,
+        revoked_count: intgCreds.length - activeCreds.length,
+        total_count: intgCreds.length,
+        items: credViews,
+      },
+      webhook: {
+        configured: endpointViews.length > 0,
+        endpoint_id: webhookPrimary ? webhookPrimary.id : null,
+        url: webhookPrimary ? webhookPrimary.url : null,
+        is_enabled: webhookPrimary ? webhookPrimary.is_enabled : false,
+        subscribed_events: webhookPrimary ? webhookPrimary.subscribed_events : [],
+        secret_prefix: webhookPrimary ? webhookPrimary.secret_prefix : null,
+        last_verified_at: webhookPrimary ? webhookPrimary.last_verified_at : null,
+        updated_at: webhookPrimary ? webhookPrimary.updated_at : null,
+        status: webhookStatus,
+        endpoints: endpointViews,
+      },
+      deliveries: {
+        total_count: intgDeliveries.length,
+        status_counts: dStatusCounts,
+        failed_count: failedOrRetrying,
+        terminal_failure_count: terminalFailures,
+        retrying_count: retryingCount,
+        retry_attempts_total: retryAttemptsTotal,
+        recent: intgDeliveries.slice(0, 20).map((d: any) => ({
+          id: d.id,
+          webhook_endpoint_id: d.webhook_endpoint_id,
+          event_id: d.event_id,
+          event_type: d.event_type,
+          entity_type: d.entity_type,
+          entity_id: d.entity_id,
+          status: d.status,
+          attempt_count: num(d.attempt_count),
+          last_http_status: d.last_http_status,
+          last_error: adminTruncate(d.last_error),
+          next_retry_at: iso(d.next_retry_at),
+          delivered_at: iso(d.delivered_at),
+          created_at: iso(d.created_at),
+        })),
+      },
+      scheduled_jobs: {
+        total_count: intgJobs.length,
+        pending_count: schedPending,
+        processing_count: jCounts["processing"] || 0,
+        dispatched_count: jCounts["dispatched"] || 0,
+        cancelled_count: jCounts["cancelled"] || 0,
+        failed_count: schedFailed,
+        retry_attempts_total: jobRetryAttempts[String(intg.id)] || 0,
+        status_counts: jStatusCounts,
+        recent: intgJobs.slice(0, 20).map((j: any) => ({
+          id: j.id,
+          rfq_id: j.rfq_id,
+          event_type: j.event_type,
+          status: j.status,
+          scheduled_for: iso(j.scheduled_for),
+          dispatched_at: iso(j.dispatched_at),
+          attempts: num(j.attempts),
+          last_error: adminTruncate(j.last_error),
+          created_at: iso(j.created_at),
+        })),
+      },
     };
   });
+
+  const filtered = rows.filter((row) => {
+    if (statusFilter !== "all") {
+      if (["connected", "disconnected", "disabled"].includes(statusFilter)) {
+        if (row.connection_status !== statusFilter) return false;
+      } else if (row.health_status !== statusFilter) {
+        return false;
+      }
+    }
+    if (providerFilter && String(row.integration_identifier || "").toLowerCase() !== providerFilter) return false;
+    if (orgFilter && String(row.org_id || "") !== orgFilter) return false;
+    if (qFilter) {
+      const haystack = [row.builder_name, row.display_name, row.integration_identifier, row.integration_id]
+        .map((v) => String(v || ""))
+        .join(" ")
+        .toLowerCase();
+      if (!haystack.includes(qFilter)) return false;
+    }
+    return true;
+  });
+
+  const summary = {
+    total: filtered.length,
+    total_configured: rows.length,
+    connected: filtered.filter((r) => r.connection_status === "connected").length,
+    disconnected: filtered.filter((r) => r.connection_status === "disconnected").length,
+    disabled: filtered.filter((r) => r.connection_status === "disabled").length,
+    attention: filtered.filter((r) => r.health_status === "attention").length,
+    healthy: filtered.filter((r) => r.health_status === "healthy").length,
+    terminal_delivery_failures: filtered.reduce((sum, r) => sum + r.terminal_failure_count, 0),
+    retrying_deliveries: filtered.reduce((sum, r) => sum + r.retrying_delivery_count, 0),
+    scheduled_jobs_failed: filtered.reduce((sum, r) => sum + r.scheduled_jobs.failed_count, 0),
+    scheduled_jobs_pending: filtered.reduce((sum, r) => sum + r.scheduled_jobs.pending_count, 0),
+    notifications_failed: notificationStatusCounts["failed"] || 0,
+  };
 
   await audit("ADMIN_INTEGRATIONS_VIEWED", "integration", "overview", {
     orgId: user.org_id,
     userId: user.id,
-    details: { integrations_count: list.length },
+    details: {
+      integrations_count: filtered.length,
+      filters: {
+        status: statusFilter,
+        provider: providerFilter || null,
+        org_id: orgFilter || null,
+        q: qFilter || null,
+      },
+    },
   });
 
-  return json({ integrations: list });
+  return json({
+    integrations: filtered,
+    filters_applied: {
+      status: statusFilter,
+      provider: providerFilter || null,
+      org_id: orgFilter || null,
+      q: qFilter || null,
+    },
+    summary,
+    notifications: {
+      status_counts: notificationStatusCounts,
+      recent: notifications.slice(0, 20).map((n: any) => ({
+        id: n.id,
+        channel: n.channel,
+        template_name: n.template_name,
+        status: n.status,
+        recipient_masked: adminMaskRecipient(n.recipient),
+        created_at: iso(n.created_at),
+      })),
+    },
+  });
+}
+
+async function adminGetIntegrationOrFail(integrationId: string) {
+  const intg = await sqlOne<any>(`select * from integrations where id = $1`, [integrationId]);
+  if (!intg) fail(404, "Integration not found");
+  return intg;
+}
+
+async function adminSetWebhookEndpointEnabled(
+  user: SessionUser,
+  integrationId: string,
+  endpointId: string,
+  enabled: boolean,
+  body: any
+) {
+  const intg = await adminGetIntegrationOrFail(integrationId);
+  const ep = await sqlOne<any>(
+    `select * from webhook_endpoints where id = $1 and integration_id = $2`,
+    [endpointId, intg.id]
+  );
+  if (!ep) fail(404, "Webhook endpoint not found for this integration");
+  await sql(
+    `update webhook_endpoints set is_enabled = $2, updated_at = now() where id = $1 and integration_id = $3 returning id`,
+    [endpointId, enabled, intg.id]
+  );
+  await audit(
+    enabled ? "ADMIN_INTEGRATION_WEBHOOK_ENABLED" : "ADMIN_INTEGRATION_WEBHOOK_DISABLED",
+    "webhook_endpoint",
+    endpointId,
+    {
+      orgId: intg.org_id,
+      userId: user.id,
+      details: { integration_id: intg.id, reason: adminTruncate(body?.reason, 300) },
+    }
+  );
+  return json({ status: "success", integration_id: intg.id, endpoint_id: endpointId, is_enabled: enabled });
+}
+
+async function adminDisableIntegration(user: SessionUser, integrationId: string, body: any) {
+  const intg = await adminGetIntegrationOrFail(integrationId);
+  await sql(`update integrations set is_enabled = $2, updated_at = now() where id = $1 returning *`, [intg.id, false]);
+  const eps = await sql<any>(
+    `select * from webhook_endpoints where integration_id = $1 order by created_at asc`,
+    [intg.id]
+  );
+  let disabledEndpoints = 0;
+  for (const ep of eps) {
+    if (Boolean(ep.is_enabled)) {
+      await sql(
+        `update webhook_endpoints set is_enabled = $2, updated_at = now() where id = $1 and integration_id = $3 returning id`,
+        [ep.id, false, intg.id]
+      );
+      disabledEndpoints += 1;
+    }
+  }
+  await audit("ADMIN_INTEGRATION_DISABLED", "integration", intg.id, {
+    orgId: intg.org_id,
+    userId: user.id,
+    details: { reason: adminTruncate(body?.reason, 300), webhook_endpoints_disabled: disabledEndpoints },
+  });
+  return json({
+    status: "success",
+    integration_id: intg.id,
+    is_enabled: false,
+    webhook_endpoints_disabled: disabledEndpoints,
+  });
+}
+
+async function adminEnableIntegration(user: SessionUser, integrationId: string, body: any) {
+  const intg = await adminGetIntegrationOrFail(integrationId);
+  await sql(`update integrations set is_enabled = $2, updated_at = now() where id = $1 returning *`, [intg.id, true]);
+  await audit("ADMIN_INTEGRATION_ENABLED", "integration", intg.id, {
+    orgId: intg.org_id,
+    userId: user.id,
+    details: { reason: adminTruncate(body?.reason, 300) },
+  });
+  return json({ status: "success", integration_id: intg.id, is_enabled: true });
+}
+
+async function adminRevokeIntegrationCredential(
+  user: SessionUser,
+  integrationId: string,
+  credentialId: string,
+  body: any,
+  intgOverride?: any,
+  skipAudit = false
+) {
+  const intg = intgOverride || (await adminGetIntegrationOrFail(integrationId));
+  const cred = await sqlOne<any>(`select * from integration_credentials where id = $1`, [credentialId]);
+  const matches =
+    cred &&
+    (cred.integration_id
+      ? String(cred.integration_id) === String(intg.id)
+      : String(cred.org_id || "") === String(intg.org_id || ""));
+  if (!cred || !matches) fail(404, "Credential not found for this integration");
+  const alreadyRevoked = !cred.is_active || Boolean(cred.revoked_at);
+  if (!alreadyRevoked) {
+    await sql(
+      `update integration_credentials
+       set is_active = false, revoked_at = $2, api_key_encrypted = null, updated_at = now()
+       where id = $1 and is_active = true returning *`,
+      [cred.id, new Date().toISOString()]
+    );
+    if (!skipAudit) {
+      await audit("ADMIN_INTEGRATION_CREDENTIAL_REVOKED", "integration_credential", cred.id, {
+        orgId: intg.org_id,
+        userId: user.id,
+        details: {
+          integration_id: intg.id,
+          key_label: cred.key_label || null,
+          key_prefix: cred.key_prefix || null,
+          reason: adminTruncate(body?.reason, 300),
+        },
+      });
+    }
+  }
+  const view = {
+    id: cred.id,
+    key_label: cred.key_label || null,
+    key_prefix: cred.key_prefix || null,
+    status: "revoked",
+    is_active: false,
+    last_used_at: iso(cred.last_used_at),
+    revoked_at: alreadyRevoked ? iso(cred.revoked_at) : new Date().toISOString(),
+    created_at: iso(cred.created_at),
+  };
+  return { already_revoked: alreadyRevoked, view };
+}
+
+async function adminRevokeIntegrationCredentialAction(
+  user: SessionUser,
+  integrationId: string,
+  credentialId: string,
+  body: any
+) {
+  const intg = await adminGetIntegrationOrFail(integrationId);
+  const result = await adminRevokeIntegrationCredential(user, integrationId, credentialId, body, intg);
+  return json({
+    status: "success",
+    integration_id: intg.id,
+    already_revoked: result.already_revoked,
+    credential: result.view,
+  });
+}
+
+async function adminRevokeAllIntegrationCredentials(user: SessionUser, integrationId: string, body: any) {
+  const intg = await adminGetIntegrationOrFail(integrationId);
+  const creds = await sql<any>(
+    `select * from integration_credentials where integration_id = $1 or (integration_id is null and org_id = $2)`,
+    [intg.id, intg.org_id]
+  );
+  const targets = creds.filter(
+    (c: any) => Boolean(c.is_active) && !c.revoked_at && (c.integration_id ? String(c.integration_id) === String(intg.id) : true)
+  );
+  const revokedViews: any[] = [];
+  for (const cred of targets) {
+    const res = await adminRevokeIntegrationCredential(user, integrationId, cred.id, body, intg, true);
+    revokedViews.push(res.view);
+  }
+  if (revokedViews.length > 0) {
+    await audit("ADMIN_INTEGRATION_CREDENTIALS_REVOKED_ALL", "integration", intg.id, {
+      orgId: intg.org_id,
+      userId: user.id,
+      details: {
+        revoked_count: revokedViews.length,
+        credential_ids: revokedViews.map((v) => v.id),
+        reason: adminTruncate(body?.reason, 300),
+      },
+    });
+  }
+  return json({
+    status: "success",
+    integration_id: intg.id,
+    revoked_count: revokedViews.length,
+    credentials: revokedViews,
+  });
 }
 
 async function setVendorTrustLevel(user: SessionUser, vendorId: string, body: any) {
@@ -7837,7 +8294,27 @@ async function dispatch(req: NextRequest, path: string[]) {
       return adminToggleOrganization(user, p2);
     }
     if (p1 === "builders" && method === "GET") return adminBuilders();
-    if (p1 === "integrations" && !p2 && method === "GET") return adminIntegrationOverview(user);
+    if (p1 === "integrations" && !p2 && method === "GET") {
+      return adminIntegrationOverview(user, new URL(req.url).searchParams);
+    }
+    if (p1 === "integrations" && p2 && p3 === "disable" && method === "POST") {
+      return adminDisableIntegration(user, p2, await req.json().catch(() => ({})));
+    }
+    if (p1 === "integrations" && p2 && p3 === "enable" && method === "POST") {
+      return adminEnableIntegration(user, p2, await req.json().catch(() => ({})));
+    }
+    if (p1 === "integrations" && p2 && p3 === "credentials" && p4 === "revoke-all" && method === "POST") {
+      return adminRevokeAllIntegrationCredentials(user, p2, await req.json().catch(() => ({})));
+    }
+    if (p1 === "integrations" && p2 && p3 === "credentials" && p4 && p5 === "revoke" && method === "POST") {
+      return adminRevokeIntegrationCredentialAction(user, p2, p4, await req.json().catch(() => ({})));
+    }
+    if (p1 === "integrations" && p2 && p3 === "webhooks" && p4 && p5 === "disable" && method === "POST") {
+      return adminSetWebhookEndpointEnabled(user, p2, p4, false, await req.json().catch(() => ({})));
+    }
+    if (p1 === "integrations" && p2 && p3 === "webhooks" && p4 && p5 === "enable" && method === "POST") {
+      return adminSetWebhookEndpointEnabled(user, p2, p4, true, await req.json().catch(() => ({})));
+    }
     if (p1 === "materials" && method === "POST") return addMaterial(await req.json().catch(() => ({})));
     if (p1 === "verifications" && !p2 && method === "GET") return adminVerifications(req);
     if (p1 === "verifications" && p2 && p3 === "review" && method === "POST") {

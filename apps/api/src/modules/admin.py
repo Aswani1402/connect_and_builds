@@ -4,14 +4,16 @@ from typing import Optional
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, case
 
 from packages.db.session import get_db
 from packages.db.models import (
     Material, Category, Subcategory, ServiceCategory, Service,
     Vendor, VendorVerification, VendorMaterialMapping, VendorServiceMapping,
     VendorProductListing,
-    RFQ, Quote, PurchaseOrder, AuditLog, Organization, User, Requirement
+    RFQ, Quote, PurchaseOrder, AuditLog, Organization, User, Requirement,
+    Integration, IntegrationCredential, WebhookEndpoint, WebhookDelivery,
+    WebhookScheduledJob, NotificationLog,
 )
 from apps.api.src.core.security import require_roles, log_audit_event
 
@@ -953,3 +955,683 @@ def update_admin_organization(
         "auto_approve_under_paise": int(org.auto_approve_under_paise or 0),
         "second_approval_above_paise": int(org.second_approval_above_paise or 0),
     }
+
+
+# ---------------------------------------------------------------------------
+# Stage 9: Admin integration dashboard (read + containment actions)
+# Reuses the live integration/outbox/notification tables; no new monitoring
+# tables. Secrets (API key plaintext/hash, webhook signing secret) are never
+# serialized. Mirrors the Next.js adminIntegrationOverview contract.
+# ---------------------------------------------------------------------------
+
+_ADMIN_INTEGRATION_STATUSES = {"all", "connected", "disconnected", "disabled", "attention", "healthy", "inactive"}
+
+
+def _ai_iso(value) -> Optional[str]:
+    if not value:
+        return None
+    try:
+        return value.isoformat()
+    except Exception:
+        return str(value)
+
+
+def _ai_max_iso(values) -> Optional[str]:
+    latest_raw = None
+    latest_iso = None
+    for value in values:
+        if not value:
+            continue
+        iso_v = _ai_iso(value)
+        if not iso_v:
+            continue
+        raw_key = str(value)
+        if latest_iso is None or raw_key > str(latest_raw):
+            latest_raw = value
+            latest_iso = iso_v
+    return latest_iso
+
+
+def _ai_safe_url(url: Optional[str]) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(raw)
+        suffix = "?…" if parts.query else ""
+        return f"{parts.scheme}://{parts.netloc}{parts.path}{suffix}"
+    except Exception:
+        return raw.split("?")[0][:300]
+
+
+def _ai_truncate(value: Optional[str], limit: int = 300) -> Optional[str]:
+    if not value:
+        return None
+    text = str(value)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _ai_mask_recipient(value: Optional[str]) -> str:
+    raw = str(value or "").strip()
+    if len(raw) <= 2:
+        return "***"
+    return "***" + raw[-2:]
+
+
+def _ai_subscribed_events(raw: Optional[str]) -> list:
+    try:
+        parsed = json.loads(raw or "[]")
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
+def _ai_credential_matches(cred: IntegrationCredential, intg: Integration) -> bool:
+    if cred.integration_id:
+        return str(cred.integration_id) == str(intg.id)
+    return str(cred.org_id or "") == str(intg.org_id or "")
+
+
+def _ai_credential_dict(cred: IntegrationCredential) -> dict:
+    revoked = (not bool(cred.is_active)) or cred.revoked_at is not None
+    return {
+        "id": cred.id,
+        "key_label": cred.key_label,
+        "key_prefix": cred.key_prefix,
+        "status": "revoked" if revoked else "active",
+        "is_active": not revoked,
+        "last_used_at": _ai_iso(cred.last_used_at),
+        "revoked_at": _ai_iso(cred.revoked_at),
+        "created_at": _ai_iso(cred.created_at),
+    }
+
+
+def _ai_endpoint_dict(ep: WebhookEndpoint) -> dict:
+    return {
+        "id": ep.id,
+        "url": _ai_safe_url(ep.url),
+        "is_enabled": bool(ep.is_enabled),
+        "subscribed_events": _ai_subscribed_events(ep.subscribed_events),
+        "secret_prefix": ep.secret_prefix,
+        "last_verified_at": _ai_iso(ep.last_verified_at),
+        "created_at": _ai_iso(ep.created_at),
+        "updated_at": _ai_iso(ep.updated_at),
+    }
+
+
+def _ai_delivery_dict(d: WebhookDelivery) -> dict:
+    return {
+        "id": d.id,
+        "webhook_endpoint_id": d.webhook_endpoint_id,
+        "event_id": d.event_id,
+        "event_type": d.event_type,
+        "entity_type": d.entity_type,
+        "entity_id": d.entity_id,
+        "status": d.status,
+        "attempt_count": int(d.attempt_count or 0),
+        "last_http_status": d.last_http_status,
+        "last_error": _ai_truncate(d.last_error),
+        "next_retry_at": _ai_iso(d.next_retry_at),
+        "delivered_at": _ai_iso(d.delivered_at),
+        "created_at": _ai_iso(d.created_at),
+    }
+
+
+def _ai_job_dict(j: WebhookScheduledJob) -> dict:
+    return {
+        "id": j.id,
+        "rfq_id": j.rfq_id,
+        "event_type": j.event_type,
+        "status": j.status,
+        "scheduled_for": _ai_iso(j.scheduled_for),
+        "dispatched_at": _ai_iso(j.dispatched_at),
+        "attempts": int(j.attempts or 0),
+        "last_error": _ai_truncate(j.last_error),
+        "created_at": _ai_iso(j.created_at),
+    }
+
+
+def _admin_get_integration_or_404(db: Session, integration_id: str) -> Integration:
+    intg = db.query(Integration).filter(Integration.id == integration_id).first()
+    if not intg:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    return intg
+
+
+class AdminIntegrationReasonRequest(BaseModel):
+    reason: Optional[str] = None
+
+
+@router.get("/integrations")
+def admin_integration_overview(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    provider: Optional[str] = Query(None),
+    org_id: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Cross-tenant integration health, webhook delivery history and scheduled
+    job/notification status for platform admins. Filterable and secret-free."""
+    status_norm = (status_filter or "all").strip().lower()
+    if status_norm not in _ADMIN_INTEGRATION_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"status must be one of {', '.join(sorted(_ADMIN_INTEGRATION_STATUSES))}",
+        )
+
+    integrations = db.query(Integration).order_by(Integration.created_at.desc()).all()
+    org_names = {oid: name for oid, name in db.query(Organization.id, Organization.name).all()}
+
+    creds_by_id: dict = {}
+    creds_by_org: dict = {}
+    for cred in db.query(IntegrationCredential).order_by(IntegrationCredential.created_at.desc()).all():
+        if cred.integration_id:
+            creds_by_id.setdefault(cred.integration_id, []).append(cred)
+        else:
+            creds_by_org.setdefault(cred.org_id, []).append(cred)
+
+    endpoints_by_id: dict = {}
+    for ep in db.query(WebhookEndpoint).order_by(WebhookEndpoint.created_at.desc()).all():
+        endpoints_by_id.setdefault(ep.integration_id, []).append(ep)
+
+    delivery_counts: dict = {}
+    for iid, st, cnt in (
+        db.query(WebhookDelivery.integration_id, WebhookDelivery.status, func.count(WebhookDelivery.id))
+        .group_by(WebhookDelivery.integration_id, WebhookDelivery.status)
+        .all()
+    ):
+        delivery_counts.setdefault(iid, {})[str(st or "unknown").strip().lower()] = int(cnt or 0)
+
+    delivery_retries = {
+        iid: int(total or 0)
+        for iid, total in (
+            db.query(
+                WebhookDelivery.integration_id,
+                func.coalesce(
+                    func.sum(case((WebhookDelivery.attempt_count > 1, WebhookDelivery.attempt_count - 1), else_=0)),
+                    0,
+                ),
+            )
+            .group_by(WebhookDelivery.integration_id)
+            .all()
+        )
+    }
+
+    last_delivered: dict = {}
+    for iid, delivered_at in (
+        db.query(WebhookDelivery.integration_id, func.max(WebhookDelivery.delivered_at))
+        .filter(WebhookDelivery.delivered_at.isnot(None))
+        .group_by(WebhookDelivery.integration_id)
+        .all()
+    ):
+        last_delivered[iid] = delivered_at
+
+    recent_deliveries: dict = {}
+    for d in db.query(WebhookDelivery).order_by(WebhookDelivery.created_at.desc()).limit(1000).all():
+        bucket = recent_deliveries.setdefault(d.integration_id, [])
+        if len(bucket) < 20:
+            bucket.append(d)
+
+    job_counts: dict = {}
+    job_retry_attempts: dict = {}
+    for iid, st, cnt, attempts in (
+        db.query(
+            WebhookScheduledJob.integration_id,
+            WebhookScheduledJob.status,
+            func.count(WebhookScheduledJob.id),
+            func.coalesce(func.sum(WebhookScheduledJob.attempts), 0),
+        )
+        .group_by(WebhookScheduledJob.integration_id, WebhookScheduledJob.status)
+        .all()
+    ):
+        st_norm = str(st or "unknown").strip().lower()
+        job_counts.setdefault(iid, {})[st_norm] = int(cnt or 0)
+        job_retry_attempts[iid] = int(job_retry_attempts.get(iid, 0)) + int(attempts or 0)
+
+    recent_jobs: dict = {}
+    for j in db.query(WebhookScheduledJob).order_by(WebhookScheduledJob.scheduled_for.desc()).limit(1000).all():
+        bucket = recent_jobs.setdefault(j.integration_id, [])
+        if len(bucket) < 20:
+            bucket.append(j)
+
+    notif_status_counts: dict = {}
+    for st, cnt in db.query(NotificationLog.status, func.count(NotificationLog.id)).group_by(NotificationLog.status).all():
+        notif_status_counts[str(st or "unknown").strip().lower()] = int(cnt or 0)
+    notif_recent = db.query(NotificationLog).order_by(NotificationLog.created_at.desc()).limit(20).all()
+
+    rows = []
+    for intg in integrations:
+        creds = list(creds_by_id.get(intg.id, [])) + list(creds_by_org.get(intg.org_id, []))
+        endpoints = endpoints_by_id.get(intg.id, [])
+        cred_dicts = [_ai_credential_dict(c) for c in creds]
+        active_creds = [c for c in creds if c.is_active and c.revoked_at is None]
+        endpoint_dicts = [_ai_endpoint_dict(ep) for ep in endpoints]
+        active_endpoints = [ep for ep in endpoints if ep.is_enabled]
+
+        d_status_counts = dict(delivery_counts.get(intg.id, {}))
+        terminal_failures = sum(
+            cnt for st, cnt in d_status_counts.items()
+            if st in {"failed", "failed_permanent", "dead_letter"}
+        )
+        retrying_count = int(d_status_counts.get("retrying", 0))
+        failed_or_retrying = terminal_failures + retrying_count
+        retry_attempts_total = int(delivery_retries.get(intg.id, 0))
+
+        sched_counts = dict(job_counts.get(intg.id, {}))
+        sched_failed = int(sched_counts.get("failed", 0))
+        sched_pending = int(sched_counts.get("pending", 0))
+
+        is_enabled = bool(intg.is_enabled)
+        active_key = len(active_creds) > 0
+        active_webhook = len(active_endpoints) > 0
+        if not is_enabled:
+            connection_status = "disabled"
+        elif active_key and active_webhook:
+            connection_status = "connected"
+        else:
+            connection_status = "disconnected"
+
+        if creds and not active_key:
+            api_key_status = "revoked"
+        elif active_key:
+            api_key_status = "active"
+        else:
+            api_key_status = "not_configured"
+        if active_webhook:
+            webhook_status = "active"
+        elif endpoints:
+            webhook_status = "disabled"
+        else:
+            webhook_status = "not_configured"
+
+        attention_reasons = []
+        if is_enabled:
+            if terminal_failures > 0:
+                attention_reasons.append("terminal_delivery_failures")
+            if retrying_count > 0:
+                attention_reasons.append("delivery_retries_pending")
+            if sched_failed > 0:
+                attention_reasons.append("scheduled_jobs_failed")
+            if endpoints and not active_webhook:
+                attention_reasons.append("webhook_disabled")
+            if not active_key:
+                attention_reasons.append("no_active_api_key")
+        if not is_enabled:
+            health_status = "disabled"
+        elif attention_reasons:
+            health_status = "attention"
+        elif active_key and active_webhook:
+            health_status = "healthy"
+        else:
+            health_status = "inactive"
+
+        last_api_request = _ai_max_iso([c.last_used_at for c in creds])
+        last_webhook_success = _ai_iso(last_delivered.get(intg.id))
+        if not last_webhook_success:
+            last_webhook_success = _ai_max_iso(
+                [d.delivered_at or d.created_at for d in recent_deliveries.get(intg.id, [])
+                 if str(d.status or "").lower() == "delivered"]
+            )
+        last_delivery_activity = _ai_max_iso([d.created_at for d in recent_deliveries.get(intg.id, [])])
+        last_activity = _ai_max_iso([
+            intg.updated_at,
+            last_api_request,
+            last_webhook_success,
+            last_delivery_activity,
+            _ai_max_iso([ep.updated_at for ep in endpoints]),
+        ])
+
+        webhook_primary = endpoint_dicts[0] if endpoint_dicts else None
+        row = {
+            "integration_id": intg.id,
+            "integration_identifier": intg.provider,
+            "display_name": intg.display_name,
+            "builder_name": org_names.get(intg.org_id) or "Builder organisation",
+            "org_id": intg.org_id,
+            "is_active": is_enabled,
+            "connection_status": connection_status,
+            "health_status": health_status,
+            "attention_reasons": attention_reasons,
+            "api_key_status": api_key_status,
+            "webhook_status": webhook_status,
+            "created_at": _ai_iso(intg.created_at),
+            "updated_at": _ai_iso(intg.updated_at),
+            "last_activity": last_activity,
+            "last_successful_api_request": last_api_request,
+            "last_successful_webhook_delivery": last_webhook_success,
+            "failed_delivery_count": failed_or_retrying,
+            "terminal_failure_count": terminal_failures,
+            "retrying_delivery_count": retrying_count,
+            "credentials": {
+                "active_count": len(active_creds),
+                "revoked_count": len(creds) - len(active_creds),
+                "total_count": len(creds),
+                "items": cred_dicts,
+            },
+            "webhook": {
+                "configured": bool(endpoint_dicts),
+                "endpoint_id": webhook_primary["id"] if webhook_primary else None,
+                "url": webhook_primary["url"] if webhook_primary else None,
+                "is_enabled": bool(webhook_primary["is_enabled"]) if webhook_primary else False,
+                "subscribed_events": webhook_primary["subscribed_events"] if webhook_primary else [],
+                "secret_prefix": webhook_primary["secret_prefix"] if webhook_primary else None,
+                "last_verified_at": webhook_primary["last_verified_at"] if webhook_primary else None,
+                "updated_at": webhook_primary["updated_at"] if webhook_primary else None,
+                "status": webhook_status,
+                "endpoints": endpoint_dicts,
+            },
+            "deliveries": {
+                "total_count": sum(d_status_counts.values()),
+                "status_counts": d_status_counts,
+                "failed_count": failed_or_retrying,
+                "terminal_failure_count": terminal_failures,
+                "retrying_count": retrying_count,
+                "retry_attempts_total": retry_attempts_total,
+                "recent": [_ai_delivery_dict(d) for d in recent_deliveries.get(intg.id, [])],
+            },
+            "scheduled_jobs": {
+                "total_count": sum(sched_counts.values()),
+                "pending_count": sched_pending,
+                "processing_count": int(sched_counts.get("processing", 0)),
+                "dispatched_count": int(sched_counts.get("dispatched", 0)),
+                "cancelled_count": int(sched_counts.get("cancelled", 0)),
+                "failed_count": sched_failed,
+                "retry_attempts_total": int(job_retry_attempts.get(intg.id, 0)),
+                "status_counts": sched_counts,
+                "recent": [_ai_job_dict(j) for j in recent_jobs.get(intg.id, [])],
+            },
+        }
+        rows.append(row)
+
+    filtered = []
+    provider_norm = (provider or "").strip().lower()
+    org_norm = (org_id or "").strip()
+    q_norm = (q or "").strip().lower()
+    for row in rows:
+        if status_norm != "all":
+            if status_norm in {"connected", "disconnected", "disabled"}:
+                if row["connection_status"] != status_norm:
+                    continue
+            elif row["health_status"] != status_norm:
+                continue
+        if provider_norm and str(row["integration_identifier"] or "").lower() != provider_norm:
+            continue
+        if org_norm and str(row["org_id"] or "") != org_norm:
+            continue
+        if q_norm:
+            haystack = " ".join([
+                str(row["builder_name"] or ""),
+                str(row["display_name"] or ""),
+                str(row["integration_identifier"] or ""),
+                str(row["integration_id"] or ""),
+            ]).lower()
+            if q_norm not in haystack:
+                continue
+        filtered.append(row)
+
+    summary = {
+        "total": len(filtered),
+        "total_configured": len(rows),
+        "connected": sum(1 for r in filtered if r["connection_status"] == "connected"),
+        "disconnected": sum(1 for r in filtered if r["connection_status"] == "disconnected"),
+        "disabled": sum(1 for r in filtered if r["connection_status"] == "disabled"),
+        "attention": sum(1 for r in filtered if r["health_status"] == "attention"),
+        "healthy": sum(1 for r in filtered if r["health_status"] == "healthy"),
+        "terminal_delivery_failures": sum(r["terminal_failure_count"] for r in filtered),
+        "retrying_deliveries": sum(r["retrying_delivery_count"] for r in filtered),
+        "scheduled_jobs_failed": sum(r["scheduled_jobs"]["failed_count"] for r in filtered),
+        "scheduled_jobs_pending": sum(r["scheduled_jobs"]["pending_count"] for r in filtered),
+        "notifications_failed": int(notif_status_counts.get("failed", 0)),
+    }
+
+    log_audit_event(
+        db,
+        "ADMIN_INTEGRATIONS_VIEWED",
+        "integration",
+        "overview",
+        user=user,
+        details={
+            "integrations_count": len(filtered),
+            "filters": {
+                "status": status_norm,
+                "provider": provider_norm or None,
+                "org_id": org_norm or None,
+                "q": q_norm or None,
+            },
+        },
+    )
+
+    return {
+        "integrations": filtered,
+        "filters_applied": {
+            "status": status_norm,
+            "provider": provider_norm or None,
+            "org_id": org_norm or None,
+            "q": q_norm or None,
+        },
+        "summary": summary,
+        "notifications": {
+            "status_counts": notif_status_counts,
+            "recent": [
+                {
+                    "id": n.id,
+                    "channel": n.channel,
+                    "template_name": n.template_name,
+                    "status": n.status,
+                    "recipient_masked": _ai_mask_recipient(n.recipient),
+                    "created_at": _ai_iso(n.created_at),
+                }
+                for n in notif_recent
+            ],
+        },
+    }
+
+
+@router.post("/integrations/{integration_id}/disable")
+def admin_disable_integration(
+    integration_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Contain a compromised integration: disables inbound API access and all
+    of its webhook endpoints. Outbound delivery stops immediately."""
+    intg = _admin_get_integration_or_404(db, integration_id)
+    intg.is_enabled = False
+    endpoints = db.query(WebhookEndpoint).filter(WebhookEndpoint.integration_id == intg.id).all()
+    disabled_endpoints = 0
+    for ep in endpoints:
+        if ep.is_enabled:
+            ep.is_enabled = False
+            disabled_endpoints += 1
+    db.commit()
+    reason = (req.reason.strip()[:300] if req and req.reason else None)
+    log_audit_event(
+        db,
+        "ADMIN_INTEGRATION_DISABLED",
+        "integration",
+        intg.id,
+        user=user,
+        org_id=intg.org_id,
+        details={"reason": reason, "webhook_endpoints_disabled": disabled_endpoints},
+    )
+    return {
+        "status": "success",
+        "integration_id": intg.id,
+        "is_enabled": False,
+        "webhook_endpoints_disabled": disabled_endpoints,
+    }
+
+
+@router.post("/integrations/{integration_id}/enable")
+def admin_enable_integration(
+    integration_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Re-enable a previously disabled integration. Webhook endpoints stay
+    disabled until explicitly re-enabled or reconfigured by the builder."""
+    intg = _admin_get_integration_or_404(db, integration_id)
+    intg.is_enabled = True
+    db.commit()
+    reason = (req.reason.strip()[:300] if req and req.reason else None)
+    log_audit_event(
+        db,
+        "ADMIN_INTEGRATION_ENABLED",
+        "integration",
+        intg.id,
+        user=user,
+        org_id=intg.org_id,
+        details={"reason": reason},
+    )
+    return {"status": "success", "integration_id": intg.id, "is_enabled": True}
+
+
+@router.post("/integrations/{integration_id}/credentials/{credential_id}/revoke")
+def admin_revoke_integration_credential(
+    integration_id: str,
+    credential_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Revoke one API credential belonging to the integration. Never returns
+    the key plaintext, hash or encrypted copy."""
+    intg = _admin_get_integration_or_404(db, integration_id)
+    cred = db.query(IntegrationCredential).filter(IntegrationCredential.id == credential_id).first()
+    if not cred or not _ai_credential_matches(cred, intg):
+        raise HTTPException(status_code=404, detail="Credential not found for this integration")
+    already_revoked = (not bool(cred.is_active)) or cred.revoked_at is not None
+    if not already_revoked:
+        cred.is_active = False
+        cred.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+        reason = (req.reason.strip()[:300] if req and req.reason else None)
+        log_audit_event(
+            db,
+            "ADMIN_INTEGRATION_CREDENTIAL_REVOKED",
+            "integration_credential",
+            cred.id,
+            user=user,
+            org_id=intg.org_id,
+            details={
+                "integration_id": intg.id,
+                "key_label": cred.key_label,
+                "key_prefix": cred.key_prefix,
+                "reason": reason,
+            },
+        )
+    meta = _ai_credential_dict(cred)
+    meta["status"] = "revoked"
+    meta["is_active"] = False
+    return {
+        "status": "success",
+        "integration_id": intg.id,
+        "already_revoked": already_revoked,
+        "credential": meta,
+    }
+
+
+@router.post("/integrations/{integration_id}/credentials/revoke-all")
+def admin_revoke_all_integration_credentials(
+    integration_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Bulk-revoke every active API credential for a compromised integration."""
+    intg = _admin_get_integration_or_404(db, integration_id)
+    creds = db.query(IntegrationCredential).filter(IntegrationCredential.is_active == True).all()
+    targets = [c for c in creds if _ai_credential_matches(c, intg) and c.revoked_at is None]
+    now_utc = datetime.now(timezone.utc)
+    for c in targets:
+        c.is_active = False
+        c.revoked_at = now_utc
+    if targets:
+        db.commit()
+        reason = (req.reason.strip()[:300] if req and req.reason else None)
+        log_audit_event(
+            db,
+            "ADMIN_INTEGRATION_CREDENTIALS_REVOKED_ALL",
+            "integration",
+            intg.id,
+            user=user,
+            org_id=intg.org_id,
+            details={
+                "revoked_count": len(targets),
+                "credential_ids": [c.id for c in targets],
+                "reason": reason,
+            },
+        )
+    return {
+        "status": "success",
+        "integration_id": intg.id,
+        "revoked_count": len(targets),
+        "credentials": [_ai_credential_dict(c) for c in targets],
+    }
+
+
+@router.post("/integrations/{integration_id}/webhooks/{endpoint_id}/disable")
+def admin_disable_integration_webhook(
+    integration_id: str,
+    endpoint_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    intg = _admin_get_integration_or_404(db, integration_id)
+    ep = (
+        db.query(WebhookEndpoint)
+        .filter(WebhookEndpoint.id == endpoint_id, WebhookEndpoint.integration_id == intg.id)
+        .first()
+    )
+    if not ep:
+        raise HTTPException(status_code=404, detail="Webhook endpoint not found for this integration")
+    ep.is_enabled = False
+    db.commit()
+    reason = (req.reason.strip()[:300] if req and req.reason else None)
+    log_audit_event(
+        db,
+        "ADMIN_INTEGRATION_WEBHOOK_DISABLED",
+        "webhook_endpoint",
+        ep.id,
+        user=user,
+        org_id=intg.org_id,
+        details={"integration_id": intg.id, "reason": reason},
+    )
+    return {"status": "success", "integration_id": intg.id, "endpoint_id": ep.id, "is_enabled": False}
+
+
+@router.post("/integrations/{integration_id}/webhooks/{endpoint_id}/enable")
+def admin_enable_integration_webhook(
+    integration_id: str,
+    endpoint_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    intg = _admin_get_integration_or_404(db, integration_id)
+    ep = (
+        db.query(WebhookEndpoint)
+        .filter(WebhookEndpoint.id == endpoint_id, WebhookEndpoint.integration_id == intg.id)
+        .first()
+    )
+    if not ep:
+        raise HTTPException(status_code=404, detail="Webhook endpoint not found for this integration")
+    ep.is_enabled = True
+    db.commit()
+    reason = (req.reason.strip()[:300] if req and req.reason else None)
+    log_audit_event(
+        db,
+        "ADMIN_INTEGRATION_WEBHOOK_ENABLED",
+        "webhook_endpoint",
+        ep.id,
+        user=user,
+        org_id=intg.org_id,
+        details={"integration_id": intg.id, "reason": reason},
+    )
+    return {"status": "success", "integration_id": intg.id, "endpoint_id": ep.id, "is_enabled": True}
