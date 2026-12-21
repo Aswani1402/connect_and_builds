@@ -702,12 +702,23 @@ def test_pg_digest_outbox_delivery_gates_checkpoint_and_dispatch_skips_supersede
         _cleanup_fixture(Session, fx["org_id"])
 
 
-def test_pg_migration_0036_head_and_identifier_lengths():
+def test_pg_single_alembic_head_and_0036_identifier_lengths_compatible():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    cfg = Config(os.path.join(repo_root, "packages", "db", "alembic.ini"))
+    cfg.set_main_option("script_location", os.path.join(repo_root, "packages", "db", "alembic"))
+    script = ScriptDirectory.from_config(cfg)
+    heads = script.get_heads()
+    assert len(heads) == 1
+    assert script.get_revision("0036_digest_id_lengths") is not None
+
     engine, Session = _make_pg_sessions()
     try:
         with engine.connect() as conn:
             head = conn.execute(text("select version_num from alembic_version")).scalar()
-            assert head == "0038_catalogue_upload_workflow"
+            assert head == heads[0]
             rows = conn.execute(text(
                 "select table_name, column_name, character_maximum_length "
                 "from information_schema.columns "

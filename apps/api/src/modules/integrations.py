@@ -1428,8 +1428,17 @@ def revise_integration_rfq(
 
 
 def _digest_iso_dt(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except Exception:
+            return value
     try:
-        return value.isoformat() if value is not None else None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.isoformat(timespec="microseconds")
     except Exception:
         return None
 
@@ -1678,6 +1687,10 @@ def extend_rfq_collection(
         raise HTTPException(status_code=409, detail="Request key already used for a different RFQ or organization")
     elif outcome != "extended":
         raise HTTPException(status_code=500, detail=f"Unexpected outcome: {outcome}")
+
+    for _deadline_key in ("previous_deadline", "collection_deadline", "collection_original_deadline"):
+        if _deadline_key in result:
+            result[_deadline_key] = _digest_iso_dt(result[_deadline_key])
 
     rfq = db.query(RFQ).filter(RFQ.org_id == org_id, or_(RFQ.id == rfq_ref, RFQ.rfq_number == rfq_ref)).first()
     req_obj = db.query(Requirement).filter(Requirement.id == rfq.requirement_id).first() if rfq else None
