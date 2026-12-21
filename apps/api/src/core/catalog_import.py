@@ -27,6 +27,86 @@ MAX_SST_ITEMS = 50_000
 MAX_SST_CHARS = 2_000_000
 ALLOWED_EXTENSIONS = {"csv", "xlsx", "xls", "pdf"}
 ALLOWED_AVAIL = {"in_stock", "made_to_order", "limited", "out_of_stock"}
+MAX_FIELD_LENGTHS = {
+    "product_name": 255,
+    "category_name": 255,
+    "subcategory_name": 255,
+    "material_type": 255,
+    "model_name": 255,
+    "brand": 150,
+    "vendor_name": 255,
+    "sku_code": 120,
+    "unit": 50,
+    "description": 5000,
+    "specification": 10000,
+    "source_document": 500,
+    "source_row_ref": 100,
+}
+ALLOWED_MIME_TYPES = {
+    "csv": {
+        "text/csv", "text/plain", "application/csv", "application/vnd.ms-excel",
+        "application/octet-stream", "",
+    },
+    "xlsx": {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/zip", "application/octet-stream", "",
+    },
+    "xls": {
+        "application/vnd.ms-excel", "application/x-ms-excel", "application/x-excel",
+        "application/vnd.sealed.xls", "text/xml", "application/xml", "text/plain",
+        "application/octet-stream", "",
+    },
+    "pdf": {"application/pdf", "application/x-pdf", "application/octet-stream", ""},
+}
+UNSAFE_XLSX_MEMBERS = {
+    "xl/vbaproject.bin",
+    "xl/macrosheets/sheet1.xml",
+}
+OCR_MESSAGE_NO_ENGINE = (
+    "PDF contains no extractable text. It appears to be a scanned or image-only PDF; "
+    "OCR is not available on this server, so upload CSV/XLS/XLSX or a text-based PDF."
+)
+
+
+def validate_upload_mime(ext: str, content_type: Optional[str]) -> None:
+    """Validate declared MIME type against the extension; empty is allowed for JSON API uploads."""
+    normalized = (content_type or "").split(";", 1)[0].strip().lower()
+    allowed = ALLOWED_MIME_TYPES.get(ext)
+    if allowed is None:
+        return
+    if normalized not in allowed:
+        raise CatalogImportError(
+            f"File MIME type '{normalized}' does not match the '.{ext}' extension.",
+            400,
+        )
+
+
+def _check_content_signature(ext: str, data: bytes) -> None:
+    head = data[:16]
+    if ext == "csv":
+        if head.startswith((b"PK\x03\x04", b"%PDF-", b"\xd0\xcf\x11\xe0")):
+            raise CatalogImportError("CSV file content does not match its extension.", 400)
+        if b"\x00" in data[:4096]:
+            raise CatalogImportError("Malformed CSV file: contains binary NUL bytes.", 400)
+    elif ext == "xlsx":
+        if not data.startswith(b"PK\x03\x04"):
+            raise CatalogImportError("Invalid XLSX file signature.", 400)
+    elif ext == "pdf":
+        if not data.lstrip().startswith(b"%PDF-"):
+            raise CatalogImportError("Invalid PDF file signature.", 400)
+    elif ext == "xls":
+        stripped = data.lstrip()
+        if not (stripped.startswith(b"<?xml") or stripped.startswith(b"<Workbook") or data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")):
+            raise CatalogImportError("Invalid XLS file signature.", 400)
+
+
+def _has_control_chars(text: str) -> bool:
+    return any(ord(ch) < 32 and ch not in "\t\n\r" for ch in text)
+
+
+def _formula_like(value: str) -> bool:
+    stripped = str(value or "").lstrip()
+    return bool(stripped) and stripped[0] in {"=", "+", "-", "@"} and not re.fullmatch(r"-\d+(\.\d+)?", stripped)
 
 
 class CatalogImportError(ValueError):
@@ -49,10 +129,41 @@ def _norm_header(h: str) -> str:
         "brand": "brand",
         "make": "brand",
         "manufacturer": "brand",
+        "manufacturer_name": "brand",
         "specification": "specification",
+        "specifications": "specifications",
         "spec": "specification",
         "specs": "specification",
-        "description": "specification",
+        "description": "description",
+        "product_description": "description",
+        "category": "category_name",
+        "category_name": "category_name",
+        "subcategory": "subcategory_name",
+        "sub_category": "subcategory_name",
+        "subcategory_name": "subcategory_name",
+        "material_type": "material_type",
+        "product_type": "material_type",
+        "model": "model_name",
+        "model_name": "model_name",
+        "model_number": "model_name",
+        "model_no": "model_name",
+        "product_model": "model_name",
+        "sku": "sku_code",
+        "sku_code": "sku_code",
+        "product_code": "sku_code",
+        "product_sku": "sku_code",
+        "item_code": "sku_code",
+        "supplier": "vendor_name",
+        "supplier_name": "vendor_name",
+        "vendor": "vendor_name",
+        "vendor_name": "vendor_name",
+        "source_document": "source_document",
+        "source_file": "source_document",
+        "source_page": "source_page",
+        "page": "source_page",
+        "source_row": "source_row_ref",
+        "source_row_ref": "source_row_ref",
+        "row_ref": "source_row_ref",
         "unit": "unit",
         "uom": "unit",
         "price": "unit_price",
@@ -96,7 +207,8 @@ def _reject_xml_dtd(xml_bytes: bytes) -> None:
 def _rows_to_dicts(matrix: List[List[str]]) -> List[Dict[str, str]]:
     _enforce_matrix_limits(len(matrix), max((len(r) for r in matrix), default=0), sum(len(r) for r in matrix))
     clean: List[List[str]] = []
-    for r in matrix:
+    row_numbers: List[int] = []
+    for original_idx, r in enumerate(matrix, start=1):
         if len(r) > MAX_SHEET_COLS:
             raise CatalogImportError("Worksheet exceeds the maximum supported column limit.", 422)
         row_clean = []
@@ -107,6 +219,7 @@ def _rows_to_dicts(matrix: List[List[str]]) -> List[Dict[str, str]]:
             row_clean.append(text)
         if any(row_clean):
             clean.append(row_clean)
+            row_numbers.append(original_idx)
     if len(clean) > MAX_IMPORT_ROWS + 1:
         raise CatalogImportError(f"Uploaded file exceeds maximum allowed rows ({MAX_IMPORT_ROWS}).", 422)
     if len(clean) < 2:
@@ -118,11 +231,17 @@ def _rows_to_dicts(matrix: List[List[str]]) -> List[Dict[str, str]]:
             422,
         )
     out: List[Dict[str, str]] = []
-    for row in clean[1 : MAX_IMPORT_ROWS + 1]:
+    for data_idx, row in enumerate(clean[1 : MAX_IMPORT_ROWS + 1], start=1):
         d: Dict[str, str] = {}
+        warnings: List[str] = []
         for idx, val in enumerate(row):
             if idx < len(headers) and headers[idx]:
                 d[headers[idx]] = val
+                if _formula_like(val) and headers[idx] not in {"unit_price", "min_order_qty"}:
+                    warnings.append(f"Formula-like text in column '{headers[idx]}' treated as literal text.")
+        d["_source_row_ref"] = str(row_numbers[data_idx] if data_idx < len(row_numbers) else data_idx + 1)
+        if warnings:
+            d["_extraction_warnings"] = json.dumps(sorted(set(warnings)))
         out.append(d)
     return out
 
@@ -183,6 +302,23 @@ def _parse_xlsx_bytes(data: bytes) -> List[Dict[str, str]]:
                 return content
 
             names = set(zf.namelist())
+            lowered_names = {n.lower() for n in names}
+            if any(name in lowered_names for name in UNSAFE_XLSX_MEMBERS) or any(
+                n.endswith("vbaproject.bin") for n in lowered_names
+            ):
+                raise CatalogImportError("Macro-enabled spreadsheets are not permitted; upload a plain XLSX/CSV.", 400)
+            if any(n.startswith("xl/externallinks/") for n in lowered_names):
+                raise CatalogImportError("XLSX workbooks with external links are not permitted.", 400)
+            external_targets = [n for n in names if n.endswith(".rels")]
+            for rel_name in external_targets:
+                try:
+                    rel_bytes = read_entry(rel_name, 512 * 1024)
+                except CatalogImportError:
+                    raise
+                _reject_xml_dtd(rel_bytes)
+                rel_text = rel_bytes.decode("utf-8", errors="ignore")
+                if 'TargetMode="External"' in rel_text or "TargetMode='External'" in rel_text:
+                    raise CatalogImportError("XLSX workbooks with external relationships are not permitted.", 400)
             sheet_name = None
             for candidate in ("xl/worksheets/sheet1.xml",):
                 if candidate in names:
@@ -509,67 +645,276 @@ def _extract_pdf_text_lines(data: bytes) -> List[str]:
     return lines
 
 
-def _parse_pdf_bytes(data: bytes) -> List[Dict[str, str]]:
-    lines = _extract_pdf_text_lines(data)
-    if not lines:
-        raise CatalogImportError(
-            "PDF contains no extractable text (scanned or image-only PDFs require CSV/XLSX upload).",
-            422,
-        )
-    # Try delimited rows first (comma, pipe, tab, or multi-space columns)
+def _fitz_available():
+    try:
+        import fitz  # type: ignore
+        return fitz
+    except Exception:
+        return None
+
+
+def _ocr_engine_available() -> bool:
+    try:
+        import pytesseract  # type: ignore
+        pytesseract.get_tesseract_version()
+        return True
+    except Exception:
+        return False
+
+
+def _extract_pdf_pages_fitz(data: bytes) -> Tuple[List[Tuple[int, str]], bool]:
+    """Return [(page_number, page_text)] using PyMuPDF when the PDF is readable."""
+    fitz = _fitz_available()
+    if fitz is None:
+        return [], False
+    try:
+        doc = fitz.open(stream=data, filetype="pdf")
+    except Exception:
+        return [], False
+    pages: List[Tuple[int, str]] = []
+    try:
+        if getattr(doc, "is_encrypted", False):
+            raise CatalogImportError("Encrypted PDFs cannot be imported.", 422)
+        if doc.page_count > 100:
+            raise CatalogImportError("PDF contains too many pages (maximum 100).", 422)
+        for idx in range(doc.page_count):
+            page = doc.load_page(idx)
+            text = page.get_text("text") or ""
+            pages.append((idx + 1, text))
+    finally:
+        try:
+            doc.close()
+        except Exception:
+            pass
+    return pages, True
+
+
+def _ocr_pdf_pages_fitz(data: bytes) -> Tuple[List[Tuple[int, str]], bool]:
+    fitz = _fitz_available()
+    if fitz is None or not _ocr_engine_available():
+        return [], False
+    import pytesseract  # type: ignore
+    from PIL import Image  # type: ignore
+    try:
+        doc = fitz.open(stream=data, filetype="pdf")
+    except Exception:
+        return [], False
+    pages: List[Tuple[int, str]] = []
+    try:
+        if doc.page_count > 25:
+            raise CatalogImportError("Scanned PDF contains too many pages for OCR (maximum 25).", 422)
+        for idx in range(doc.page_count):
+            page = doc.load_page(idx)
+            pix = page.get_pixmap(dpi=200)
+            img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            text = pytesseract.image_to_string(img) or ""
+            pages.append((idx + 1, text))
+    finally:
+        try:
+            doc.close()
+        except Exception:
+            pass
+    return pages, True
+
+
+def _pdf_text_to_rows(
+    pages: List[Tuple[int, str]],
+    *,
+    confidence: str,
+    requires_manual_correction: bool,
+    extra_warnings: Optional[List[str]] = None,
+) -> List[Dict[str, str]]:
     matrix: List[List[str]] = []
-    for line in lines:
-        if "|" in line:
-            matrix.append([c.strip() for c in line.split("|")])
-        elif "\t" in line:
-            matrix.append([c.strip() for c in line.split("\t")])
-        elif "," in line:
-            matrix.append(next(csv.reader([line])))
-        else:
-            cols = re.split(r"\s{2,}", line.strip())
-            if len(cols) >= 2:
-                matrix.append(cols)
+    matrix_pages: List[int] = []
+    for page_no, page_text in pages:
+        for raw_line in (page_text or "").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            parsed: Optional[List[str]] = None
+            if "|" in line:
+                parsed = [c.strip() for c in line.split("|")]
+            elif "\t" in line:
+                parsed = [c.strip() for c in line.split("\t")]
+            elif "," in line:
+                try:
+                    parsed = next(csv.reader([line]))
+                except Exception:
+                    parsed = line.split(",")
+            else:
+                cols = re.split(r"\s{2,}", line)
+                if len(cols) >= 2:
+                    parsed = cols
+            if parsed:
+                matrix.append(parsed)
+                matrix_pages.append(page_no)
     if not matrix:
         raise CatalogImportError("PDF text could not be parsed into tabular product rows.", 422)
-    return _rows_to_dicts(matrix)
+    rows = _rows_to_dicts(matrix)
+    warnings = list(extra_warnings or [])
+    for idx, row in enumerate(rows):
+        matrix_idx = idx + 1
+        page_no = matrix_pages[matrix_idx] if matrix_idx < len(matrix_pages) else 1
+        row["_source_page"] = str(page_no)
+        row["_extraction_confidence"] = confidence
+        if requires_manual_correction:
+            row["_requires_manual_correction"] = "true"
+        row_warn = list(warnings)
+        if row.get("_extraction_warnings"):
+            try:
+                row_warn.extend(json.loads(row["_extraction_warnings"]))
+            except Exception:
+                pass
+        if row_warn:
+            row["_extraction_warnings"] = json.dumps(sorted(set(row_warn)))
+    return rows
 
 
-def parse_uploaded_catalog_file(filename: str, data: bytes) -> Tuple[str, List[Dict[str, str]]]:
+def _parse_pdf_bytes(data: bytes) -> List[Dict[str, str]]:
+    lines = _extract_pdf_text_lines(data)
+    if lines:
+        return _pdf_text_to_rows(
+            [(1, "\n".join(lines))],
+            confidence="high",
+            requires_manual_correction=False,
+        )
+
+    pages, opened = _extract_pdf_pages_fitz(data)
+    if opened:
+        combined_text = "\n".join(text for _, text in pages)
+        if combined_text.strip():
+            return _pdf_text_to_rows(
+                pages,
+                confidence="high",
+                requires_manual_correction=False,
+            )
+        ocr_pages, ocr_ok = _ocr_pdf_pages_fitz(data)
+        if not ocr_ok:
+            raise CatalogImportError(OCR_MESSAGE_NO_ENGINE, 422)
+        combined_ocr = "\n".join(text for _, text in ocr_pages)
+        if not combined_ocr.strip():
+            raise CatalogImportError(
+                "Scanned PDF OCR produced no readable text. Upload a clearer scan or CSV/XLSX.",
+                422,
+            )
+        return _pdf_text_to_rows(
+            ocr_pages,
+            confidence="low",
+            requires_manual_correction=True,
+            extra_warnings=["OCR extraction is low confidence; verify every field before submission."],
+        )
+
+    raise CatalogImportError(OCR_MESSAGE_NO_ENGINE, 422)
+
+
+def parse_uploaded_catalog_file(
+    filename: str,
+    data: bytes,
+    content_type: Optional[str] = None,
+) -> Tuple[str, List[Dict[str, str]]]:
     if not filename or "." not in filename:
         raise CatalogImportError("Filename must include a valid extension (.csv, .xlsx, .xls, .pdf).", 400)
     ext = filename.rsplit(".", 1)[-1].strip().lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise CatalogImportError(f"Unsupported file type '.{ext}'. Allowed: CSV, XLSX, XLS, PDF.", 400)
+    validate_upload_mime(ext, content_type)
     if not data or len(data) == 0:
         raise CatalogImportError("Uploaded file is empty.", 400)
     if len(data) > MAX_IMPORT_BYTES:
         raise CatalogImportError(f"File exceeds maximum allowed size of {MAX_IMPORT_BYTES // (1024 * 1024)} MB.", 413)
+    _check_content_signature(ext, data)
 
     try:
         if ext == "csv":
-            return ext, _parse_csv_bytes(data)
-        if ext == "xlsx":
-            return ext, _parse_xlsx_bytes(data)
-        if ext == "xls":
-            return ext, _parse_xls_bytes(data)
-        return ext, _parse_pdf_bytes(data)
+            rows = _parse_csv_bytes(data)
+        elif ext == "xlsx":
+            rows = _parse_xlsx_bytes(data)
+        elif ext == "xls":
+            rows = _parse_xls_bytes(data)
+        else:
+            rows = _parse_pdf_bytes(data)
     except CatalogImportError:
         raise
     except Exception:
         raise CatalogImportError("Could not safely parse the uploaded file.", 422)
 
+    document_ref = str(filename)[:500]
+    for idx, row in enumerate(rows, start=2):
+        row.setdefault("_source_document", document_ref)
+        row.setdefault("_source_row_ref", str(idx))
+        row.setdefault("_extraction_confidence", "high")
+    return ext, rows
 
-def validate_and_normalize_import_row(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
-    errors: List[str] = []
-    product_name = str(raw.get("product_name") or "").strip()
+
+def validate_row_detailed(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Validate and normalize one extracted row. Returns (normalized, error_details)."""
+    details: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+
+    def add_error(field: str, code: str, message: str) -> None:
+        details.append({"field": field, "code": code, "message": message, "severity": "error"})
+
+    def clean_text(key: str, label: Optional[str] = None) -> Optional[str]:
+        value = raw.get(key)
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        if _has_control_chars(text):
+            add_error(key, "invalid_characters", f"{label or key} contains unsupported control characters")
+            text = "".join(ch for ch in text if ord(ch) >= 32 or ch in "\t\n\r").strip()
+        max_len = MAX_FIELD_LENGTHS.get(key)
+        if max_len and len(text) > max_len:
+            add_error(key, "too_long", f"{key} exceeds {max_len} characters")
+        return text or None
+
+    product_name = clean_text("product_name") or ""
     if not product_name:
-        errors.append("Missing product_name")
-    elif len(product_name) > 255:
-        errors.append("product_name exceeds 255 characters")
+        add_error("product_name", "required", "Missing product_name")
 
-    brand = str(raw.get("brand") or "").strip() or None
-    specification = str(raw.get("specification") or "").strip() or None
-    unit = str(raw.get("unit") or "").strip() or "Unit"
+    brand = clean_text("brand")
+    category_name = clean_text("category_name")
+    subcategory_name = clean_text("subcategory_name")
+    material_type = clean_text("material_type")
+    model_name = clean_text("model_name")
+    sku_code = clean_text("sku_code")
+    description = clean_text("description")
+    specification = clean_text("specification")
+    specifications_raw = raw.get("specifications")
+    specifications_json: Optional[str] = None
+    if isinstance(specifications_raw, (dict, list)):
+        specifications_json = json.dumps(specifications_raw, ensure_ascii=False)
+    elif isinstance(specifications_raw, str) and specifications_raw.strip():
+        try:
+            parsed_spec = json.loads(specifications_raw)
+            if isinstance(parsed_spec, (dict, list)):
+                specifications_json = json.dumps(parsed_spec, ensure_ascii=False)
+            else:
+                warnings.append("specifications column is not a JSON object/list; kept as text specification.")
+                if not specification:
+                    specification = str(specifications_raw).strip()[:MAX_FIELD_LENGTHS["specification"]]
+        except Exception:
+            warnings.append("specifications column is not JSON; kept as text specification.")
+            if not specification:
+                specification = str(specifications_raw).strip()[:MAX_FIELD_LENGTHS["specification"]]
+    vendor_name = clean_text("vendor_name")
+    unit = clean_text("unit") or "Unit"
+    source_document = clean_text("source_document")
+    if not source_document and raw.get("_source_document") is not None:
+        source_document = str(raw.get("_source_document")).strip()[:MAX_FIELD_LENGTHS["source_document"]] or None
+    source_row_ref = clean_text("source_row_ref")
+    if not source_row_ref and raw.get("_source_row_ref") is not None:
+        source_row_ref = str(raw.get("_source_row_ref")).strip()[:MAX_FIELD_LENGTHS["source_row_ref"]] or None
+
+    if sku_code and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/\- ]{0,119}", sku_code):
+        add_error("sku_code", "invalid_format", "sku_code contains unsupported characters")
+
+    if model_name and not brand:
+        warnings.append("model_name supplied without brand; brand left missing for manual review.")
+    if not specification and description:
+        # Keep description separate; legacy specification remains empty rather than copied.
+        pass
 
     raw_price = str(raw.get("unit_price") or raw.get("unit_price_inr") or "").strip().replace(",", "")
     unit_price_paise: Optional[int] = None
@@ -578,11 +923,13 @@ def validate_and_normalize_import_row(raw: Dict[str, Any]) -> Tuple[Dict[str, An
         try:
             pval = float(cleaned_price)
             if pval < 0:
-                errors.append("unit_price cannot be negative")
+                add_error("unit_price", "negative", "unit_price cannot be negative")
+            elif pval > 1_000_000_000:
+                add_error("unit_price", "too_large", "unit_price exceeds the supported maximum")
             else:
                 unit_price_paise = int(round(pval * 100))
         except ValueError:
-            errors.append(f"Invalid numeric price '{raw_price}'")
+            add_error("unit_price", "invalid_number", f"Invalid numeric price '{raw_price}'")
 
     raw_gst = str(raw.get("gst_rate") or raw.get("gst_rate_bps") or "").strip().replace("%", "")
     gst_rate_bps: Optional[int] = None
@@ -592,20 +939,24 @@ def validate_and_normalize_import_row(raw: Dict[str, Any]) -> Tuple[Dict[str, An
             # Accept percentage (0..28) or bps (e.g. 1800)
             bps = int(round(gval)) if gval >= 100 else int(round(gval * 100))
             if not (0 <= bps <= 2800):
-                errors.append("GST rate must be between 0% and 28%")
+                add_error("gst_rate", "out_of_range", "GST rate must be between 0% and 28%")
             else:
                 gst_rate_bps = bps
         except ValueError:
-            errors.append(f"Invalid GST value '{raw_gst}'")
+            add_error("gst_rate", "invalid_number", f"Invalid GST value '{raw_gst}'")
 
-    raw_gst_inc = str(raw.get("gst_included") or "").strip().lower()
-    gst_included = raw_gst_inc in {"true", "1", "yes", "y", "included"}
+    raw_gst_inc = raw.get("gst_included")
+    if isinstance(raw_gst_inc, bool):
+        gst_included = raw_gst_inc
+    else:
+        gst_inc_text = str(raw_gst_inc or "").strip().lower()
+        gst_included = gst_inc_text in {"true", "1", "yes", "y", "included"}
 
     raw_avail = str(raw.get("availability_status") or "in_stock").strip().lower().replace(" ", "_")
     avail_map = {"available": "in_stock", "instock": "in_stock", "yes": "in_stock", "out": "out_of_stock"}
     avail = avail_map.get(raw_avail, raw_avail)
     if avail not in ALLOWED_AVAIL:
-        errors.append(f"Invalid availability '{raw_avail}'")
+        add_error("availability_status", "invalid_value", f"Invalid availability '{raw_avail}'")
         avail = "in_stock"
 
     raw_moq = str(raw.get("min_order_qty") or "").strip()
@@ -614,11 +965,29 @@ def validate_and_normalize_import_row(raw: Dict[str, Any]) -> Tuple[Dict[str, An
         try:
             mval = int(float(raw_moq))
             if mval < 1:
-                errors.append("min_order_qty must be at least 1")
+                add_error("min_order_qty", "out_of_range", "min_order_qty must be at least 1")
+            elif mval > 10_000_000:
+                add_error("min_order_qty", "too_large", "min_order_qty exceeds the supported maximum")
             else:
                 moq = mval
         except ValueError:
-            errors.append(f"Invalid min_order_qty '{raw_moq}'")
+            add_error("min_order_qty", "invalid_number", f"Invalid min_order_qty '{raw_moq}'")
+
+    raw_page = raw.get("source_page")
+    if (raw_page is None or str(raw_page).strip() == "") and raw.get("_source_page") is not None:
+        raw_page = raw.get("_source_page")
+    source_page: Optional[int] = None
+    if raw_page is not None and str(raw_page).strip():
+        try:
+            source_page = int(float(str(raw_page).strip()))
+            if source_page < 1:
+                add_error("source_page", "out_of_range", "source_page must be a positive integer")
+                source_page = None
+        except ValueError:
+            add_error("source_page", "invalid_number", f"Invalid source_page '{raw_page}'")
+
+    if gst_included and gst_rate_bps is None:
+        warnings.append("gst_included is set but gst_rate is missing.")
 
     raw_locs = raw.get("delivery_locations")
     if isinstance(raw_locs, list):
@@ -626,10 +995,23 @@ def validate_and_normalize_import_row(raw: Dict[str, Any]) -> Tuple[Dict[str, An
     else:
         locs = [x.strip() for x in re.split(r"[;|,]", str(raw_locs or "")) if x.strip()]
 
+    confidence = str(raw.get("_extraction_confidence") or "high").strip().lower()
+    if confidence not in {"high", "medium", "low"}:
+        confidence = "medium"
+    requires_manual = confidence == "low" or str(raw.get("_requires_manual_correction") or "").lower() in {"true", "1", "yes"}
+
     return {
         "product_name": product_name,
-        "brand": brand,
+        "category_name": category_name,
+        "subcategory_name": subcategory_name,
+        "material_type": material_type,
+        "model_name": model_name,
+        "sku_code": sku_code,
+        "description": description,
         "specification": specification,
+        "specifications_json": specifications_json,
+        "brand": brand,
+        "vendor_name": vendor_name,
         "unit": unit,
         "unit_price_paise": unit_price_paise,
         "gst_rate_bps": gst_rate_bps,
@@ -638,4 +1020,15 @@ def validate_and_normalize_import_row(raw: Dict[str, Any]) -> Tuple[Dict[str, An
         "min_order_qty": moq,
         "delivery_locations": json.dumps(locs) if locs else None,
         "material_ref": str(raw.get("material_ref") or "").strip() or None,
-    }, errors
+        "source_document": source_document,
+        "source_page": source_page,
+        "source_row_ref": source_row_ref,
+        "extraction_confidence": confidence,
+        "requires_manual_correction": requires_manual,
+        "validation_warnings": warnings,
+    }, details
+
+
+def validate_and_normalize_import_row(raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
+    normalized, details = validate_row_detailed(raw)
+    return normalized, [d["message"] for d in details]

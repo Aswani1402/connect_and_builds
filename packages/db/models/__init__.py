@@ -13,6 +13,13 @@ from packages.db.models.vendor import (
     VendorMaterialMapping, VendorServiceMapping, VendorProductListing,
     VendorImportBatch, VendorImportRow,
 )
+from packages.db.models.catalogue_workflow import (
+    CatalogueSubmission,
+    CatalogueSubmissionRow,
+    CatalogueApprovalHistory,
+    CatalogueCategoryProposal,
+    CataloguePublicationRecord,
+)
 from packages.db.models.procurement import Project, Requirement, RequirementLineItem, RFQ, RFQLineItem, RFQVendorInvitation, ActiveRFQLineItemClaim
 from packages.db.models.commercial import (
     DocumentCounter, Quote, QuoteLineItem, PurchaseOrder, PurchaseOrderItem,
@@ -71,6 +78,11 @@ __all__ = [
     "VendorProductListing",
     "VendorImportBatch",
     "VendorImportRow",
+    "CatalogueSubmission",
+    "CatalogueSubmissionRow",
+    "CatalogueApprovalHistory",
+    "CatalogueCategoryProposal",
+    "CataloguePublicationRecord",
     "Project",
     "Requirement",
     "RequirementLineItem",

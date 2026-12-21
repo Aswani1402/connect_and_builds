@@ -686,8 +686,9 @@ def list_duplicate_reviews(
 
 
 class ListingReviewRequest(BaseModel):
-    decision: str # approved / approve / rejected / reject
+    decision: str # approved / approve / rejected / reject / request_correction
     notes: Optional[str] = None
+    reason: Optional[str] = None
 
 
 @router.get("/listings")
@@ -750,18 +751,28 @@ def review_admin_product_listing(
         raise HTTPException(status_code=404, detail="Product listing not found")
 
     dec = (req.decision or "").strip().lower()
+    decided_action = dec
     if dec in {"approve", "approved"}:
         next_status = "approved"
+        decided_action = "approved"
     elif dec in {"reject", "rejected"}:
         next_status = "rejected"
+        decided_action = "rejected"
+    elif dec in {"request_correction", "request-correction", "corrections", "correction_requested"}:
+        next_status = "rejected"
+        decided_action = "correction_requested"
     else:
-        raise HTTPException(status_code=400, detail="Decision must be approve/approved or reject/rejected")
+        raise HTTPException(status_code=400, detail="Decision must be approve/approved, reject/rejected or request_correction")
+
+    reason = (req.reason or req.notes or "").strip()
+    if decided_action in {"rejected", "correction_requested"} and not reason:
+        raise HTTPException(status_code=400, detail="A rejection/correction reason is required")
 
     now_utc = datetime.now(timezone.utc)
     pl.listing_status = next_status
     pl.reviewed_by = user.id
     pl.reviewed_at = now_utc
-    pl.review_notes = (req.notes or "").strip() or None
+    pl.review_notes = (req.reason or req.notes or "").strip() or None
 
     if next_status == "approved" and pl.material_id:
         existing_map = (
@@ -798,14 +809,16 @@ def review_admin_product_listing(
         "vendor_product_listing",
         pl.id,
         user=user,
-        details={"decision": next_status, "vendor_id": pl.vendor_id, "material_id": pl.material_id},
+        details={"decision": next_status, "action": decided_action, "reason": reason or None, "vendor_id": pl.vendor_id, "material_id": pl.material_id},
     )
     return {
         "id": pl.id,
         "listing_status": pl.listing_status,
+        "decision": decided_action,
         "reviewed_by": pl.reviewed_by,
         "reviewed_at": pl.reviewed_at.isoformat() if pl.reviewed_at else None,
         "review_notes": pl.review_notes,
+        "rejection_reason": pl.review_notes if next_status == "rejected" else None,
     }
 
 # ---------------------------------------------------------------------------
