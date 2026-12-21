@@ -277,6 +277,11 @@ function createConcurrentMockDb({
     if (q === "select * from quotes where id = $1") {
       return state.quotes.filter((x) => x.id === params[0]);
     }
+    if (q.startsWith("update quotes set submission_outcome = 'unchanged'")) {
+      const x = state.quotes.find((q2) => q2.id === params[0]);
+      if (x) x.submission_outcome = "unchanged";
+      return x ? [{ id: x.id }] : [];
+    }
     if (q.startsWith("select * from quotes where rfq_id = $1 and vendor_id = $2")) {
       const prior = state.quotes
         .filter(
@@ -625,6 +630,7 @@ function createConcurrentMockDb({
           delivery_paise: params[6], total_paise: params[7], valid_until: params[8] || null,
           payment_terms: params[9], delivery_timeline: params[15] || null, notes: params[10],
           submission_fingerprint: fingerprint || null,
+          submission_outcome: params[21] || null,
           created_at: nextIso(), updated_at: nextIso(),
         };
         let updatedInv = invRow;
@@ -670,6 +676,7 @@ function createConcurrentMockDb({
           inv_revoked_at: updatedInv?.revoked_at || null, inv_token_expires_at: updatedInv?.token_expires_at || null,
           quote_id: qRow.id, quote_number: qRow.quote_number,
           payment_terms: qRow.payment_terms, inserted_lines_count: lines.length,
+          submission_outcome: qRow.submission_outcome,
         }];
       });
     }
@@ -1339,7 +1346,7 @@ describe("Neon HTTP read/write classification, transport retries & error fidelit
     assert.equal(activeDb.state.purchase_orders.filter((p) => p.quote_id === qa).length, 1);
   });
 
-  it("TASK 28D: rejects exact duplicate sequential and concurrent quote submissions while allowing revisions", async () => {
+  it("TASK 28D: detects exact duplicate sequential and concurrent quote submissions as unchanged while allowing revisions", async () => {
     activeDb = createConcurrentMockDb();
     const vaTok = serverAuth.signToken({ sub: "usr_va" });
     const vbTok = serverAuth.signToken({ sub: "usr_vb" });
@@ -1352,12 +1359,15 @@ describe("Neon HTTP read/write classification, transport retries & error fidelit
     const quotesAfterFirst = activeDb.state.quotes.length;
     const linesAfterFirst = activeDb.state.quote_line_items.length;
 
-    // Sequential identical submission is rejected as duplicate without new quote/lines or lifecycle reset
+    // Sequential identical submission is detected as unchanged without new quote/lines or lifecycle reset
     const dupA = await callRoute("POST", "/api/v1/procurement/quotes", { token: vaTok, body: bodyA });
-    assert.equal(dupA.status, 409);
-    assert.match(String(dupA.body.detail || ""), /already submitted/i);
+    assert.equal(dupA.status, 200, JSON.stringify(dupA.body));
+    assert.equal(dupA.body.submission_outcome, "unchanged");
+    assert.equal(dupA.body.unchanged, true);
+    assert.equal(dupA.body.quote_id, firstA.body.quote_id);
     assert.equal(activeDb.state.quotes.length, quotesAfterFirst);
     assert.equal(activeDb.state.quote_line_items.length, linesAfterFirst);
+    assert.equal(activeDb.state.quotes.find((q) => q.id === firstA.body.quote_id).submission_outcome, "unchanged");
     assert.equal(invA.status, "quoted");
     assert.equal(invA.first_responded_at, respondedAt);
 
@@ -1375,7 +1385,7 @@ describe("Neon HTTP read/write classification, transport retries & error fidelit
       respondedAt
     );
 
-    // Concurrent identical submissions for the same vendor: exactly one succeeds, the other conflicts cleanly
+    // Concurrent identical submissions for the same vendor: one created and one unchanged, never two rows
     const quotesBeforeB = activeDb.state.quotes.length;
     const linesBeforeB = activeDb.state.quote_line_items.length;
     const bodyB = sampleQuoteBody("rfq_1", 39500);
@@ -1383,10 +1393,13 @@ describe("Neon HTTP read/write classification, transport retries & error fidelit
       callRoute("POST", "/api/v1/procurement/quotes", { token: vbTok, body: bodyB }),
       callRoute("POST", "/api/v1/procurement/quotes", { token: vbTok, body: bodyB }),
     ]);
-    const statuses = [c1.status, c2.status].sort((a, b) => a - b);
-    assert.deepEqual(statuses, [200, 409], JSON.stringify([c1.body, c2.body]));
-    const conflict = c1.status === 409 ? c1 : c2;
-    assert.match(String(conflict.body.detail || ""), /already submitted/i);
+    assert.deepEqual([c1.status, c2.status], [200, 200], JSON.stringify([c1.body, c2.body]));
+    const outcomes = [c1.body.submission_outcome, c2.body.submission_outcome].sort();
+    assert.deepEqual(outcomes, ["created", "unchanged"]);
+    const unchangedB = c1.body.submission_outcome === "unchanged" ? c1 : c2;
+    const createdB = c1.body.submission_outcome === "created" ? c1 : c2;
+    assert.equal(unchangedB.body.unchanged, true);
+    assert.equal(unchangedB.body.quote_id, createdB.body.quote_id);
     assert.equal(activeDb.state.quotes.length, quotesBeforeB + 1);
     assert.equal(activeDb.state.quote_line_items.length, linesBeforeB + 1);
     assert.equal(activeDb.state.quotes.filter((q) => q.rfq_id === "rfq_1" && q.vendor_id === "vnd_b").length, 1);

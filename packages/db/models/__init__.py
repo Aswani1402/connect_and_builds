@@ -20,6 +20,7 @@ from packages.db.models.commercial import (
     DocumentCounter, Quote, QuoteLineItem, PurchaseOrder, PurchaseOrderItem,
     PurchaseOrderApproval, PurchaseOrderRevision,
     GoodsReceiptNote, GoodsReceiptItem, POInvoice, POPayment,
+    PurchaseOrderDelivery, PurchaseOrderDeliveryEvent, PurchaseOrderEvent,
 )
 from packages.db.models.integrations import (
     Integration,
@@ -86,6 +87,9 @@ __all__ = [
     "GoodsReceiptItem",
     "POInvoice",
     "POPayment",
+    "PurchaseOrderDelivery",
+    "PurchaseOrderDeliveryEvent",
+    "PurchaseOrderEvent",
     "Integration",
     "IntegrationCredential",
     "WebhookEndpoint",

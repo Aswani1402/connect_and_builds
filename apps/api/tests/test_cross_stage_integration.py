@@ -309,9 +309,11 @@ class TestCrossStageIntegration:
             quotes = db.query(Quote).filter(Quote.rfq_id == rfq_id).all()
             assert len(quotes) == 4
         
-        # Verify duplicate submission is blocked (exact same content)
+        # Verify duplicate submission is detected as unchanged (exact same content)
         quote_a_dup = client.post("/api/v1/procurement/quotes", json=make_quote_payload(rfq_id, vendor_tokens[vendor_a_id], 37500, 1100))
-        assert quote_a_dup.status_code == 409, quote_a_dup.text
+        assert quote_a_dup.status_code == 200, quote_a_dup.text
+        assert quote_a_dup.json()["submission_outcome"] == "unchanged"
+        assert quote_a_dup.json()["quote_id"] == quote_a_rev_id
         
         # ============================================================
         # Stage 5 (cont): Builder receives updates and digests

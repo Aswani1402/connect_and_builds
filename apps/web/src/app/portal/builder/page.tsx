@@ -8,7 +8,7 @@ import RequirementFormView from "@/components/procurement/RequirementFormView";
 import PurchaseOrderDetailModal from "@/components/procurement/PurchaseOrderDetailModal";
 import VendorInviteLinksPanel from "@/components/procurement/VendorInviteLinksPanel";
 
-type ActiveTab = "overview" | "projects" | "requests" | "rfqs" | "pos";
+type ActiveTab = "overview" | "projects" | "requests" | "rfqs" | "pos" | "history";
 
 interface ProjectItem {
   id: string;
@@ -77,6 +77,14 @@ export default function BuilderPortalPage() {
   const [selectedProject, setSelectedProject] = useState<any>(null);
   const [loadingProjectDetail, setLoadingProjectDetail] = useState<boolean>(false);
   const [selectedPoId, setSelectedPoId] = useState<string | null>(null);
+
+  // Procurement history & audit trail
+  const [historyData, setHistoryData] = useState<any>(null);
+  const [historyLoading, setHistoryLoading] = useState<boolean>(false);
+  const [historyQuery, setHistoryQuery] = useState<string>("");
+  const [historyStatus, setHistoryStatus] = useState<string>("");
+  const [expandedHistoryPoId, setExpandedHistoryPoId] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   // Create Project Form
   const [showCreateProject, setShowCreateProject] = useState<boolean>(false);
@@ -328,6 +336,32 @@ export default function BuilderPortalPage() {
       setLoading(false);
     }
   };
+
+  const loadProcurementHistory = async (jwtToken: string, q: string, status: string) => {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set("limit", "100");
+      if (q.trim()) params.set("q", q.trim());
+      if (status) params.set("status", status);
+      const data: any = await fetchApi(`/procurement/history?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${jwtToken}` },
+      });
+      setHistoryData(data);
+    } catch (err: any) {
+      setHistoryError(err.message || "Could not load procurement history.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "history" && token) {
+      loadProcurementHistory(token, historyQuery, historyStatus);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, token, historyQuery, historyStatus]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -835,6 +869,16 @@ export default function BuilderPortalPage() {
               }`}
             >
               POs ({pos.length})
+            </button>
+            <button
+              onClick={() => setActiveTab("history")}
+              className={`px-3 py-1.5 text-xs font-black uppercase border-2 border-[#2C2624] transition ${
+                activeTab === "history"
+                  ? "bg-[#2C2624] text-white shadow-[2px_2px_0px_#B94D24]"
+                  : "bg-white text-[#2C2624] hover:bg-[#B94D24]"
+              }`}
+            >
+              Procurement History
             </button>
             <Link
               href="/portal/builder/integrations"
@@ -1534,6 +1578,9 @@ export default function BuilderPortalPage() {
                         <span className="text-[10px] font-black uppercase bg-[#B94D24] text-white border border-[#2C2624] px-2 py-0.5">
                           Status: {po.status}
                         </span>
+                        <span className="text-[10px] font-black uppercase bg-[#FFE1C3] text-[#2C2624] border border-[#2C2624] px-2 py-0.5">
+                          Delivery: {String(po.delivery_status || "pending").replace(/_/g, " ")}
+                        </span>
                       </div>
                       <h3 className="text-base font-black uppercase text-[#2C2624] mt-1">
                         Supplier: {po.vendor_name}
@@ -1587,6 +1634,241 @@ export default function BuilderPortalPage() {
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {/* ========================================================
+            TAB 6: PROCUREMENT HISTORY & AUDIT TRAIL
+           ======================================================== */}
+        {activeTab === "history" && (
+          <div className="space-y-6">
+            <div className="border-b-4 border-[#2C2624] pb-4">
+              <h1 className="text-2xl sm:text-3xl font-black uppercase tracking-tight">Procurement History</h1>
+              <p className="text-xs sm:text-sm font-bold uppercase text-[#2C2624]/70 mt-1">
+                RFQ → Vendor → Quotation &amp; Revisions → Award → PO → Delivery → GRN audit trail
+              </p>
+            </div>
+
+            <div className="border-2 border-[#2C2624] bg-white p-4 shadow-[2px_2px_0px_#2C2624] flex flex-wrap items-end gap-3">
+              <label className="flex flex-col gap-1 text-[10px] font-black uppercase">
+                Search
+                <input
+                  type="text"
+                  value={historyQuery}
+                  onChange={(e) => setHistoryQuery(e.target.value)}
+                  placeholder="PO, RFQ, quote, vendor, material, SKU..."
+                  className="p-2 border-2 border-[#2C2624] text-xs font-bold bg-[#FEF7EC] min-w-[240px]"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[10px] font-black uppercase">
+                Status
+                <select
+                  value={historyStatus}
+                  onChange={(e) => setHistoryStatus(e.target.value)}
+                  className="p-2 border-2 border-[#2C2624] text-xs font-bold bg-[#FEF7EC]"
+                >
+                  <option value="">All statuses</option>
+                  <option value="issued">Issued</option>
+                  <option value="acknowledged">Acknowledged</option>
+                  <option value="part_delivered">Part delivered</option>
+                  <option value="delivered">Delivered</option>
+                  <option value="pending_approval">Pending approval</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="cancelled">Cancelled</option>
+                  <option value="confirmed">Delivery confirmed</option>
+                  <option value="processing">Delivery processing</option>
+                  <option value="ready_for_dispatch">Ready for dispatch</option>
+                  <option value="dispatched">Dispatched</option>
+                  <option value="in_transit">In transit</option>
+                  <option value="partially_delivered">Partially delivered</option>
+                  <option value="delivery_issue">Delivery issue</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => loadProcurementHistory(token, historyQuery, historyStatus)}
+                className="px-4 py-2 bg-[#2C2624] text-white text-xs font-black uppercase border-2 border-[#2C2624]"
+              >
+                Refresh
+              </button>
+              {(historyQuery || historyStatus) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryQuery("");
+                    setHistoryStatus("");
+                  }}
+                  className="px-3 py-2 bg-white text-[#2C2624] text-xs font-black uppercase border-2 border-[#2C2624]"
+                >
+                  Clear Filters
+                </button>
+              )}
+              <div className="text-[10px] font-bold uppercase text-[#2C2624]/70">
+                {historyData ? `${historyData.total ?? historyData.count ?? 0} procurement record(s) • read-only audit history` : "Loading..."}
+              </div>
+            </div>
+
+            {historyError && (
+              <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] text-xs font-bold text-[#7D301A]">{historyError}</div>
+            )}
+            {historyLoading && (
+              <div className="p-6 text-center text-xs font-black uppercase">Loading procurement history...</div>
+            )}
+            {!historyLoading && historyData && (historyData.records || []).length === 0 && (
+              <div className="border-4 border-[#2C2624] p-8 text-center bg-white shadow-[4px_4px_0px_#2C2624]">
+                <h3 className="text-lg font-black uppercase">No Procurement Records Found</h3>
+                <p className="text-xs font-bold uppercase text-[#2C2624]/60 mt-1">
+                  Records appear once an RFQ receives quotations and a Purchase Order is issued.
+                </p>
+              </div>
+            )}
+
+            <div className="space-y-4">
+              {(historyData?.records || []).map((rec: any) => {
+                const po = rec.purchase_order || {};
+                const expanded = expandedHistoryPoId === rec.po_id;
+                return (
+                  <div key={rec.po_id} className="border-2 border-[#2C2624] bg-white shadow-[3px_3px_0px_#2C2624] p-4 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-black bg-[#2C2624] text-white px-2 py-0.5">{rec.po_number}</span>
+                          <span className="text-[10px] font-black uppercase bg-[#B94D24] text-white px-2 py-0.5">
+                            PO: {rec.status}
+                          </span>
+                          <span className="text-[10px] font-black uppercase bg-[#FFE1C3] border border-[#2C2624] px-2 py-0.5">
+                            Delivery: {String(rec.delivery_status || "pending").replace(/_/g, " ")}
+                          </span>
+                        </div>
+                        <div className="text-xs font-bold text-[#2C2624]">
+                          Builder: {rec.builder?.name || "—"} • Project: {rec.project?.name || "—"} • Requirement:{" "}
+                          {rec.requirement?.requirement_code || "—"}
+                        </div>
+                        <div className="text-xs font-bold text-[#2C2624]">
+                          RFQ: {rec.rfq?.rfq_number || rec.rfq_number || "—"} • Awarded Quote: {rec.quote_number || "—"} • Vendor:{" "}
+                          {rec.vendor?.name || "—"} ({rec.vendor?.town || "—"})
+                        </div>
+                        <div className="text-[11px] font-bold text-[#2C2624]/75">
+                          Total: <span className="font-mono">{rec.total_inr}</span> • Created:{" "}
+                          {rec.created_at ? String(rec.created_at).slice(0, 10) : "—"}
+                          {rec.vendor_accepted_at ? ` • Vendor accepted ${String(rec.vendor_accepted_at).slice(0, 10)}` : ""}
+                          {rec.vendor_rejected_at
+                            ? ` • Vendor rejected ${String(rec.vendor_rejected_at).slice(0, 10)} (${rec.vendor_rejection_reason || "no reason"})`
+                            : ""}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPoId(rec.po_id)}
+                          className="px-3 py-1.5 bg-[#2C2624] text-white text-[10px] font-black uppercase border-2 border-[#2C2624]"
+                        >
+                          Open PO / Delivery / GRN
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedHistoryPoId(expanded ? null : rec.po_id)}
+                          className="px-3 py-1.5 bg-white text-[#2C2624] text-[10px] font-black uppercase border-2 border-[#2C2624]"
+                        >
+                          {expanded ? "Hide Full History" : "View Full History"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-bold">
+                      <div className="p-2 border border-[#2C2624] bg-[#FEF7EC]">
+                        <div className="font-black uppercase">Quotation Revisions</div>
+                        <div>{(rec.quotes || []).length} preserved</div>
+                      </div>
+                      <div className="p-2 border border-[#2C2624] bg-[#FEF7EC]">
+                        <div className="font-black uppercase">Delivery Updates</div>
+                        <div>{(rec.delivery?.history || []).length} recorded</div>
+                      </div>
+                      <div className="p-2 border border-[#2C2624] bg-[#FEF7EC]">
+                        <div className="font-black uppercase">GRNs</div>
+                        <div>{(rec.grns || []).length} receipt(s)</div>
+                      </div>
+                      <div className="p-2 border border-[#2C2624] bg-[#FEF7EC]">
+                        <div className="font-black uppercase">Invoices / Payments</div>
+                        <div>{(rec.invoices || []).length} / {(rec.payments || []).length}</div>
+                      </div>
+                    </div>
+
+                    {expanded && (
+                      <div className="space-y-3 border-t-2 border-[#2C2624] pt-3">
+                        <div>
+                          <div className="text-[10px] font-black uppercase mb-1">PO Line Items (Catalogue References Preserved)</div>
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-[11px] border border-[#2C2624]">
+                              <thead className="bg-[#2C2624] text-white uppercase text-[9px]">
+                                <tr>
+                                  <th className="p-1 text-left">Material</th>
+                                  <th className="p-1 text-left">Code / Brand / SKU</th>
+                                  <th className="p-1 text-right">Qty</th>
+                                  <th className="p-1 text-right">Unit Price</th>
+                                  <th className="p-1 text-right">Total</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {(po.items || []).map((it: any) => (
+                                  <tr key={it.id} className="border-t border-[#2C2624] font-bold">
+                                    <td className="p-1">{it.material_name}</td>
+                                    <td className="p-1 font-mono text-[10px]">
+                                      {[it.material_code, it.brand, it.sku].filter(Boolean).join(" • ") || "—"}
+                                    </td>
+                                    <td className="p-1 text-right font-mono">{it.quantity} {it.unit}</td>
+                                    <td className="p-1 text-right font-mono">₹{((it.unit_price_paise || 0) / 100).toLocaleString("en-IN")}</td>
+                                    <td className="p-1 text-right font-mono">₹{((it.total_paise || 0) / 100).toLocaleString("en-IN")}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="text-[10px] font-black uppercase mb-1">Quotation &amp; Revision History</div>
+                          <div className="space-y-1">
+                            {(rec.quotes || []).map((qq: any) => (
+                              <div key={qq.id} className="text-[11px] font-bold border-l-2 border-[#2C2624] pl-2">
+                                <span className="font-mono font-black">{qq.quote_number}</span> • Rev {qq.revision_number} •{" "}
+                                <span className="uppercase">{qq.status}</span> • ₹{((qq.total_paise || 0) / 100).toLocaleString("en-IN")}
+                                {qq.vendor_id === rec.vendor_id ? " • Awarded vendor" : ""}
+                                {qq.previous_quote_id ? ` • prev: ${qq.previous_quote_id}` : ""}
+                                {qq.rejection_reason ? ` • Rejected: ${qq.rejection_reason}` : ""}
+                                <span className="font-mono"> • {qq.created_at ? String(qq.created_at).slice(0, 10) : ""}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="text-[10px] font-black uppercase mb-1">Full Procurement Timeline</div>
+                          <div className="space-y-1">
+                            {(rec.timeline || []).map((ev: any, i: number) => (
+                              <div key={`${ev.entity_type}-${ev.entity_id}-${ev.event}-${i}`} className="text-[11px] font-bold border-l-2 border-[#B94D24] pl-2">
+                                <span className="uppercase font-black">{String(ev.event || "").replace(/_/g, " ")}</span>
+                                {ev.status ? ` • ${String(ev.status).replace(/_/g, " ")}` : ""}
+                                {ev.quote_number ? ` • ${ev.quote_number}` : ""}
+                                {ev.grn_number ? ` • GRN ${ev.grn_number}` : ""}
+                                {ev.tracking_ref ? ` • Tracking ${ev.tracking_ref}` : ""}
+                                {ev.amount_paise !== undefined ? ` • ₹${((ev.amount_paise || 0) / 100).toLocaleString("en-IN")}` : ""}
+                                {ev.reason ? ` — ${ev.reason}` : ev.note ? ` — ${ev.note}` : ""}
+                                <span className="font-mono">
+                                  {" "}
+                                  • {ev.at ? new Date(ev.at).toLocaleString("en-IN") : "—"}
+                                </span>
+                                {ev.actor_role ? ` • by ${ev.actor_role}` : ""}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </main>

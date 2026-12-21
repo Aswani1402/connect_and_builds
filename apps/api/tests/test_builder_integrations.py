@@ -201,6 +201,9 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
             json={
                 "rfq_id": rfq_id,
                 "invite_token": ext_token,
+                "business_name": f"Amal Regular Steel Supplier {suf}",
+                "contact_person": f"Vendor Contact {suf}",
+                "contact_phone": "9842100000",
                 "payment_terms": "30 days",
                 "delivery_timeline": "Within 48 hours",
                 "delivery_paise": 50000,
@@ -291,6 +294,9 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
             json={
                 "rfq_id": rfq_v2_id,
                 "invite_token": v2_token,
+                "business_name": f"Amal Regular Steel Supplier {suf}",
+                "contact_person": f"Vendor Contact {suf}",
+                "contact_phone": "9842100000",
                 "payment_terms": "30 days",
                 "delivery_timeline": "Within 24 hours",
                 "delivery_paise": 40000,

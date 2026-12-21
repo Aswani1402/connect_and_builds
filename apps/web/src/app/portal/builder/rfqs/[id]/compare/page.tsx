@@ -151,6 +151,9 @@ export default function CompareQuotesPage() {
   const [awardSuccess, setAwardSuccess] = useState<any>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmAward, setConfirmAward] = useState<any>(null);
+  const [rejectTarget, setRejectTarget] = useState<any>(null);
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState("");
   const [sortMode, setSortMode] = useState<string>("lowest_total");
   const [filterMode, setFilterMode] = useState<string>("all");
 
@@ -224,6 +227,29 @@ export default function CompareQuotesPage() {
       setActionError(err.message || "Purchase Order could not be issued. Please try again.");
     } finally {
       setAwardingId(null);
+    }
+  };
+
+  const performReject = async (quote: any) => {
+    if (!token) {
+      setAuthRequired(true);
+      return;
+    }
+    setRejectingId(quote.quote_id);
+    setActionError(null);
+    try {
+      await fetchApi(`/procurement/quotes/${encodeURIComponent(quote.quote_id)}/reject`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ reason: rejectReason.trim() || null }),
+      });
+      setRejectTarget(null);
+      setRejectReason("");
+      await loadComparison(token);
+    } catch (err: any) {
+      setActionError(err.message || "Quotation could not be rejected. Please try again.");
+    } finally {
+      setRejectingId(null);
     }
   };
 
@@ -513,6 +539,24 @@ export default function CompareQuotesPage() {
                           Awarded
                         </span>
                       )}
+                      {statusOf(q) === "rejected" && (
+                        <span className="inline-block text-[9px] font-black uppercase bg-[#B94D24] text-white px-1.5 py-0.5">
+                          Rejected
+                        </span>
+                      )}
+                      {statusOf(q) === "cancelled" && (
+                        <span className="inline-block text-[9px] font-black uppercase bg-[#2C2624] text-white px-1.5 py-0.5">
+                          Cancelled
+                        </span>
+                      )}
+                      {(q.is_expired || q.effective_status === "expired") && (
+                        <span className="inline-block text-[9px] font-black uppercase bg-[#FFE1C3] text-[#2C2624] px-1.5 py-0.5 border border-[#2C2624]">
+                          Expired
+                        </span>
+                      )}
+                      <span className="inline-block text-[9px] font-black uppercase bg-white text-[#2C2624] px-1.5 py-0.5 border border-[#2C2624]">
+                        Revision {q.revision_number || 1}
+                      </span>
                       {q.is_superseded && (
                         <span
                           className="inline-block text-[9px] font-black uppercase bg-[#FFE1C3] text-[#2C2624] px-1.5 py-0.5 border border-[#2C2624]"
@@ -524,6 +568,27 @@ export default function CompareQuotesPage() {
                       )}
                     </div>
                     <div className="mt-1 font-mono text-[10px] font-bold text-[#2C2624]/80">{q.quote_number}</div>
+                    {q.rejection_reason && (
+                      <div className="mt-1 text-[10px] font-bold text-[#7D301A]">Rejection reason: {q.rejection_reason}</div>
+                    )}
+                    {Array.isArray(data?.revisions_by_vendor?.[q.vendor_id]) &&
+                      data.revisions_by_vendor[q.vendor_id].length > 0 && (
+                        <div className="mt-2 border-t border-[#2C2624]/40 pt-1 space-y-0.5">
+                          <div className="text-[9px] font-black uppercase text-[#2C2624]/70">Revision History</div>
+                          {data.revisions_by_vendor[q.vendor_id].map((rev: any) => (
+                            <div
+                              key={rev.quote_id}
+                              className={`text-[9px] font-bold ${
+                                String(rev.quote_id) === String(q.quote_id) ? "text-[#B94D24]" : "text-[#2C2624]/80"
+                              }`}
+                            >
+                              Rev {rev.revision_number} • {rev.quote_number || rev.quote_id} • {rev.total_inr} •{" "}
+                              {String(rev.status || "—").toUpperCase()}
+                              {rev.rejection_reason ? ` — ${rev.rejection_reason}` : ""}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                   </th>
                 ))}
               </tr>
@@ -653,6 +718,26 @@ export default function CompareQuotesPage() {
                   <td key={q.quote_id} className="px-4 py-3 font-mono text-[#2C2624]">{formatPaise(q.delivery_paise)}</td>
                 ))}
               </tr>
+              <tr>
+                <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Other Charges</td>
+                {displayedMatrix.map((q) => (
+                  <td key={q.quote_id} className="px-4 py-3 font-mono text-[#2C2624]">
+                    {formatPaise(q.other_charges_paise || 0)}
+                  </td>
+                ))}
+              </tr>
+              <tr>
+                <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Delivery Location</td>
+                {displayedMatrix.map((q) => (
+                  <td key={q.quote_id} className="px-4 py-3 text-[#2C2624] font-bold">{q.delivery_location || "Not specified"}</td>
+                ))}
+              </tr>
+              <tr>
+                <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Delivery Terms</td>
+                {displayedMatrix.map((q) => (
+                  <td key={q.quote_id} className="px-4 py-3 text-[#2C2624] font-bold">{q.delivery_terms || "Not specified"}</td>
+                ))}
+              </tr>
               <tr className="bg-[#FFE1C3]/50">
                 <td className="px-4 py-4 font-black text-[#2C2624] sticky left-0 bg-[#FFE1C3]">Total Landed Price (GST incl.)</td>
                 {displayedMatrix.map((q) => (
@@ -695,7 +780,10 @@ export default function CompareQuotesPage() {
                         awardingId === q.quote_id ||
                         q.can_award === false ||
                         q.is_superseded ||
-                        statusOf(q) === "awarded"
+                        q.is_expired ||
+                        statusOf(q) === "awarded" ||
+                        statusOf(q) === "rejected" ||
+                        statusOf(q) === "cancelled"
                       }
                       onClick={() => {
                         setActionError(null);
@@ -707,12 +795,47 @@ export default function CompareQuotesPage() {
                         ? "Issuing PO..."
                         : statusOf(q) === "awarded"
                         ? "Already awarded"
+                        : statusOf(q) === "rejected"
+                        ? "Rejected"
+                        : statusOf(q) === "cancelled"
+                        ? "Cancelled"
                         : q.is_superseded
                         ? "Superseded revision"
+                        : q.is_expired
+                        ? "Expired quotation"
                         : q.can_award === false
                         ? "Not awardable"
                         : "Review & Issue PO"}
                     </button>
+                    {!q.is_superseded &&
+                      !q.is_expired &&
+                      statusOf(q) !== "awarded" &&
+                      statusOf(q) !== "rejected" &&
+                      statusOf(q) !== "cancelled" && (
+                        <button
+                          type="button"
+                          disabled={rejectingId === q.quote_id}
+                          onClick={() => {
+                            setActionError(null);
+                            setRejectReason("");
+                            setRejectTarget(q);
+                          }}
+                          className="w-full mt-1 py-1.5 px-3 bg-white text-[#2C2624] border-2 border-[#2C2624] text-[10px] font-black uppercase hover:bg-[#FEF7EC] disabled:opacity-50"
+                        >
+                          {rejectingId === q.quote_id ? "Rejecting..." : "Reject Quotation"}
+                        </button>
+                      )}
+                    {q.awarded_at && (
+                      <p className="text-[10px] font-bold text-[#2C2624]/70 mt-1">
+                        Awarded {formatDate(q.awarded_at)}
+                      </p>
+                    )}
+                    {q.rejected_at && (
+                      <p className="text-[10px] font-bold text-[#7D301A] mt-1">
+                        Rejected {formatDate(q.rejected_at)}
+                        {q.rejection_reason ? ` — ${q.rejection_reason}` : ""}
+                      </p>
+                    )}
                     {q.is_superseded && (
                       <p className="text-[10px] font-bold text-[#2C2624]/70 mt-1">
                         This older revision is kept for history only. Award the latest revision from this supplier
@@ -767,6 +890,48 @@ export default function CompareQuotesPage() {
                 className="px-4 py-2 bg-[#B94D24] border-2 border-[#2C2624] text-xs font-black uppercase text-white hover:bg-[#7D301A] disabled:opacity-50"
               >
                 {awardingId === confirmAward.quote_id ? "Issuing PO..." : "Confirm & Issue PO"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {rejectTarget && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#2C2624]/60">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Reject Quotation"
+            className="w-full max-w-md bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-6 space-y-4"
+          >
+            <h2 className="text-lg font-black uppercase text-[#2C2624]">Reject Quotation</h2>
+            <p className="text-xs font-bold text-[#2C2624]">
+              Reject <strong>{rejectTarget.vendor_name}</strong>&apos;s quotation{" "}
+              <span className="font-mono">{rejectTarget.quote_number}</span> ({rejectTarget.total_inr})? The quotation and
+              its revision history remain preserved for audit.
+            </p>
+            <textarea
+              rows={3}
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="Rejection reason (optional, recorded in history)"
+              className="w-full p-2 border-2 border-[#2C2624] text-xs font-bold"
+            />
+            <div className="flex flex-wrap gap-3 justify-end">
+              <button
+                type="button"
+                onClick={() => setRejectTarget(null)}
+                className="px-4 py-2 bg-white border-2 border-[#2C2624] text-xs font-black uppercase text-[#2C2624] hover:bg-[#FEF7EC]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={rejectingId === rejectTarget.quote_id}
+                onClick={() => performReject(rejectTarget)}
+                className="px-4 py-2 bg-[#B94D24] border-2 border-[#2C2624] text-xs font-black uppercase text-white hover:bg-[#7D301A] disabled:opacity-50"
+              >
+                {rejectingId === rejectTarget.quote_id ? "Rejecting..." : "Confirm Rejection"}
               </button>
             </div>
           </div>

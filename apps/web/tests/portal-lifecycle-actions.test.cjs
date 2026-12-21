@@ -6,9 +6,11 @@ const path = require("node:path");
 const WEB_ROOT = path.resolve(__dirname, "..");
 const builderPath = path.join(WEB_ROOT, "src", "app", "portal", "builder", "page.tsx");
 const vendorPath = path.join(WEB_ROOT, "src", "app", "portal", "vendor", "page.tsx");
+const quotePath = path.join(WEB_ROOT, "src", "app", "quote", "[id]", "page.tsx");
 
 const builder = fs.readFileSync(builderPath, "utf8");
 const vendor = fs.readFileSync(vendorPath, "utf8");
+const quotePage = fs.readFileSync(quotePath, "utf8");
 
 function between(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);
@@ -100,5 +102,32 @@ describe("portal RFQ lifecycle actions", () => {
     assert.match(vendor, /Submit Commercial Quote/);
     assert.match(vendor, /Submit Revised Quote/);
     assert.match(vendor, /existingQuoteForSelected/);
+  });
+
+  it("vendor quotation lifecycle surfaces unchanged/revised outcomes, errors and history badges", () => {
+    const quoteHandler = between(vendor, "const handleSubmitQuotation = async", "const handleDeclineInvitation");
+    assert.match(quoteHandler, /setQuoteSubmitError\(null\)/);
+    assert.match(quoteHandler, /setQuoteSubmitError\(/);
+    assert.ok(!/alert\(/.test(quoteHandler), "quotation submit errors must render inline, not via alert()");
+    assert.match(vendor, /role="alert"[\s\S]*\{quoteSubmitError\}/);
+    assert.match(vendor, /These values match your active quotation, so no duplicate quotation was created\. Your existing submission stays active for builder review\./);
+    assert.match(vendor, /REVISION SUBMITTED SUCCESSFULLY/);
+    assert.match(vendor, /NO CHANGES — QUOTATION UNCHANGED/);
+    assert.match(vendor, /submission_outcome/);
+    assert.match(vendor, /Revision #\{q\.revision_number \|\| 1\}/);
+    assert.match(vendor, /superseded_by_quote_number/);
+    assert.match(vendor, /Edit Values & Resubmit/);
+    assert.match(vendor, /aria-live="polite"/);
+  });
+
+  it("public quote confirmation page derives and displays created/revised/unchanged outcome", () => {
+    assert.match(quotePage, /submittedQuote\.submission_outcome \|\| "created"/);
+    assert.match(quotePage, /isUnchanged/);
+    assert.match(quotePage, /isRevision/);
+    assert.match(quotePage, /NO CHANGES DETECTED — QUOTATION UNCHANGED/);
+    assert.match(quotePage, /REVISED QUOTATION SUBMITTED SUCCESSFULLY/);
+    assert.match(quotePage, /Submission Outcome/);
+    assert.match(quotePage, /Revision Number/);
+    assert.match(quotePage, /aria-live="polite"/);
   });
 });

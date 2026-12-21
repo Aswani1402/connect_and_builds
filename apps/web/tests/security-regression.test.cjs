@@ -137,6 +137,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     purchase_order_items: [],
     purchase_order_approvals: [],
     purchase_order_revisions: [],
+    purchase_order_events: [],
+    purchase_order_deliveries: [],
+    purchase_order_delivery_events: [],
     goods_receipt_notes: [],
     goods_receipt_items: [],
     po_invoices: [],
@@ -877,6 +880,31 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select * from quotes where id = $1")) {
       return state.quotes.filter((x) => x.id === params[0]);
     }
+    if (q.startsWith("update quotes set submission_outcome = 'unchanged'")) {
+      const x = state.quotes.find((q2) => q2.id === params[0]);
+      if (x) x.submission_outcome = "unchanged";
+      return x ? [{ id: x.id }] : [];
+    }
+    if (q.startsWith("select q.*, r.rfq_number, r.title as rfq_title")) {
+      return state.quotes
+        .filter((x) => x.vendor_id === params[0])
+        .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
+        .map((x) => {
+          const r = state.rfqs.find((y) => y.id === x.rfq_id);
+          const req = r ? state.requirements.find((y) => y.id === r.requirement_id) : null;
+          const p = req ? state.projects.find((y) => y.id === req.project_id) : null;
+          return {
+            ...x,
+            rfq_number: r?.rfq_number || null,
+            rfq_title: r?.title || null,
+            requirement_code: req?.requirement_code || null,
+            project_name: p?.name || null,
+          };
+        });
+    }
+    if (q.startsWith("select request_payload from amal_sync_logs")) {
+      return [];
+    }
     if (q.startsWith("select * from quotes where rfq_id = $1 and vendor_id = $2")) {
       const prior = state.quotes
         .filter(
@@ -1228,6 +1256,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         delivery_paise: params[6], total_paise: params[7], valid_until: params[8] || null,
         payment_terms: params[9], delivery_timeline: params[15] || null, notes: params[10],
         submission_fingerprint: fingerprint || null,
+        submission_outcome: params[21] || null,
         created_at: nextIso(), updated_at: nextIso(),
       };
       let updatedInv = invRow;
@@ -1281,6 +1310,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         quote_number: qRow.quote_number,
         payment_terms: qRow.payment_terms,
         inserted_lines_count: lineItems.length,
+        submission_outcome: qRow.submission_outcome,
       }];
     }
     if (q.startsWith("with locked_rfq as ( select id, org_id, requirement_id, status from rfqs")) {
@@ -1610,19 +1640,102 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select * from goods_receipt_items where grn_id = $1")) {
       return state.goods_receipt_items.filter((gi) => gi.grn_id === params[0]);
     }
+    if (q.startsWith("select gi.*") && q.includes("join goods_receipt_notes")) {
+      const grnMap = new Map(state.goods_receipt_notes.filter((g) => g.purchase_order_id === params[0]).map((g) => [g.id, g]));
+      return state.goods_receipt_items
+        .filter((gi) => grnMap.has(gi.grn_id))
+        .filter((gi) => {
+          if (!q.includes("exception_status")) return true;
+          const st = String(grnMap.get(gi.grn_id)?.exception_status || "none").toLowerCase();
+          return !["pending", "rejected"].includes(st);
+        });
+    }
     if (q.startsWith("select gi.purchase_order_item_id, gi.accepted_qty from goods_receipt_items")) {
       const gIds = new Set(state.goods_receipt_notes.filter((g) => g.purchase_order_id === params[0]).map((g) => g.id));
       return state.goods_receipt_items.filter((gi) => gIds.has(gi.grn_id));
     }
     if (q.startsWith("insert into goods_receipt_notes")) {
-      const rec = { id: params[0], purchase_order_id: params[1], org_id: params[2], grn_number: params[3], delivery_challan_no: params[4], received_by: params[5], received_at: nextIso(), notes: params[6], created_at: nextIso(), updated_at: nextIso() };
+      const rec = {
+        id: params[0], purchase_order_id: params[1], org_id: params[2], grn_number: params[3],
+        delivery_challan_no: params[4], received_date: params[5] || "2026-12-21",
+        received_by: params[6], received_at: nextIso(), notes: params[7], idempotency_key: params[8] || null,
+        exception_status: params[9] || "none", exception_reason: params[10] || null,
+        created_at: nextIso(), updated_at: nextIso(),
+      };
       state.goods_receipt_notes.push(rec);
       return [rec];
     }
     if (q.startsWith("insert into goods_receipt_items")) {
-      const rec = { id: params[0], grn_id: params[1], purchase_order_item_id: params[2], received_qty: params[3], accepted_qty: params[4], rejected_qty: params[5], damaged_qty: params[6], remarks: params[7] };
+      const rec = {
+        id: params[0], grn_id: params[1], purchase_order_item_id: params[2], received_qty: params[3],
+        accepted_qty: params[4], rejected_qty: params[5], damaged_qty: params[6],
+        shortage_qty: params[7] ?? 0, excess_qty: params[8] ?? 0, remarks: params[9] ?? null,
+      };
       state.goods_receipt_items.push(rec);
       return [rec];
+    }
+    if (q.startsWith("select * from purchase_order_deliveries where purchase_order_id = $1")) {
+      return state.purchase_order_deliveries.filter((d) => d.purchase_order_id === params[0]).slice(0, 1);
+    }
+    if (q.startsWith("insert into purchase_order_deliveries")) {
+      const rec = {
+        id: params[0], purchase_order_id: params[1], org_id: params[2], vendor_id: params[3],
+        status: params[4], expected_delivery_date: params[5] || null, tracking_ref: null, carrier: null,
+        vehicle_notes: null, dispatched_at: params[4] === "dispatched" ? nextIso() : null,
+        delivered_at: params[4] === "delivered" ? nextIso() : null, status_updated_at: nextIso(),
+        last_delivered_quantities_json: "[]", created_at: nextIso(), updated_at: nextIso(),
+      };
+      state.purchase_order_deliveries.push(rec);
+      return [rec];
+    }
+    if (q.startsWith("update purchase_order_deliveries")) {
+      const rec = state.purchase_order_deliveries.find((d) => d.id === params[7]);
+      if (!rec) return [];
+      rec.status = params[0];
+      rec.tracking_ref = params[1];
+      rec.carrier = params[2];
+      rec.vehicle_notes = params[3];
+      if (params[4]) rec.expected_delivery_date = params[4];
+      if (params[0] === "dispatched" && !rec.dispatched_at) rec.dispatched_at = nextIso();
+      if (params[0] === "delivered") rec.delivered_at = nextIso();
+      if (params[5]) rec.last_delivered_quantities_json = params[5];
+      rec.updated_by = params[6];
+      rec.status_updated_at = nextIso();
+      rec.updated_at = nextIso();
+      return [rec];
+    }
+    if (q.startsWith("update purchase_orders set delivery_status = $1, delivery_status_updated_at = now()")) {
+      const po = state.purchase_orders.find((p) => p.id === params[2]);
+      if (!po) return [];
+      po.delivery_status = params[0];
+      po.delivery_status_updated_at = nextIso();
+      if (params[1]) po.expected_delivery_date = params[1];
+      return [po];
+    }
+    if (q.startsWith("insert into purchase_order_delivery_events")) {
+      const rec = {
+        id: params[0], purchase_order_id: params[1], delivery_id: params[2], org_id: params[3],
+        vendor_id: params[4], status: params[5], tracking_ref: params[6], carrier: params[7],
+        note: params[8], delivered_quantities_json: params[9], actor_user_id: params[10],
+        actor_role: params[11], created_at: nextIso(),
+      };
+      state.purchase_order_delivery_events.push(rec);
+      return [rec];
+    }
+    if (q.startsWith("select * from purchase_order_delivery_events")) {
+      return state.purchase_order_delivery_events.filter((e) => e.purchase_order_id === params[0]);
+    }
+    if (q.startsWith("insert into purchase_order_events")) {
+      const rec = {
+        id: params[0], purchase_order_id: params[1], org_id: params[2], vendor_id: params[3],
+        event_type: params[4], from_status: params[5], to_status: params[6], reason: params[7],
+        payload_json: params[8], actor_user_id: params[9], actor_role: params[10], created_at: nextIso(),
+      };
+      state.purchase_order_events.push(rec);
+      return [rec];
+    }
+    if (q.startsWith("select * from purchase_order_events where purchase_order_id = $1")) {
+      return state.purchase_order_events.filter((e) => e.purchase_order_id === params[0]);
     }
     if (q.startsWith("update purchase_orders set status = 'acknowledged'")) {
       const po = state.purchase_orders.find((p) => p.id === params[4]);
@@ -3106,13 +3219,17 @@ describe("Next.js signing secrets & security regression suite", () => {
     assert.equal(subA2.status, 200);
     assert.equal(invRecordA.first_responded_at, firstResponded);
 
-    // Identical re-submission is rejected as a duplicate; state stays unchanged
+    // Identical re-submission is detected as unchanged; no new quote row and outcome is persisted
     const dupA = await callRoute("POST", "/api/v1/procurement/quotes", {
       body: sampleQuoteBody("rfq_1", { invite_token: tokenA, delivery_paise: 85000 }),
     });
-    assert.equal(dupA.status, 409);
-    assert.match(String(dupA.body.detail || ""), /already submitted/);
+    assert.equal(dupA.status, 200, JSON.stringify(dupA.body));
+    assert.equal(dupA.body.submission_outcome, "unchanged");
+    assert.equal(dupA.body.unchanged, true);
+    assert.equal(dupA.body.quote_id, subA2.body.quote_id);
     assert.equal(activeMockDb.state.quotes.length, 2);
+    assert.equal(activeMockDb.state.quotes.find((q) => q.id === subA2.body.quote_id).submission_outcome, "unchanged");
+    assert.equal(invRecordA.first_responded_at, firstResponded);
 
     // Authenticated Vendor B without invite token resolves vendor server-side
     const vbForm = await callRoute("GET", "/api/v1/procurement/public-form/rfq_1", { token: vendorBTok });
@@ -3143,6 +3260,116 @@ describe("Next.js signing secrets & security regression suite", () => {
     const pdfRes = await callRoute("GET", awardRes.body.pdf_url, { token: buyerTok });
     assert.equal(pdfRes.status, 200);
     assert.ok(pdfRes.raw.startsWith("%PDF-1.4"));
+  });
+
+  it("Stage 2: persists created/revised/unchanged outcomes, history and deduplicated quote events", async () => {
+    activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
+    const buyerTok = serverAuth.signToken({ sub: "usr_buyer" });
+    const vaTok = serverAuth.signToken({ sub: "usr_va" });
+
+    const saved = await callRoute("PUT", "/api/v1/integrations/webhook", {
+      token: buyerTok,
+      body: { url: "https://example.com/hooks/stage2-quotes", subscribed_events: ["quote.received"] },
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+
+    const captured = [];
+    integrationsLib.setWebhookPostTransport(async (url, bodyBytes, headers) => {
+      captured.push({ url, raw: bodyBytes.toString("utf8"), headers });
+      return { status: 200, body: "ok" };
+    });
+    const quoteEvents = () =>
+      captured.map((c) => JSON.parse(c.raw)).filter((p) => p.event === "quote.received");
+
+    const invRes = await callRoute("POST", "/api/v1/procurement/rfqs/rfq_1/invite-links", {
+      token: buyerTok,
+      body: { vendor_ids: ["vnd_a"], auto_match: false },
+    });
+    assert.equal(invRes.status, 200, JSON.stringify(invRes.body));
+    const tokenA = decodeURIComponent(invRes.body.invited_vendors[0].signed_path.split("t=")[1]);
+    const bodyA = sampleQuoteBody("rfq_1", { invite_token: tokenA });
+
+    // created
+    const first = await callRoute("POST", "/api/v1/procurement/quotes", { body: bodyA });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.submission_outcome, "created");
+    assert.equal(first.body.revision_number, 1);
+    assert.equal(first.body.previous_quote_id, null);
+    const q1 = first.body.quote_id;
+    assert.equal(activeMockDb.state.quotes.length, 1);
+    assert.equal(activeMockDb.state.quotes[0].submission_outcome, "created");
+    assert.equal(quoteEvents().length, 1);
+    const ev1 = quoteEvents()[0];
+    assert.equal(ev1.quote.submission_outcome, "created");
+    assert.equal(ev1.event_id, `evt_quote_${q1}`);
+    assert.deepEqual(ev1.comparison_summary, { quotes_count: 1 });
+    assert.equal(JSON.stringify(ev1).includes("ranked_quotes"), false);
+    assert.equal(JSON.stringify(ev1).includes("recommendation"), false);
+    assert.equal(activeMockDb.state.webhook_deliveries.length, 1);
+
+    // unchanged
+    const dup = await callRoute("POST", "/api/v1/procurement/quotes", { body: bodyA });
+    assert.equal(dup.status, 200, JSON.stringify(dup.body));
+    assert.equal(dup.body.submission_outcome, "unchanged");
+    assert.equal(dup.body.unchanged, true);
+    assert.equal(dup.body.quote_id, q1);
+    assert.equal(activeMockDb.state.quotes.length, 1);
+    assert.equal(activeMockDb.state.quotes[0].submission_outcome, "unchanged");
+    assert.equal(quoteEvents().length, 1);
+    assert.equal(activeMockDb.state.webhook_deliveries.length, 1);
+    assert.equal(
+      activeMockDb.state.audit_logs.filter((a) => a.action === "QUOTE_SUBMISSION_UNCHANGED").length,
+      1
+    );
+    assert.equal(activeMockDb.state.audit_logs.filter((a) => a.action === "QUOTE_SUBMITTED").length, 1);
+
+    // revised
+    const rev = await callRoute("POST", "/api/v1/procurement/quotes", {
+      body: sampleQuoteBody("rfq_1", { invite_token: tokenA, delivery_paise: 87000 }),
+    });
+    assert.equal(rev.status, 200, JSON.stringify(rev.body));
+    assert.equal(rev.body.submission_outcome, "revised");
+    assert.equal(rev.body.revision_number, 2);
+    assert.equal(rev.body.previous_quote_id, q1);
+    const q2 = rev.body.quote_id;
+    assert.notEqual(q2, q1);
+    assert.equal(activeMockDb.state.quotes.length, 2);
+    assert.equal(activeMockDb.state.quotes.find((q) => q.id === q2).submission_outcome, "revised");
+    assert.equal(quoteEvents().length, 2);
+    const ev2 = quoteEvents()[1];
+    assert.equal(ev2.quote.submission_outcome, "revised");
+    assert.equal(ev2.event_id, `evt_quote_${q2}`);
+    assert.deepEqual(ev2.comparison_summary, { quotes_count: 2 });
+    assert.equal(activeMockDb.state.webhook_deliveries.length, 2);
+    assert.equal(
+      activeMockDb.state.audit_logs.filter((a) => a.action === "QUOTE_SUBMITTED").length,
+      2
+    );
+
+    // vendor quote history
+    const hist = await callRoute("GET", "/api/v1/vendors/me/quotes", { token: vaTok });
+    assert.equal(hist.status, 200, JSON.stringify(hist.body));
+    const rows = hist.body.filter((r) => r.rfq_id === "rfq_1");
+    assert.equal(rows.length, 2);
+    const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+    assert.equal(byId[q1].revision_number, 1);
+    assert.equal(byId[q1].is_latest, false);
+    assert.equal(byId[q1].superseded_by_quote_id, q2);
+    assert.equal(byId[q1].submission_outcome, "unchanged");
+    assert.equal(byId[q2].revision_number, 2);
+    assert.equal(byId[q2].previous_quote_id, q1);
+    assert.equal(byId[q2].is_latest, true);
+    assert.equal(byId[q2].submission_outcome, "revised");
+
+    // public form remains scoped to the invited supplier and exposes no builder private contact
+    const form = await callRoute("GET", `/api/v1/procurement/public-form/rfq_1?t=${encodeURIComponent(tokenA)}`);
+    assert.equal(form.status, 200);
+    assert.equal(form.body.invited_vendor.id, "vnd_a");
+    assert.equal(form.body.invited_vendor.vendor_source, "nanjilbuilds");
+    const formJson = JSON.stringify(form.body);
+    for (const forbidden of ["buyer@kbuilders.in", "builder_phone", "builder_email"]) {
+      assert.equal(formJson.includes(forbidden), false);
+    }
   });
 
   it("degrades safely when Alembic 0006 lifecycle columns are not yet present in PostgreSQL", async () => {

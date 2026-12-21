@@ -508,7 +508,16 @@ export default function VendorsDirectoryPage() {
                 </p>
 
                 <div className="text-xs font-mono text-[#2C2624]/60 border-t-2 border-[#2C2624] pt-2">
-                  📞 {v.phone || "—"}
+                  {v.phone ? (
+                    <a
+                      href={`tel:${String(v.phone).replace(/[^0-9+]/g, "")}`}
+                      className={`font-black text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}
+                    >
+                      📞 {v.phone}
+                    </a>
+                  ) : (
+                    "📞 —"
+                  )}
                 </div>
               </div>
 

@@ -3,8 +3,8 @@
 Verifies that a successful public quotation emits exactly one signed
 ``quote.received`` integration webhook for BOTH external shadow suppliers and
 registered platform vendors, that rejected/tampered submissions emit nothing,
-and that an identical resubmission is blocked (409) without a duplicate event
-or quote. Uses the disposable isolated SQLite DB; outbound HTTP is stubbed.
+and that an identical resubmission is detected as unchanged without a duplicate
+event or quote. Uses the disposable isolated SQLite DB; outbound HTTP is stubbed.
 
 Consolidated digest/cursor behaviour (Stage 5 sections 2-6) builds on the
 incomplete Stage 1 checkpoint/extension machinery and is tracked separately;
@@ -154,6 +154,9 @@ def _quote_body(rfq_id: str, token: str, rli: dict) -> dict:
         "payment_terms": "20 days net",
         "delivery_timeline": "Within 2 days",
         "delivery_paise": 25000,
+        "business_name": "Stage5 External Shop",
+        "contact_person": "Stage5 Shop Owner",
+        "phone": "9876543210",
         "items": [{
             "requirement_line_item_id": rli["requirement_line_item_id"],
             "material_name": rli["material_name"],
@@ -227,9 +230,11 @@ def test_stage5_01_external_quote_event_failure_then_success_and_no_duplicate(ca
     finally:
         db.close()
 
-    # Identical resubmission is blocked (409) and emits no second event / quote.
+    # Identical resubmission is detected as unchanged and emits no second event / quote.
     dup = client.post(f"{API}/procurement/quotes", json=_quote_body(rfq_id, token, rli))
-    assert dup.status_code == 409, dup.text
+    assert dup.status_code == 200, dup.text
+    assert dup.json()["submission_outcome"] == "unchanged"
+    assert dup.json()["quote_id"] == quote_id
     assert len(_quote_events(captured, rfq_id)) == 1
     db = SessionLocal()
     try:

@@ -19,6 +19,9 @@ class Vendor(Base, TimestampMixin):
     district = Column(String(100), default="Kanyakumari", nullable=False)
     state = Column(String(100), default="Tamil Nadu", nullable=False)
     products_summary = Column(Text, nullable=True)
+    description = Column(Text, nullable=True)
+    logo_url = Column(Text, nullable=True)
+    whatsapp_number = Column(String(100), nullable=True)
     source_url = Column(String(500), nullable=True)
     verification_status = Column(String(50), default="unverified", nullable=False) # unverified, pending, verified, rejected
     trust_level = Column(String(50), default="unverified", server_default="unverified", nullable=False, index=True) # unverified, basic, trusted, preferred

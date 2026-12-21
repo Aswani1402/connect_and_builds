@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
 
-type AdminTab = "overview" | "verifications" | "listings" | "vendors" | "mappings" | "duplicates" | "builders" | "integrations" | "materials" | "audit_logs" | "whatsapp" | "users" | "orgs";
+type AdminTab = "overview" | "verifications" | "listings" | "vendors" | "mappings" | "duplicates" | "builders" | "integrations" | "materials" | "audit_logs" | "whatsapp" | "users" | "orgs" | "procurement";
 
 function formatAdminDate(value: any): string {
   if (!value) return "—";
@@ -64,6 +64,12 @@ export default function AdminConsolePage() {
   const [isAddingMat, setIsAddingMat] = useState(false);
 
   const [adminRequirements, setAdminRequirements] = useState<any[]>([]);
+  const [procurementHistory, setProcurementHistory] = useState<any>(null);
+  const [procurementLoading, setProcurementLoading] = useState(false);
+  const [procurementQuery, setProcurementQuery] = useState("");
+  const [procurementStatus, setProcurementStatus] = useState("");
+  const [procurementError, setProcurementError] = useState<string | null>(null);
+  const [expandedProcurementPoId, setExpandedProcurementPoId] = useState<string | null>(null);
 
   const loadAdminData = async (token: string) => {
     try {
@@ -141,6 +147,33 @@ export default function AdminConsolePage() {
     }
     setLoading(false);
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== "procurement" || !adminToken) return;
+    let cancelled = false;
+    (async () => {
+      setProcurementLoading(true);
+      setProcurementError(null);
+      try {
+        const params = new URLSearchParams();
+        params.set("limit", "100");
+        if (procurementQuery.trim()) params.set("q", procurementQuery.trim());
+        if (procurementStatus) params.set("status", procurementStatus);
+        const data: any = await fetchApi(`/procurement/history?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        if (!cancelled) setProcurementHistory(data);
+      } catch (err: any) {
+        if (!cancelled) setProcurementError(err.message || "Could not load procurement oversight data.");
+      } finally {
+        if (!cancelled) setProcurementLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, adminToken, procurementQuery, procurementStatus]);
 
   const handleAdminLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -488,6 +521,7 @@ export default function AdminConsolePage() {
           { id: "mappings", label: `🔗 Mapping Queue (${mappingsList.length})` },
           { id: "duplicates", label: `⚠️ Duplicate Review (${duplicatesList.length})` },
           { id: "builders", label: `🏗️ Builders (${buildersList.length})` },
+          { id: "procurement", label: "🧾 Procurement Oversight" },
           { id: "integrations", label: `🔌 Integrations (${integrationsList.length})` },
           { id: "users", label: `👥 Users (${usersList.length})` },
           { id: "orgs", label: `🏢 Organisations (${orgsList.length})` },
@@ -554,6 +588,199 @@ export default function AdminConsolePage() {
                 ➕ Add New Material to Catalogue &rarr;
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1C: PROCUREMENT OVERSIGHT */}
+      {activeTab === "procurement" && (
+        <div className="space-y-4">
+          <div className="bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-5 space-y-3">
+            <div className="flex flex-wrap justify-between items-start gap-3 border-b-2 border-[#2C2624] pb-3">
+              <div>
+                <h3 className="text-base font-black uppercase text-[#2C2624]">Procurement Oversight &amp; Audit History</h3>
+                <p className="text-xs font-bold text-[#2C2624]">
+                  Read-only visibility across builder organisations: RFQs, quotations and revisions, awards, Purchase Orders,
+                  delivery updates, GRNs, invoices and payments. Actions remain with authorised builder/vendor users.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  href="/portal/builder"
+                  className="px-3 py-1.5 bg-[#2C2624] text-white text-[10px] font-black uppercase border-2 border-[#2C2624]"
+                >
+                  Open Builder Portal
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("audit_logs")}
+                  className="px-3 py-1.5 bg-white text-[#2C2624] text-[10px] font-black uppercase border-2 border-[#2C2624]"
+                >
+                  System Audit Logs
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="flex flex-col gap-1 text-[10px] font-black uppercase">
+                Search
+                <input
+                  type="text"
+                  value={procurementQuery}
+                  onChange={(e) => setProcurementQuery(e.target.value)}
+                  placeholder="PO, RFQ, quote, vendor, builder, material, SKU..."
+                  className="p-2 border-2 border-[#2C2624] text-xs font-bold bg-[#FEF7EC] min-w-[260px]"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-[10px] font-black uppercase">
+                Status
+                <select
+                  value={procurementStatus}
+                  onChange={(e) => setProcurementStatus(e.target.value)}
+                  className="p-2 border-2 border-[#2C2624] text-xs font-bold bg-[#FEF7EC]"
+                >
+                  <option value="">All statuses</option>
+                  <option value="pending_approval">Pending approval</option>
+                  <option value="issued">Issued</option>
+                  <option value="acknowledged">Acknowledged</option>
+                  <option value="part_delivered">Part delivered</option>
+                  <option value="delivered">Delivered</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="cancelled">Cancelled</option>
+                  <option value="confirmed">Delivery confirmed</option>
+                  <option value="processing">Delivery processing</option>
+                  <option value="ready_for_dispatch">Ready for dispatch</option>
+                  <option value="dispatched">Dispatched</option>
+                  <option value="in_transit">In transit</option>
+                  <option value="partially_delivered">Partially delivered</option>
+                  <option value="delivery_issue">Delivery issue</option>
+                </select>
+              </label>
+              {(procurementQuery || procurementStatus) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProcurementQuery("");
+                    setProcurementStatus("");
+                  }}
+                  className="px-3 py-2 bg-white text-[#2C2624] text-xs font-black uppercase border-2 border-[#2C2624]"
+                >
+                  Clear Filters
+                </button>
+              )}
+              <div className="text-[10px] font-bold uppercase text-[#2C2624]/70 pb-1">
+                {procurementHistory
+                  ? `${procurementHistory.total ?? procurementHistory.count ?? 0} record(s) • Pending approval: ${
+                      (procurementHistory.records || []).filter((r: any) => String(r.status).toLowerCase() === "pending_approval").length
+                    } • In transit/dispatch: ${
+                      (procurementHistory.records || []).filter((r: any) =>
+                        ["dispatched", "in_transit", "ready_for_dispatch"].includes(String(r.delivery_status || "").toLowerCase())
+                      ).length
+                    } • Rejected/cancelled: ${
+                      (procurementHistory.records || []).filter((r: any) =>
+                        ["rejected", "cancelled"].includes(String(r.status || "").toLowerCase()) ||
+                        ["rejected", "cancelled"].includes(String(r.delivery_status || "").toLowerCase())
+                      ).length
+                    }`
+                  : "Loading..."}
+              </div>
+            </div>
+            {procurementError && (
+              <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] text-xs font-bold text-[#7D301A]">{procurementError}</div>
+            )}
+          </div>
+
+          {procurementLoading && (
+            <div className="p-6 text-center text-xs font-black uppercase">Loading procurement oversight data...</div>
+          )}
+          {!procurementLoading && procurementHistory && (procurementHistory.records || []).length === 0 && (
+            <div className="bg-white border-4 border-[#2C2624] p-8 text-center text-xs font-black uppercase text-[#2C2624]">
+              No procurement records match the current filters.
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {(procurementHistory?.records || []).map((rec: any) => {
+              const expanded = expandedProcurementPoId === rec.po_id;
+              return (
+                <div key={rec.po_id} className="bg-white border-2 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] p-4 space-y-2">
+                  <div className="flex flex-wrap justify-between items-start gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-black bg-[#2C2624] text-white px-2 py-0.5">{rec.po_number}</span>
+                        <span className="text-[10px] font-black uppercase bg-[#B94D24] text-white px-2 py-0.5">PO: {rec.status}</span>
+                        <span className="text-[10px] font-black uppercase bg-[#FFE1C3] border border-[#2C2624] px-2 py-0.5">
+                          Delivery: {String(rec.delivery_status || "pending").replace(/_/g, " ")}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold text-[#2C2624]">
+                        Builder: {rec.builder?.name || "—"} ({rec.builder?.org_id || "—"}) • Project: {rec.project?.name || "—"} •
+                        RFQ: {rec.rfq?.rfq_number || rec.rfq_number || "—"}
+                      </div>
+                      <div className="text-xs font-bold text-[#2C2624]">
+                        Vendor: {rec.vendor?.name || "—"} • Awarded Quote: {rec.quote_number || "—"} • Total:{" "}
+                        <span className="font-mono">{rec.total_inr}</span>
+                      </div>
+                      <div className="text-[10px] font-bold text-[#2C2624]/70">
+                        Quote revisions: {(rec.quotes || []).length} • Delivery updates: {(rec.delivery?.history || []).length} •
+                        GRNs: {(rec.grns || []).length} • Invoices: {(rec.invoices || []).length} • Payments: {(rec.payments || []).length} •
+                        Created: {formatAdminDate(rec.created_at)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setExpandedProcurementPoId(expanded ? null : rec.po_id)}
+                      className="px-3 py-1.5 bg-[#2C2624] text-white text-[10px] font-black uppercase border-2 border-[#2C2624]"
+                    >
+                      {expanded ? "Hide Audit Trail" : "Inspect Audit Trail"}
+                    </button>
+                  </div>
+                  {expanded && (
+                    <div className="border-t-2 border-[#2C2624] pt-2 space-y-2">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-bold">
+                        <div className="p-2 border border-[#2C2624] bg-[#FEF7EC]">
+                          <div className="text-[9px] font-black uppercase">Quotations &amp; Revisions (Historical Values Preserved)</div>
+                          {(rec.quotes || []).map((qq: any) => (
+                            <div key={qq.id} className="border-l-2 border-[#2C2624] pl-2 mt-0.5">
+                              <span className="font-mono">{qq.quote_number}</span> • Rev {qq.revision_number} •{" "}
+                              <span className="uppercase">{qq.status}</span> • ₹{((qq.total_paise || 0) / 100).toLocaleString("en-IN")}
+                              {qq.vendor_id === rec.vendor_id ? " • Awarded vendor" : ""}
+                              {qq.rejection_reason ? ` • Rejected: ${qq.rejection_reason}` : ""}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="p-2 border border-[#2C2624] bg-[#FEF7EC]">
+                          <div className="text-[9px] font-black uppercase">GRNs &amp; Delivery</div>
+                          <div>Tracking: {rec.delivery?.tracking_ref || "—"} • Carrier: {rec.delivery?.carrier || "—"}</div>
+                          {(rec.grns || []).map((g: any) => (
+                            <div key={g.id} className="border-l-2 border-[#2C2624] pl-2 mt-0.5">
+                              <span className="font-mono">{g.grn_number}</span> • {g.received_date || g.received_at || "—"} • Exception:{" "}
+                              {g.exception_status || "none"}
+                              {g.exception_reason ? ` — ${g.exception_reason}` : ""}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[9px] font-black uppercase mb-1">Full Timeline</div>
+                        <div className="max-h-60 overflow-y-auto space-y-1">
+                          {(rec.timeline || []).map((ev: any, i: number) => (
+                            <div key={`${ev.entity_type}-${ev.entity_id}-${ev.event}-${i}`} className="text-[11px] font-bold border-l-2 border-[#B94D24] pl-2">
+                              <span className="uppercase font-black">{String(ev.event || "").replace(/_/g, " ")}</span>
+                              {ev.status ? ` • ${String(ev.status).replace(/_/g, " ")}` : ""}
+                              {ev.quote_number ? ` • ${ev.quote_number}` : ""}
+                              {ev.grn_number ? ` • GRN ${ev.grn_number}` : ""}
+                              {ev.reason ? ` — ${ev.reason}` : ev.note ? ` — ${ev.note}` : ""}
+                              <span className="font-mono"> • {formatAdminDate(ev.at)}</span>
+                              {ev.actor_role ? ` • by ${ev.actor_role}` : ""}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

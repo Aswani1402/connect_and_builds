@@ -27,8 +27,25 @@ DATABASE_ENV = "NANJIL_TEST_DATABASE_URL"
 REPO_ROOT = Path(__file__).resolve().parent
 ALEMBIC_INI = REPO_ROOT / "packages" / "db" / "alembic.ini"
 ALEMBIC_SCRIPT_LOCATION = REPO_ROOT / "packages" / "db" / "alembic"
-EXPECTED_HEAD = "0025_auth_security"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def get_expected_head() -> str:
+    """Resolve the current Alembic head from the migration script directory.
+
+    Replaces a stale hardcoded revision so the helper tracks the real head
+    without weakening any URL/target safety guard. Alembic is imported lazily
+    so URL validation and --check-only do not require migration imports.
+    """
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    config = Config(str(ALEMBIC_INI))
+    config.set_main_option("script_location", str(ALEMBIC_SCRIPT_LOCATION))
+    head = ScriptDirectory.from_config(config).get_current_head()
+    if not head:
+        fail("could not determine current Alembic head from script directory")
+    return head
 DATABASE_URL_ALIASES = (
     "DATABASE_URL",
     "DATABASE_URL_UNPOOLED",
@@ -138,7 +155,7 @@ def main() -> None:
 
     if args.upgrade:
         run_upgrade(normalized)
-        print(f"PASS Alembic upgrade head completed on disposable database; expected head={EXPECTED_HEAD}")
+        print(f"PASS Alembic upgrade head completed on disposable database; expected head={get_expected_head()}")
 
 
 if __name__ == "__main__":

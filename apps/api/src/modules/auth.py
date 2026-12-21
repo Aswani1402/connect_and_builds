@@ -70,6 +70,8 @@ class RegisterRequest(BaseModel):
     town: Optional[str] = None
     pincode: Optional[str] = None
     products_summary: Optional[str] = None
+    description: Optional[str] = None
+    logo_url: Optional[str] = None
     whatsapp_opt_in: bool = False
     # Builder business profile (Step 3.2). All optional; identity stays in
     # users/organizations and the OTP auth phone is distinct from business_phone.
@@ -388,11 +390,46 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
         assigned_role = "buyer"
 
     # --- Builder business profile: normalize + validate (builder only) ---
-    # Vendor registration keeps its existing fields and behavior untouched.
     legal_name_b = contact_person_b = None
     business_phone_b = business_email_b = whatsapp_number_b = None
     district_b = state_b = gstin_b = address_b = town_b = pincode_b = None
     whatsapp_opt_in_b = False
+
+    # --- Vendor public business profile: persistent registration fields ---
+    contact_person_v = _blank_to_none(req.contact_person) or req.full_name.strip()
+    business_phone_v = _blank_to_none(req.business_phone)
+    whatsapp_number_v = _blank_to_none(req.whatsapp_number)
+    district_v = state_v = pincode_v = gstin_v = None
+    description_v = products_summary_v = logo_url_v = None
+    if effective_org_type == "vendor":
+        if business_phone_v:
+            bp_digits = "".join(ch for ch in business_phone_v if ch.isdigit())
+            if not (10 <= len(bp_digits) <= 15):
+                raise HTTPException(status_code=400, detail="Enter a valid vendor business phone number (10-15 digits).")
+        if whatsapp_number_v:
+            wa_digits = "".join(ch for ch in whatsapp_number_v if ch.isdigit())
+            if not (10 <= len(wa_digits) <= 15):
+                raise HTTPException(status_code=400, detail="Enter a valid vendor WhatsApp number (10-15 digits).")
+        business_phone_v = business_phone_v or cleaned_phone
+        whatsapp_number_v = whatsapp_number_v or business_phone_v
+        district_v = _blank_to_none(req.district)
+        state_v = _blank_to_none(req.state)
+        pincode_v = _blank_to_none(req.pincode)
+        if pincode_v and not PIN_RE.match(pincode_v):
+            raise HTTPException(status_code=400, detail="PIN code must be 6 digits.")
+        gstin_v = _normalize_gstin(req.gstin)
+        description_v = _blank_to_none(req.description) or _blank_to_none(req.products_summary)
+        products_summary_v = _blank_to_none(req.products_summary) or description_v
+        logo_url_v = _blank_to_none(req.logo_url)
+        if logo_url_v:
+            if not (
+                logo_url_v.startswith("http://")
+                or logo_url_v.startswith("https://")
+                or logo_url_v.startswith("data:image/")
+            ):
+                raise HTTPException(status_code=400, detail="Logo must be an http(s) URL or an uploaded image.")
+            if len(logo_url_v) > 1_500_000:
+                raise HTTPException(status_code=400, detail="Logo image is too large; use an image under 1 MB.")
     if effective_org_type == "builder":
         legal_name_b = _blank_to_none(req.legal_name) or _blank_to_none(req.business_name) or _blank_to_none(req.org_name)
         contact_person_b = _blank_to_none(req.contact_person) or _blank_to_none(req.full_name)
@@ -505,12 +542,18 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
         new_vendor = Vendor(
             org_id=org_id,
             name=effective_org_name,
-            phone=cleaned_phone or "Pending update",
-            contact_person=req.full_name.strip(),
+            phone=business_phone_v or cleaned_phone or "Pending update",
+            contact_person=contact_person_v,
             address=(req.address or "").strip() or None,
             town=(req.town or "").strip() or "Nagercoil",
-            pincode=(req.pincode or "").strip() or "629001",
-            products_summary=(req.products_summary or "").strip() or None,
+            pincode=pincode_v or "629001",
+            district=district_v or "Kanyakumari",
+            state=state_v or "Tamil Nadu",
+            gstin=gstin_v,
+            products_summary=products_summary_v,
+            description=description_v,
+            logo_url=logo_url_v,
+            whatsapp_number=whatsapp_number_v,
             verification_status="pending",
             is_verified=False,
             whatsapp_opt_in=bool(req.whatsapp_opt_in),
