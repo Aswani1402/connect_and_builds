@@ -153,6 +153,50 @@ if os.path.exists(_SEED_DB_PATH):
         _src.close()
         _dst.close()
     print(f"[conftest] seed data copied from {_SEED_DB_PATH}")
+else:
+    # Deterministic disposable fallback for isolated worktrees without the local seed DB.
+    # Creates only the minimum users/material records required by existing auth-dependent tests.
+    import uuid as _uuid
+    from packages.db.session import SessionLocal as _SeedSession
+    from packages.db.models import Organization as _Org, User as _User, Category as _Cat, Subcategory as _Sub, Material as _Mat
+    from apps.api.src.core.security import hash_password as _hash_password
+    _sdb = _SeedSession()
+    try:
+        def _ensure_org(name, slug, org_type):
+            o = _sdb.query(_Org).filter(_Org.slug == slug).first()
+            if not o:
+                o = _Org(id=f"org_{_uuid.uuid4().hex[:10]}", name=name, slug=slug, org_type=org_type, is_active=True)
+                _sdb.add(o); _sdb.flush()
+            return o
+        admin_org = _ensure_org("Nanjil Builds Admin", "nanjil-admin", "admin")
+        buyer_org = _ensure_org("K Builders", "k-builders", "builder")
+        def _ensure_user(email, password, full_name, role, org_id, phone=None):
+            u = _sdb.query(_User).filter(_User.email == email).first()
+            if not u:
+                u = _User(id=f"usr_{_uuid.uuid4().hex[:10]}", org_id=org_id, email=email, phone=phone,
+                          hashed_password=_hash_password(password), full_name=full_name, role=role,
+                          is_active=True, is_verified=True, token_version=0)
+                _sdb.add(u); _sdb.flush()
+            return u
+        _ensure_user("admin@nanjilbuilds.in", "Admin@Nanjil2026", "Platform Admin", "admin", admin_org.id, phone="9000000001")
+        _ensure_user("buyer@kbuilders.in", "Buyer@Kbuild2026", "K Builder Buyer", "buyer", buyer_org.id, phone="9000000002")
+        cat = _sdb.query(_Cat).filter(_Cat.slug == "cement").first()
+        if not cat:
+            cat = _Cat(id=f"cat_{_uuid.uuid4().hex[:8]}", name="Cement", slug="cement")
+            _sdb.add(cat); _sdb.flush()
+        sub = _sdb.query(_Sub).filter(_Sub.slug == "opc").first()
+        if not sub:
+            sub = _Sub(id=f"sub_{_uuid.uuid4().hex[:8]}", category_id=cat.id, name="OPC", slug="opc")
+            _sdb.add(sub); _sdb.flush()
+        mat = _sdb.query(_Mat).filter((_Mat.name.ilike("%cement%")) | (_Mat.material_code == "CEM-SEED-001")).first()
+        if not mat:
+            mat = _Mat(id=f"mat_{_uuid.uuid4().hex[:8]}", category_id=cat.id, subcategory_id=sub.id,
+                       name="Cement OPC 43 Grade", material_code="CEM-SEED-001", unit="Bag", is_active=True)
+            _sdb.add(mat)
+        _sdb.commit()
+        print("[conftest] seed DB missing; created minimal deterministic test users/materials")
+    finally:
+        _sdb.close()
 
 # ── step 3: shared SQLAlchemy session factory ───────────────────────────────
 from sqlalchemy import create_engine

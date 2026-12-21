@@ -286,6 +286,7 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
             item_entry = {
                 "quote_line_item_id": li.id,
                 "requirement_line_item_id": li.requirement_line_item_id,
+                "material_id": getattr(li, "material_id", None),
                 "material_name": li.material_name,
                 "material_id": getattr(li, "material_id", None),
                 "category_id": getattr(li, "category_id", None),
@@ -304,6 +305,12 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
                 "tax_rate_percent": li.tax_rate_bps / 100.0,
                 "tax_paise": int(li.tax_paise),
                 "total_paise": int(li.total_paise),
+                "brand_id": getattr(li, "brand_id", None),
+                "product_id": getattr(li, "product_id", None),
+                "product_variant_id": getattr(li, "product_variant_id", None),
+                "orderable_variant_id": getattr(li, "orderable_variant_id", None),
+                "selected_product_label": getattr(li, "selected_product_label", None),
+                "selected_variant_label": getattr(li, "selected_variant_label", None),
             }
             rli_key = str(li.requirement_line_item_id or "").strip()
             if rli_key:
@@ -464,6 +471,7 @@ def _build_quote_received_payload(db: Session, rfq: RFQ, req_obj: Optional[Requi
             "items": [
                 {
                     "requirement_line_item_id": li.requirement_line_item_id,
+                    "material_id": getattr(li, "material_id", None),
                     "material": li.material_name,
                     "material_id": getattr(li, "material_id", None),
                     "category_id": getattr(li, "category_id", None),
@@ -483,6 +491,12 @@ def _build_quote_received_payload(db: Session, rfq: RFQ, req_obj: Optional[Requi
                     "line_amount_paise": int(li.tax_basis_paise),
                     "line_amount": li.tax_basis_paise / 100.0,
                     "line_total_paise": int(li.total_paise),
+                    "brand_id": getattr(li, "brand_id", None),
+                    "product_id": getattr(li, "product_id", None),
+                    "product_variant_id": getattr(li, "product_variant_id", None),
+                    "orderable_variant_id": getattr(li, "orderable_variant_id", None),
+                    "selected_product_label": getattr(li, "selected_product_label", None),
+                    "selected_variant_label": getattr(li, "selected_variant_label", None),
                 }
                 for li in lines
             ],
@@ -555,6 +569,7 @@ def _build_purchase_order_payload(
         "pdf_url": po.pdf_url or f"/api/v1/procurement/purchase-orders/{po.id}/pdf",
         "items": [
             {
+                "material_id": getattr(it, "material_id", None),
                 "material_name": it.material_name,
                 "material_id": getattr(it, "material_id", None),
                 "category_id": getattr(it, "category_id", None),
@@ -569,6 +584,12 @@ def _build_purchase_order_payload(
                 "unit_price_paise": int(it.unit_price_paise),
                 "tax_rate_bps": int(it.tax_rate_bps),
                 "total_paise": int(it.total_paise),
+                "brand_id": getattr(it, "brand_id", None),
+                "product_id": getattr(it, "product_id", None),
+                "product_variant_id": getattr(it, "product_variant_id", None),
+                "orderable_variant_id": getattr(it, "orderable_variant_id", None),
+                "selected_product_label": getattr(it, "selected_product_label", None),
+                "selected_variant_label": getattr(it, "selected_variant_label", None),
             }
             for it in po_items
         ],

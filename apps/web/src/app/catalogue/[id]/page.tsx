@@ -88,23 +88,53 @@ export default function MaterialDetailPage() {
       });
   }, [materialId, verifiedOnly]);
 
+  const [products, setProducts] = useState<any[]>([]);
+  const [loadingProducts, setLoadingProducts] = useState<boolean>(false);
+  const [selectedBrandId, setSelectedBrandId] = useState<string>("");
+  const [selectedProductId, setSelectedProductId] = useState<string>("");
+  const [selectedVariantId, setSelectedVariantId] = useState<string>("");
+  const [selectedOrderableVariantId, setSelectedOrderableVariantId] = useState<string>("");
+
+  useEffect(() => {
+    setLoadingProducts(true);
+    fetchApi<any>(`/catalogue/materials/${materialId}/products?include_unverified=true`)
+      .then((data) => { setProducts(Array.isArray(data?.products) ? data.products : []); setLoadingProducts(false); })
+      .catch(() => { setProducts([]); setLoadingProducts(false); });
+  }, [materialId]);
+
+  const brands = Array.from(new Map(products.map((p: any) => [p.brand?.id || "__unbranded__", { id: p.brand?.id || "", name: p.brand?.name || "Unbranded / Manufacturer not specified", verification_status: p.brand?.verification_status || "Needs Verification" }])).values());
+  const filteredProducts = products.filter((p: any) => !selectedBrandId ? true : (p.brand?.id || "") === selectedBrandId);
+  const selectedProduct = products.find((p: any) => p.id === selectedProductId) || null;
+  const selectedVariant = selectedProduct?.variants?.find((v: any) => v.id === selectedVariantId) || null;
+  const selectedOrderable = selectedProduct?.orderable_variants?.find((ov: any) => ov.id === selectedOrderableVariantId) || null;
+
   const addToRequisitionCart = () => {
     if (!material) return;
     try {
       const raw = localStorage.getItem("nb_requisition_cart");
       const parsed = raw ? JSON.parse(raw) : [];
       const cart = Array.isArray(parsed) ? parsed : [];
-      if (!cart.find((item: any) => item.material_id === material.id)) {
+      const key = `${material.id}::${selectedOrderableVariantId || selectedProductId || "material"}`;
+      if (!cart.find((item: any) => (item._cart_key || item.material_id) === key)) {
         cart.push({
+          _cart_key: key,
           material_id: material.id,
           material_name: material.name,
           subcategory_name: material.subcategory?.name || material.subcategory_name || "General",
-          unit: material.unit || "Unit",
+          unit: selectedOrderable?.unit || material.unit || "Unit",
           quantity: 1,
+          brand_id: selectedProduct?.brand?.id || null,
+          product_id: selectedProduct?.id || null,
+          product_variant_id: selectedVariant?.id || null,
+          orderable_variant_id: selectedOrderable?.id || null,
+          selected_product_label: selectedProduct ? `${selectedProduct.brand?.name ? selectedProduct.brand.name + " - " : ""}${selectedProduct.name}` : null,
+          selected_variant_label: selectedOrderable?.display_label || selectedVariant?.variant_name || null,
+          verification_status: selectedOrderable?.verification_status || selectedProduct?.verification_status || null,
+          spec_notes: [selectedProduct?.model_name, selectedVariant?.grade, selectedVariant?.size_label, selectedVariant?.finish].filter(Boolean).join(" | ") || "",
         });
       }
       localStorage.setItem("nb_requisition_cart", JSON.stringify(cart));
-      setCartNotice("Added to Requisition Cart");
+      setCartNotice(selectedOrderable ? "Added selected variant to requisition cart" : "Added material to requisition cart");
       setTimeout(() => setCartNotice(null), 2500);
     } catch {
       // ignore storage errors
@@ -215,13 +245,41 @@ export default function MaterialDetailPage() {
               {cartNotice ? `✓ ${cartNotice}` : "Procuring for a project?"}
             </p>
             <div className="flex flex-wrap gap-3 w-full sm:w-auto">
-              <button
-                type="button"
-                onClick={addToRequisitionCart}
-                className="flex-1 sm:flex-initial px-5 py-3 bg-white text-[#2C2624] font-black uppercase tracking-wider text-xs border-3 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] hover:bg-[#FEF7EC] transition"
-              >
-                + Add to Cart
-              </button>
+              <div className="w-full space-y-3 border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
+                <div className="text-[10px] font-black uppercase tracking-widest text-[#2C2624]">Product / Variant Selection (optional)</div>
+                <div className="text-[11px] text-[#2C2624]">Select a verified orderable variant when available. Unbranded/material-only requests remain supported. Candidate records are shown as unverified and are not confirmed orderable products.</div>
+                {loadingProducts ? <div className="text-xs font-bold">Loading products...</div> : null}
+                {!loadingProducts && products.length === 0 ? <div className="text-xs font-bold">No mapped products/brands for this material yet. You can still add the material.</div> : null}
+                {!loadingProducts && products.length > 0 ? (
+                  <div className="grid gap-2">
+                    <select value={selectedBrandId} onChange={(e)=>{setSelectedBrandId(e.target.value); setSelectedProductId(""); setSelectedVariantId(""); setSelectedOrderableVariantId("");}} className="w-full border-2 border-[#2C2624] p-2 text-xs font-bold bg-white">
+                      <option value="">All brands / unbranded</option>
+                      {brands.map((b:any)=> <option key={b.id || b.name} value={b.id}>{b.name} ({b.verification_status || "Needs Verification"})</option>)}
+                    </select>
+                    <select value={selectedProductId} onChange={(e)=>{setSelectedProductId(e.target.value); setSelectedVariantId(""); setSelectedOrderableVariantId("");}} className="w-full border-2 border-[#2C2624] p-2 text-xs font-bold bg-white">
+                      <option value="">Select product/model (optional)</option>
+                      {filteredProducts.map((pr:any)=> <option key={pr.id} value={pr.id}>{(pr.brand?.name ? pr.brand.name + " - " : "")}{pr.name} [{pr.verification_status || "Needs Verification"}]</option>)}
+                    </select>
+                    <select value={selectedVariantId} onChange={(e)=>{setSelectedVariantId(e.target.value); setSelectedOrderableVariantId("");}} className="w-full border-2 border-[#2C2624] p-2 text-xs font-bold bg-white" disabled={!selectedProduct}>
+                      <option value="">Select variant/spec (optional)</option>
+                      {(selectedProduct?.variants || []).map((v:any)=> <option key={v.id} value={v.id}>{v.variant_name || [v.grade,v.size_label,v.finish,v.thickness,v.color].filter(Boolean).join(" / ") || v.id} [{v.verification_status || "Needs Verification"}]</option>)}
+                    </select>
+                    <select value={selectedOrderableVariantId} onChange={(e)=>setSelectedOrderableVariantId(e.target.value)} className="w-full border-2 border-[#2C2624] p-2 text-xs font-bold bg-white" disabled={!selectedProduct}>
+                      <option value="">Select orderable variant (optional)</option>
+                      {(selectedProduct?.orderable_variants || []).filter((ov:any)=> !selectedVariantId || ov.variant_id===selectedVariantId).map((ov:any)=> <option key={ov.id} value={ov.id} disabled={!ov.is_orderable || String(ov.verification_status||'').toLowerCase()==='discontinued'}>{ov.display_label} [{ov.verification_status || "Needs Verification"}]{ov.is_orderable ? "" : " (not orderable)"}</option>)}
+                    </select>
+                    {selectedProduct ? <div className="text-[11px] text-[#2C2624] space-y-1"><div><span className="font-black">Status:</span> {selectedOrderable?.verification_status || selectedProduct.verification_status || "Needs Verification"}</div>{selectedProduct.official_url ? <div><a className="underline" href={selectedProduct.official_url} target="_blank" rel="noreferrer">Source / evidence link</a></div> : <div className="text-[#2C2624]/70">No official source link recorded.</div>}<div className="text-[#2C2624]/70">Specs: {[selectedProduct.model_name, selectedVariant?.grade, selectedVariant?.size_label, selectedVariant?.thickness, selectedVariant?.finish, selectedVariant?.color, selectedVariant?.pack_size].filter(Boolean).join(" | ") || "Not specified"}</div></div> : null}
+                    <button type="button" onClick={()=>{setSelectedBrandId(""); setSelectedProductId(""); setSelectedVariantId(""); setSelectedOrderableVariantId("");}} className="text-[10px] font-black uppercase underline text-left">Clear selection</button>
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={addToRequisitionCart}
+                  className="flex-1 sm:flex-initial px-5 py-3 bg-white text-[#2C2624] font-black uppercase tracking-wider text-xs border-3 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] hover:bg-[#FEF7EC] transition"
+                >
+                  + Add to Cart
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() =>

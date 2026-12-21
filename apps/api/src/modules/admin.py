@@ -8,7 +8,7 @@ from sqlalchemy import func, case
 
 from packages.db.session import get_db
 from packages.db.models import (
-    Material, Category, Subcategory, ServiceCategory, Service,
+    Material, MaterialAlias, Category, Subcategory, ServiceCategory, Service,
     Vendor, VendorVerification, VendorMaterialMapping, VendorServiceMapping,
     VendorProductListing,
     RFQ, Quote, PurchaseOrder, AuditLog, Organization, User, Requirement,
@@ -81,6 +81,10 @@ def admin_requirement_detail(
     return _admin_requirement_dict(r, org.name if org else None)
 
 
+class CatalogueReviewActionRequest(BaseModel):
+    action: str # approve, reject, request_verification
+    reason: Optional[str] = None
+
 @router.get("/overview")
 def get_admin_overview(user = Depends(require_roles("admin")), db: Session = Depends(get_db)):
     """System-wide operational metrics and launch stats"""
@@ -121,6 +125,185 @@ def get_admin_overview(user = Depends(require_roles("admin")), db: Session = Dep
             "purchase_orders": total_pos
         }
     }
+
+@router.get("/catalogue/review")
+def catalogue_review_queue(
+    limit: int = Query(100, ge=1, le=500),
+    user = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Read-only catalogue review queue for unresolved materials, aliases, brands, products and variant templates."""
+    from packages.db.models.catalogue_hierarchy import (
+        Brand, CatalogueProduct, CatalogueProductVariant,
+        CatalogueOrderableVariant, CatalogueSourceMapping,
+    )
+
+    terminal_review_statuses = ["matched_unique_preserve_id", "mapped", "approved", "rejected"]
+    review_filter = ~CatalogueSourceMapping.mapping_status.in_(terminal_review_statuses)
+    type_rows = db.query(
+        CatalogueSourceMapping.source_record_type,
+        func.count(CatalogueSourceMapping.id),
+    ).filter(review_filter).group_by(CatalogueSourceMapping.source_record_type).all()
+    status_rows = db.query(
+        CatalogueSourceMapping.mapping_status,
+        func.count(CatalogueSourceMapping.id),
+    ).filter(review_filter).group_by(CatalogueSourceMapping.mapping_status).all()
+    review_rows = (
+        db.query(CatalogueSourceMapping)
+        .filter(review_filter)
+        .order_by(CatalogueSourceMapping.source_record_type, CatalogueSourceMapping.source_record_key)
+        .limit(limit)
+        .all()
+    )
+
+    counts = {
+        "materials": db.query(Material).count(),
+        "active_materials": db.query(Material).filter(Material.is_active == True).count(),
+        "categories": db.query(Category).count(),
+        "subcategories": db.query(Subcategory).count(),
+        "material_aliases": db.query(MaterialAlias).count(),
+        "brands_total": db.query(Brand).count(),
+        "brands_needs_verification": db.query(Brand).filter(func.lower(Brand.verification_status) == "needs verification").count(),
+        "products_total": db.query(CatalogueProduct).count(),
+        "products_needs_verification": db.query(CatalogueProduct).filter(func.lower(CatalogueProduct.verification_status) == "needs verification").count(),
+        "product_variants_total": db.query(CatalogueProductVariant).count(),
+        "orderable_variants_total": db.query(CatalogueOrderableVariant).count(),
+        "orderable_variants_orderable": db.query(CatalogueOrderableVariant).filter(CatalogueOrderableVariant.is_orderable == True).count(),
+        "source_mappings_total": db.query(CatalogueSourceMapping).count(),
+        "review_queue_total": db.query(CatalogueSourceMapping).filter(review_filter).count(),
+        "approved_review_mappings": db.query(CatalogueSourceMapping).filter(CatalogueSourceMapping.mapping_status == "approved").count(),
+        "rejected_review_mappings": db.query(CatalogueSourceMapping).filter(CatalogueSourceMapping.mapping_status == "rejected").count(),
+    }
+    items = [{
+        "id": row.id,
+        "source_record_type": row.source_record_type,
+        "source_record_key": row.source_record_key,
+        "canonical_entity_type": row.canonical_entity_type,
+        "canonical_entity_id": row.canonical_entity_id,
+        "mapping_status": row.mapping_status,
+        "notes": row.notes,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    } for row in review_rows]
+
+    return {
+        "counts": counts,
+        "review_counts_by_type": dict(type_rows),
+        "review_counts_by_status": dict(status_rows),
+        "review_items": items,
+        "limit": limit,
+    }
+
+
+@router.post("/catalogue/review/source-mappings/{mapping_id}/transition")
+def transition_catalogue_review(
+    mapping_id: str,
+    req: CatalogueReviewActionRequest,
+    user = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    from packages.db.models.catalogue_hierarchy import CatalogueSourceMapping
+
+    mapping = db.query(CatalogueSourceMapping).filter(CatalogueSourceMapping.id == mapping_id).first()
+    if not mapping:
+        raise HTTPException(status_code=404, detail="Catalogue review record not found")
+
+    action = (req.action or "").strip().lower()
+    if action not in {"approve", "reject", "request_verification"}:
+        raise HTTPException(status_code=400, detail="Action must be approve, reject, or request_verification")
+
+    if mapping.mapping_status in {"matched_unique_preserve_id", "mapped"}:
+        raise HTTPException(status_code=400, detail="Matched source mappings are not review-queue records")
+    if mapping.mapping_status in {"approved", "rejected"}:
+        raise HTTPException(status_code=409, detail=f"Review record is already {mapping.mapping_status}")
+
+    reason = (req.reason or "").strip() or None
+    if action in {"reject", "request_verification"} and not reason:
+        raise HTTPException(status_code=400, detail="A reason is required for rejection or verification requests")
+
+    try:
+        notes_data = json.loads(mapping.notes) if mapping.notes else {}
+    except (TypeError, ValueError):
+        notes_data = {"raw_notes": mapping.notes}
+    if not isinstance(notes_data, dict):
+        notes_data = {"raw_notes": mapping.notes}
+
+    now_utc = datetime.now(timezone.utc)
+
+    if action == "approve":
+        if mapping.source_record_type != "material_alias_candidate":
+            raise HTTPException(
+                status_code=400,
+                detail="Approve is enabled only for resolved material alias candidates. Brand, product, manufacturer and variant evidence requires primary-source verification; reject or request verification instead.",
+            )
+        if not mapping.canonical_entity_id or not mapping.canonical_entity_id.startswith("mat_"):
+            raise HTTPException(status_code=400, detail="Alias candidate is not linked to an existing material; resolve the material mapping before approval")
+
+        alias_name = (notes_data.get("alias_name") or "").strip()
+        if not alias_name:
+            raise HTTPException(status_code=400, detail="Alias evidence is missing alias_name")
+
+        material = db.query(Material).filter(Material.id == mapping.canonical_entity_id).first()
+        if not material:
+            raise HTTPException(status_code=404, detail="Linked material not found")
+
+        alias_exists = db.query(MaterialAlias).filter(
+            MaterialAlias.material_id == material.id,
+            func.lower(MaterialAlias.alias_name) == alias_name.lower(),
+        ).first()
+        if not alias_exists:
+            db.add(MaterialAlias(
+                material_id=material.id,
+                alias_name=alias_name,
+                locale=(notes_data.get("locale") or "en"),
+            ))
+
+        mapping.mapping_status = "approved"
+        audit_action = "CATALOGUE_REVIEW_APPROVED"
+        audit_details = {
+            "source_record_type": mapping.source_record_type,
+            "canonical_entity_id": mapping.canonical_entity_id,
+            "alias_name": alias_name,
+            "reason": reason,
+        }
+    else:
+        new_status = "rejected" if action == "reject" else "needs_verification"
+        mapping.mapping_status = new_status
+        audit_action = "CATALOGUE_REVIEW_REJECTED" if action == "reject" else "CATALOGUE_REVIEW_REQUESTED_VERIFICATION"
+        audit_details = {
+            "source_record_type": mapping.source_record_type,
+            "canonical_entity_id": mapping.canonical_entity_id,
+            "reason": reason,
+        }
+
+    notes_data["admin_review"] = {
+        "action": action,
+        "reason": reason,
+        "by": user.id,
+        "at": now_utc.isoformat(),
+    }
+    mapping.notes = json.dumps(notes_data, ensure_ascii=False)
+    mapping.updated_at = now_utc
+    db.commit()
+
+    log_audit_event(
+        db,
+        audit_action,
+        "catalogue_source_mapping",
+        mapping.id,
+        user=user,
+        details=audit_details,
+    )
+
+    return {
+        "status": "success",
+        "id": mapping.id,
+        "source_record_type": mapping.source_record_type,
+        "canonical_entity_id": mapping.canonical_entity_id,
+        "mapping_status": mapping.mapping_status,
+        "reviewed_by": user.id,
+        "reviewed_at": now_utc.isoformat(),
+    }
+
 
 @router.get("/verifications")
 def list_pending_verifications(
@@ -562,8 +745,9 @@ def list_duplicate_reviews(
 
 
 class ListingReviewRequest(BaseModel):
-    decision: str # approved / approve / rejected / reject
+    decision: str # approved / approve / rejected / reject / request_correction
     notes: Optional[str] = None
+    reason: Optional[str] = None
 
 
 @router.get("/listings")
@@ -626,18 +810,28 @@ def review_admin_product_listing(
         raise HTTPException(status_code=404, detail="Product listing not found")
 
     dec = (req.decision or "").strip().lower()
+    decided_action = dec
     if dec in {"approve", "approved"}:
         next_status = "approved"
+        decided_action = "approved"
     elif dec in {"reject", "rejected"}:
         next_status = "rejected"
+        decided_action = "rejected"
+    elif dec in {"request_correction", "request-correction", "corrections", "correction_requested"}:
+        next_status = "rejected"
+        decided_action = "correction_requested"
     else:
-        raise HTTPException(status_code=400, detail="Decision must be approve/approved or reject/rejected")
+        raise HTTPException(status_code=400, detail="Decision must be approve/approved, reject/rejected or request_correction")
+
+    reason = (req.reason or req.notes or "").strip()
+    if decided_action in {"rejected", "correction_requested"} and not reason:
+        raise HTTPException(status_code=400, detail="A rejection/correction reason is required")
 
     now_utc = datetime.now(timezone.utc)
     pl.listing_status = next_status
     pl.reviewed_by = user.id
     pl.reviewed_at = now_utc
-    pl.review_notes = (req.notes or "").strip() or None
+    pl.review_notes = (req.reason or req.notes or "").strip() or None
 
     if next_status == "approved" and pl.material_id:
         existing_map = (
@@ -674,14 +868,16 @@ def review_admin_product_listing(
         "vendor_product_listing",
         pl.id,
         user=user,
-        details={"decision": next_status, "vendor_id": pl.vendor_id, "material_id": pl.material_id},
+        details={"decision": next_status, "action": decided_action, "reason": reason or None, "vendor_id": pl.vendor_id, "material_id": pl.material_id},
     )
     return {
         "id": pl.id,
         "listing_status": pl.listing_status,
+        "decision": decided_action,
         "reviewed_by": pl.reviewed_by,
         "reviewed_at": pl.reviewed_at.isoformat() if pl.reviewed_at else None,
         "review_notes": pl.review_notes,
+        "rejection_reason": pl.review_notes if next_status == "rejected" else None,
     }
 
 # ---------------------------------------------------------------------------

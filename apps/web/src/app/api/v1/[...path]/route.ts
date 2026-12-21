@@ -70,6 +70,29 @@ import {
   validateAndNormalizeImportRow,
 } from "@/lib/vendor-catalog-import";
 import {
+  WorkflowError,
+  wfAdminDownloadUrl,
+  wfAdminListSubmissions,
+  wfAdminMapRow,
+  wfAdminPublishSubmission,
+  wfAdminReviewProposal,
+  wfAdminReviewSubmission,
+  wfAdminSubmissionDetail,
+  wfAdminSubmissionHistory,
+  wfConfirmImport,
+  wfEditImportRow,
+  wfListVendorImports,
+  wfListVendorSubmissions,
+  wfResolveDuplicate,
+  wfRevalidateImport,
+  wfSourceFile,
+  wfVendorDownloadUrl,
+  wfVendorImportDetail,
+  wfVendorImportHistory,
+  wfVendorSubmissionDetail,
+  wfVendorUpload,
+} from "@/lib/catalogue-workflow";
+import {
   CANONICAL_UNITS,
   convertWithMaterial,
   normalizeUnit,
@@ -2334,6 +2357,12 @@ async function createRequirement(user: SessionUser, body: any) {
       capacity_or_workers: item.capacity_or_workers ? String(item.capacity_or_workers).trim() : null,
       target_price_paise: item.target_price_paise ?? null,
       spec_notes: item.spec_notes ? String(item.spec_notes).trim() : null,
+      brand_id: item.brand_id ? String(item.brand_id).trim() || null : null,
+      product_id: item.product_id ? String(item.product_id).trim() || null : null,
+      product_variant_id: item.product_variant_id ? String(item.product_variant_id).trim() || null : null,
+      orderable_variant_id: item.orderable_variant_id ? String(item.orderable_variant_id).trim() || null : null,
+      selected_product_label: item.selected_product_label ? String(item.selected_product_label).trim() || null : null,
+      selected_variant_label: item.selected_variant_label ? String(item.selected_variant_label).trim() || null : null,
     });
   }
 
@@ -2378,8 +2407,8 @@ async function createRequirement(user: SessionUser, body: any) {
     const rliId = newId("rli");
     await sql(
       `insert into requirement_line_items
-        (id, requirement_id, material_id, service_id, service_category_id, requirement_kind, material_name, subcategory_name, quantity, unit, duration_text, capacity_or_workers, target_price_paise, spec_notes)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        (id, requirement_id, material_id, service_id, service_category_id, requirement_kind, material_name, subcategory_name, quantity, unit, duration_text, capacity_or_workers, target_price_paise, spec_notes, brand_id, product_id, product_variant_id, orderable_variant_id, selected_product_label, selected_variant_label)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
       [
         rliId,
         requirement.id,
@@ -2395,6 +2424,12 @@ async function createRequirement(user: SessionUser, body: any) {
         item.capacity_or_workers,
         item.target_price_paise,
         item.spec_notes,
+        item.brand_id,
+        item.product_id,
+        item.product_variant_id,
+        item.orderable_variant_id,
+        item.selected_product_label,
+        item.selected_variant_label,
       ]
     );
     insertedItems.push({ id: rliId, ...item });
@@ -2568,6 +2603,12 @@ async function requirementDetail(user: SessionUser, id: string) {
       capacity_or_workers: it.capacity_or_workers || null,
       target_price_paise: it.target_price_paise === null ? null : num(it.target_price_paise),
       spec_notes: it.spec_notes,
+      brand_id: it.brand_id || null,
+      product_id: it.product_id || null,
+      product_variant_id: it.product_variant_id || null,
+      orderable_variant_id: it.orderable_variant_id || null,
+      selected_product_label: it.selected_product_label || null,
+      selected_variant_label: it.selected_variant_label || null,
       active_rfq_id: it.active_rfq_id || rfq?.id || null,
       active_rfq_number: it.active_rfq_number || rfq?.rfq_number || null,
       active_rfq_title: it.active_rfq_title || null,
@@ -9586,7 +9627,7 @@ async function whatsappWebhookPost(req: NextRequest) {
 
 async function dispatch(req: NextRequest, path: string[]) {
   const method = req.method.toUpperCase();
-  const [p0, p1, p2, p3, p4, p5] = path;
+  const [p0, p1, p2, p3, p4, p5, p6] = path;
 
   const publicFallback = () => {
     const url = new URL(req.url);
@@ -9701,13 +9742,26 @@ async function dispatch(req: NextRequest, path: string[]) {
         if (p3 && p4 === "activate" && method === "POST") return setMyServiceListingActive(user, p3, true);
       }
       if (p2 === "imports") {
-        if (p3 === "upload" && method === "POST") return uploadMyCatalogImport(req, user);
-        if (!p3 && method === "GET") return listMyCatalogImports(user);
-        if (p3 && !p4 && method === "GET") return getMyCatalogImportDetail(user, p3);
-        if (p3 && p4 === "confirm" && method === "POST") return confirmMyCatalogImport(user, p3, await req.json().catch(() => ({})));
-        if (p3 && p4 === "rows" && path[5] && (method === "PUT" || method === "PATCH")) {
-          return editMyCatalogImportRow(user, p3, path[5], await req.json().catch(() => ({})));
+        if (p3 === "upload" && method === "POST") return wfVendorUpload(req, user);
+        if (!p3 && method === "GET") return wfListVendorImports(user);
+        if (p3 && !p4 && method === "GET") return wfVendorImportDetail(user, p3);
+        if (p3 && p4 === "source-file" && method === "GET") {
+          return wfSourceFile(p3, new URL(req.url).searchParams.get("t") || "", ["vendor", "admin"]);
         }
+        if (p3 && p4 === "download-url" && method === "GET") return wfVendorDownloadUrl(user, p3);
+        if (p3 && p4 === "history" && method === "GET") return wfVendorImportHistory(user, p3);
+        if (p3 && p4 === "revalidate" && method === "POST") return wfRevalidateImport(user, p3);
+        if (p3 && p4 === "confirm" && method === "POST") return wfConfirmImport(user, p3, await req.json().catch(() => ({})));
+        if (p3 && p4 === "rows" && p5 && (method === "PUT" || method === "PATCH")) {
+          return wfEditImportRow(user, p3, p5, await req.json().catch(() => ({})));
+        }
+        if (p3 && p4 === "rows" && p5 && p6 === "duplicate-resolution" && method === "POST") {
+          return wfResolveDuplicate(user, p3, p5, await req.json().catch(() => ({})));
+        }
+      }
+      if (p2 === "submissions") {
+        if (!p3 && method === "GET") return wfListVendorSubmissions(user);
+        if (p3 && !p4 && method === "GET") return wfVendorSubmissionDetail(user, p3);
       }
     }
     if (p1 && p2 === "listings" && !p3 && method === "GET") {
@@ -10159,6 +10213,31 @@ async function dispatch(req: NextRequest, path: string[]) {
     if (p1 === "listings" && p2 && p3 === "review" && method === "POST") {
       return reviewAdminProductListing(user, p2, await req.json().catch(() => ({})));
     }
+    if (p1 === "catalogue" && p2 === "submissions") {
+      if (!p3 && method === "GET") return wfAdminListSubmissions(user, req);
+      if (p3 && !p4 && method === "GET") return wfAdminSubmissionDetail(user, p3);
+      if (p3 && p4 === "history" && method === "GET") return wfAdminSubmissionHistory(user, p3);
+      if (p3 && p4 === "source-download-url" && method === "GET") return wfAdminDownloadUrl(user, p3);
+      if (p3 && p4 === "source-file" && method === "GET") {
+        const rawToken = new URL(req.url).searchParams.get("t") || "";
+        if (rawToken) return wfSourceFile(p3, rawToken, ["admin"]);
+        const signed = await wfAdminDownloadUrl(user, p3).then((r) => r.json());
+        const u = new URL(String(signed.url || ""), "http://local");
+        return wfSourceFile(p3, u.searchParams.get("t") || "", ["admin"]);
+      }
+      if (p3 && p4 === "review" && method === "POST") {
+        return wfAdminReviewSubmission(user, p3, await req.json().catch(() => ({})));
+      }
+      if (p3 && p4 === "publish" && method === "POST") {
+        return wfAdminPublishSubmission(user, p3, await req.json().catch(() => ({})));
+      }
+      if (p3 && p4 === "rows" && p5 && (method === "PATCH" || method === "PUT" || method === "POST")) {
+        return wfAdminMapRow(user, p3, p5, await req.json().catch(() => ({})));
+      }
+      if (p3 && p4 === "category-proposals" && p5 && method === "POST") {
+        return wfAdminReviewProposal(user, p3, p5, await req.json().catch(() => ({})));
+      }
+    }
   }
 
   return json({ detail: `Unknown endpoint: ${method} /${path.join("/")}` }, 404);
@@ -10186,14 +10265,19 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] 
         503
       );
     }
-    const status = error instanceof HttpError ? error.status : 500;
+    const status =
+      error instanceof HttpError || error instanceof WorkflowError
+        ? error.status
+        : error instanceof CatalogImportError
+        ? error.statusCode
+        : 500;
     if (status >= 500) {
       // Never leak internal error details for 5xx
       const rid = crypto.randomUUID?.() || String(Date.now());
       console.error("[api-catchall] Unhandled 5xx", rid, error?.stack || error?.message || error);
       return json({ detail: "An internal server error occurred.", request_id: rid }, 500);
     }
-    // For 4xx, preserve the message if it's a controlled HttpError message (not raw stack)
+    // For 4xx, preserve the message if it's a controlled error (not raw stack)
     return json({ detail: error?.message || "Request error" }, status);
   }
 }

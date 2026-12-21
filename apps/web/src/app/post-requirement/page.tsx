@@ -77,10 +77,17 @@ export default function PostRequirementPage() {
                 subcategory_name: c.subcategory_name || "General",
                 quantity: Number(c.quantity) || 1,
                 unit: c.unit || "Unit",
-                spec_notes: "",
+                spec_notes: c.spec_notes || "",
                 search_query: c.material_name || "",
                 search_results: [],
                 is_searching: false,
+                brand_id: c.brand_id || null,
+                product_id: c.product_id || null,
+                product_variant_id: c.product_variant_id || null,
+                orderable_variant_id: c.orderable_variant_id || null,
+                selected_product_label: c.selected_product_label || null,
+                selected_variant_label: c.selected_variant_label || null,
+                verification_status: c.verification_status || null,
               }))
             );
             setPrefillTitle(

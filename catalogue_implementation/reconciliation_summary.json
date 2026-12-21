@@ -1,0 +1,37 @@
+{
+  "generated_at": "2026-12-17T15:54:32.244619",
+  "workbook_counts": {
+    "master_rows_total": 10633,
+    "expanded_rows_total": 7183,
+    "csv_only_rows_total": 3450,
+    "master_distinct_exact_triplets": 10633,
+    "master_expanded_present_triplets": 4314,
+    "master_csv_present_triplets": 3450,
+    "presence_counts": {
+      "Original CSV only (exact)": 3450,
+      "Present in both (exact)": 2869,
+      "Expanded XLSX only (exact)": 4314
+    },
+    "normalized_key_groups": 7183,
+    "normalized_groups_with_multiple_exact_variants": 3450,
+    "csvonly_rows_recomputed": 3450,
+    "csvonly_rows_with_normalized_counterpart_in_expanded_recomputed": 3450
+  },
+  "outputs": {
+    "source_reconciliation_rows": 10633,
+    "canonical_material_rows": 7183,
+    "duplicate_review_rows": 15611,
+    "alias_rows": 3450,
+    "category_subcategory_audit_rows": 184,
+    "unresolved_rows": 4567,
+    "source_to_canonical_rows": 10633,
+    "csvonly_rows": 3450
+  },
+  "notes": [
+    "Counts are computed from workbook sheets exported without sampling.",
+    "Source rows are not treated as orderable SKUs.",
+    "Canonical materials are keyed by normalized category+subcategory+material name to preserve context.",
+    "Same normalized name in different category/subcategory is preserved and flagged for manual review, not merged.",
+    "CSV-only rows with normalized counterparts are preserved for review and not silently merged."
+  ]
+}

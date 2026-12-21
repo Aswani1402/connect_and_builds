@@ -941,6 +941,7 @@ Module._load = function (request) {
   if (request === "@/lib/public-fallback") return require(path.join(TMP_DIR, "lib", "public-fallback.js"));
   if (request === "@/lib/public-vendor") return require(path.join(TMP_DIR, "lib", "public-vendor.js"));
   if (request === "@/lib/vendor-catalog-import") return require(path.join(TMP_DIR, "lib", "vendor-catalog-import.js"));
+  if (request === "@/lib/catalogue-workflow") return require(path.join(TMP_DIR, "lib", "catalogue-workflow.js"));
   if (request === "@/lib/whatsapp") return require(path.join(TMP_DIR, "lib", "whatsapp.js"));
   if (request === "next/server") {
     return {

@@ -10,10 +10,23 @@ from packages.db.models.security import (
     AuthOtpEvent,
 )
 from packages.db.models.catalogue import Category, Subcategory, Material, MaterialAlias, ServiceCategory, Service
+
+from packages.db.models.catalogue_hierarchy import (
+    Manufacturer, Brand, BrandAlias, CatalogueProduct, CatalogueProductAlias,
+    CatalogueProductSpec, CatalogueProductVariant, CatalogueOrderableVariant,
+    CatalogueProductEvidence, CatalogueMaterialProductLink, CatalogueSourceMapping,
+)
 from packages.db.models.vendor import (
     Vendor, VendorAlias, VendorCategoryMapping, VendorVerification,
     VendorMaterialMapping, VendorServiceMapping, VendorProductListing,
     VendorImportBatch, VendorImportRow,
+)
+from packages.db.models.catalogue_workflow import (
+    CatalogueSubmission,
+    CatalogueSubmissionRow,
+    CatalogueApprovalHistory,
+    CatalogueCategoryProposal,
+    CataloguePublicationRecord,
 )
 from packages.db.models.procurement import Project, Requirement, RequirementLineItem, RFQ, RFQLineItem, RFQVendorInvitation, RFQCollectionExtension, ActiveRFQLineItemClaim, RFQDigestCheckpoint
 from packages.db.models.commercial import (
@@ -58,6 +71,17 @@ __all__ = [
     "MaterialAlias",
     "ServiceCategory",
     "Service",
+    "Manufacturer",
+    "Brand",
+    "BrandAlias",
+    "CatalogueProduct",
+    "CatalogueProductAlias",
+    "CatalogueProductSpec",
+    "CatalogueProductVariant",
+    "CatalogueOrderableVariant",
+    "CatalogueProductEvidence",
+    "CatalogueMaterialProductLink",
+    "CatalogueSourceMapping",
     "Vendor",
     "VendorAlias",
     "VendorCategoryMapping",
@@ -67,6 +91,11 @@ __all__ = [
     "VendorProductListing",
     "VendorImportBatch",
     "VendorImportRow",
+    "CatalogueSubmission",
+    "CatalogueSubmissionRow",
+    "CatalogueApprovalHistory",
+    "CatalogueCategoryProposal",
+    "CataloguePublicationRecord",
     "Project",
     "Requirement",
     "RequirementLineItem",

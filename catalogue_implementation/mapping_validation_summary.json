@@ -1,0 +1,17 @@
+{
+  "mapping_rows": 7183,
+  "unique_canonical_ids": 7183,
+  "duplicate_canonical_ids": 0,
+  "unique_db_material_ids": 6319,
+  "duplicate_db_material_ids": 0,
+  "db_ids_mapped_more_than_once": 0,
+  "db_materials_not_mapped": 0,
+  "status_counts": {
+    "matched_unique_preserve_id": 6319,
+    "unmatched_new_canonical_candidate": 864
+  },
+  "matched_with_mismatches": 0,
+  "unmatched_rows": 864,
+  "req_line_item_material_refs_total": 16,
+  "req_line_item_refs_covered_by_mapped_materials": 16
+}

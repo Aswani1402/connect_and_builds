@@ -1,0 +1,25 @@
+{
+  "mode": "dry-run",
+  "db": "catalogue_implementation\\_tmp\\legacy_migrated.db",
+  "started_at": "2026-12-17T12:34:39",
+  "counts": {
+    "matched_mappings_seen": 6319,
+    "unmatched_candidates_seen": 864,
+    "source_mapping_would_upsert": 6319,
+    "unmatched_canonical_kept_for_review": 864,
+    "evidence_skipped_incomplete": 9
+  },
+  "errors": [],
+  "warnings": [],
+  "finished_at": "2026-12-17T12:34:39",
+  "status": "dry_run_ok",
+  "validation": {
+    "mapping_rows": 7183,
+    "canonical_rows": 7183,
+    "brands_rows": 212,
+    "products_rows": 9,
+    "evidence_rows": 9,
+    "alias_rows": 3450,
+    "db_material_count": 6319
+  }
+}

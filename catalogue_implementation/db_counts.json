@@ -1,0 +1,85 @@
+{
+  "generated_at": "2026-12-17T18:01:58.276143",
+  "dbs": {
+    "root": {
+      "path": "C:\\Users\\Aswini_Ayappan\\OneDrive\\Desktop\\najil_builds\\NanjilBuilds\\nanjilbuilds.db",
+      "exists": true,
+      "sha256": "EA6B25A7674BB11B4716CFF44C262456784BA4331E978E3F67FE2681DB115071",
+      "size": 2908160,
+      "counts": {
+        "material_categories": 10,
+        "material_subcategories": 184,
+        "materials": 6319,
+        "material_aliases": null,
+        "vendors": 272,
+        "vendor_materials": null,
+        "vendor_product_listings": null,
+        "vendor_service_mappings": null,
+        "requirement_line_items": 265,
+        "rfq_line_items": 65,
+        "quote_line_items": 84,
+        "purchase_order_items": 22,
+        "saved_materials": null,
+        "purchase_requirements": null,
+        "rfqs": 24,
+        "quotes": 32,
+        "purchase_orders": 11,
+        "materials_columns": [
+          "id",
+          "category_id",
+          "subcategory_id",
+          "name",
+          "spec",
+          "unit",
+          "created_at",
+          "updated_at"
+        ],
+        "materials_distinct_category_id": 10,
+        "materials_distinct_subcategory_id": 184,
+        "materials_distinct_name_norm": 5932
+      }
+    },
+    "apps": {
+      "path": "C:\\Users\\Aswini_Ayappan\\OneDrive\\Desktop\\najil_builds\\NanjilBuilds\\apps\\nanjilbuilds.db",
+      "exists": true,
+      "sha256": "1B2560F302BEFF6741441F35E82F1363EF8C7B1B9DCB64F71C04D06627896F3F",
+      "size": 1191936,
+      "counts": {
+        "material_categories": 0,
+        "material_subcategories": 0,
+        "materials": 0,
+        "material_aliases": 0,
+        "vendors": 0,
+        "vendor_materials": 0,
+        "vendor_product_listings": 0,
+        "vendor_service_mappings": null,
+        "requirement_line_items": 0,
+        "rfq_line_items": 0,
+        "quote_line_items": 0,
+        "purchase_order_items": 0,
+        "saved_materials": null,
+        "purchase_requirements": null,
+        "rfqs": 0,
+        "quotes": 0,
+        "purchase_orders": 0,
+        "materials_columns": [
+          "id",
+          "category_id",
+          "subcategory_id",
+          "material_code",
+          "name",
+          "spec",
+          "grade_variant",
+          "unit",
+          "is_active",
+          "created_at",
+          "updated_at"
+        ],
+        "materials_distinct_category_id": 0,
+        "materials_distinct_subcategory_id": 0,
+        "materials_distinct_name_norm": 0,
+        "material_aliases_distinct_material_id": 0
+      }
+    }
+  }
+}

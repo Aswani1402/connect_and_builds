@@ -38,10 +38,41 @@ function normHeader(h: string): string {
     brand: "brand",
     make: "brand",
     manufacturer: "brand",
+    manufacturer_name: "brand",
     specification: "specification",
     spec: "specification",
     specs: "specification",
-    description: "specification",
+    specifications: "specifications",
+    description: "description",
+    product_description: "description",
+    category: "category_name",
+    category_name: "category_name",
+    subcategory: "subcategory_name",
+    sub_category: "subcategory_name",
+    subcategory_name: "subcategory_name",
+    material_type: "material_type",
+    product_type: "material_type",
+    model: "model_name",
+    model_name: "model_name",
+    model_number: "model_name",
+    model_no: "model_name",
+    product_model: "model_name",
+    sku: "sku_code",
+    sku_code: "sku_code",
+    product_code: "sku_code",
+    product_sku: "sku_code",
+    item_code: "sku_code",
+    supplier: "vendor_name",
+    supplier_name: "vendor_name",
+    vendor: "vendor_name",
+    vendor_name: "vendor_name",
+    source_document: "source_document",
+    source_file: "source_document",
+    source_page: "source_page",
+    page: "source_page",
+    source_row: "source_row_ref",
+    source_row_ref: "source_row_ref",
+    row_ref: "source_row_ref",
     unit: "unit",
     uom: "unit",
     price: "unit_price",
@@ -247,6 +278,19 @@ function colRefToIndex(ref: string): number {
 
 function parseXlsx(buf: Buffer): Record<string, string>[] {
   const entries = unzipEntries(buf);
+  for (const name of Object.keys(entries)) {
+    if (/vbaproject|macrosheet|externallink/i.test(name)) {
+      throw new CatalogImportError("XLSX file contains macros or external links and is not permitted.", 400);
+    }
+  }
+  for (const name of Object.keys(entries)) {
+    if (/\.xml$/i.test(name)) {
+      const head = entries[name].subarray(0, 4096).toString("utf8").toLowerCase();
+      if (head.includes("<!doctype") || head.includes("<!entity")) {
+        throw new CatalogImportError("XML documents with DTD or entity declarations are not permitted.", 400);
+      }
+    }
+  }
   const sheetKey = entries["xl/worksheets/sheet1.xml"]
     ? "xl/worksheets/sheet1.xml"
     : Object.keys(entries).find((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k));
@@ -391,7 +435,9 @@ function parsePdf(buf: Buffer): Record<string, string>[] {
 function parseXls(buf: Buffer): Record<string, string>[] {
   const txt = buf.toString("utf8").trimStart();
   if (txt.startsWith("<?xml") || txt.startsWith("<Workbook")) {
-    if (/<!doctype|<!entity/i.test(txt.slice(0, 4096))) {
+    const head = txt.slice(0, 4096).toLowerCase();
+    if (head.includes("<!doctype") || head.includes("<!entity")) {
+
       throw new CatalogImportError("XML documents with DTD or entity declarations are not permitted.", 400);
     }
     const matrix: string[][] = [];
@@ -537,7 +583,29 @@ function parseXls(buf: Buffer): Record<string, string>[] {
   return rowsToDicts(matrix);
 }
 
-export function parseUploadedCatalogFile(filename: string, buf: Buffer): { ext: string; rows: Record<string, string>[] } {
+const EXT_MIME_ALLOW: Record<string, string[]> = {
+  csv: ["text/csv", "text/plain", "application/csv", "application/vnd.ms-excel", "application/octet-stream"],
+  xlsx: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream", "application/zip"],
+  xls: ["application/vnd.ms-excel", "application/octet-stream", "text/xml", "application/xml"],
+  pdf: ["application/pdf", "application/octet-stream"],
+};
+
+export function validateUploadMime(filename: string, contentType?: string | null): void {
+  const ext = filename.includes(".") ? filename.split(".").pop()!.trim().toLowerCase() : "";
+  const ct = String(contentType || "").split(";")[0].trim().toLowerCase();
+  if (!ext || !ALLOWED_EXT.has(ext)) {
+    throw new CatalogImportError(`Unsupported file type '.${ext || "unknown"}'. Allowed: CSV, XLSX, XLS, PDF.`, 400);
+  }
+  if (ct && !EXT_MIME_ALLOW[ext].includes(ct)) {
+    throw new CatalogImportError(`File MIME type '${ct}' does not match the .${ext} file extension.`, 400);
+  }
+}
+
+export function parseUploadedCatalogFile(
+  filename: string,
+  buf: Buffer,
+  contentType?: string | null
+): { ext: string; rows: Record<string, string>[] } {
   if (!filename || !filename.includes(".")) {
     throw new CatalogImportError("Filename must include a valid extension (.csv, .xlsx, .xls, .pdf).", 400);
   }
@@ -545,59 +613,147 @@ export function parseUploadedCatalogFile(filename: string, buf: Buffer): { ext: 
   if (!ALLOWED_EXT.has(ext)) {
     throw new CatalogImportError(`Unsupported file type '.${ext}'. Allowed: CSV, XLSX, XLS, PDF.`, 400);
   }
+  const ct = String(contentType || "").split(";")[0].trim().toLowerCase();
+  if (ct && !EXT_MIME_ALLOW[ext].includes(ct)) {
+    throw new CatalogImportError(`File MIME type '${ct}' does not match the .${ext} file extension.`, 400);
+  }
   if (!buf || buf.length === 0) {
     throw new CatalogImportError("Uploaded file is empty.", 400);
   }
   if (buf.length > MAX_IMPORT_BYTES) {
     throw new CatalogImportError(`File exceeds maximum allowed size of ${MAX_IMPORT_BYTES / (1024 * 1024)} MB.`, 413);
   }
-  try {
-    if (ext === "csv") {
-      if (buf.includes(0)) throw new CatalogImportError("Malformed CSV file: contains binary NUL bytes.", 400);
-      const text = buf.toString("utf8").replace(/^\uFEFF/, "");
-      const lines = text.split(/\r?\n/);
-      if (lines.length > MAX_SHEET_ROWS) {
-        throw new CatalogImportError("CSV exceeds the maximum supported row limit.", 422);
-      }
-      const matrix = lines.map((line) => {
-        const cols = splitCsvLine(line);
-        if (cols.length > MAX_SHEET_COLS) {
-          throw new CatalogImportError("CSV exceeds the maximum supported column limit.", 422);
-        }
-        return cols;
-      });
-      return { ext, rows: rowsToDicts(matrix) };
+  let rows: Record<string, string>[] = [];
+  let sourcePage = "";
+  if (ext === "csv") {
+    if (buf.includes(0)) throw new CatalogImportError("Malformed CSV file: contains binary NUL bytes.", 400);
+    const text = buf.toString("utf8").replace(/^\uFEFF/, "");
+    const ctrl = [...text].find((ch) => ch.charCodeAt(0) < 32 && ch !== "\t" && ch !== "\n" && ch !== "\r");
+    if (ctrl !== undefined) throw new CatalogImportError("CSV contains unsupported control characters.", 400);
+    rows = rowsToDicts(text.split(/\r?\n/).map(splitCsvLine));
+  } else if (ext === "xlsx") {
+    if (buf.length < 4 || buf.readUInt32LE(0) !== 0x04034b50) {
+      throw new CatalogImportError("Invalid XLSX ZIP header.", 400);
     }
-    if (ext === "xlsx") return { ext, rows: parseXlsx(buf) };
-    if (ext === "xls") return { ext, rows: parseXls(buf) };
-    return { ext, rows: parsePdf(buf) };
-  } catch (err: any) {
-    if (err instanceof CatalogImportError) throw err;
-    throw new CatalogImportError("Could not safely parse the uploaded file.", 422);
+    rows = parseXlsx(buf);
+  } else if (ext === "xls") {
+    const xml = buf.toString("utf8").trimStart();
+    if (!xml.startsWith("<?xml") && !xml.startsWith("<Workbook")) {
+      const ole = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+      if (buf.length < 8 || !buf.subarray(0, 8).equals(ole)) {
+        throw new CatalogImportError("Invalid XLS file signature.", 400);
+      }
+    }
+    rows = parseXls(buf);
+  } else {
+    rows = parsePdf(buf);
+    sourcePage = "1";
   }
+  if (rows.length > MAX_IMPORT_ROWS) {
+    throw new CatalogImportError(`Uploaded file exceeds maximum supported record limit of ${MAX_IMPORT_ROWS} rows.`, 422);
+  }
+  rows = rows.map((r, i) => {
+    const out: Record<string, string> = { ...r };
+    if (!out._source_document) out._source_document = filename;
+    if (!out._source_row_ref) out._source_row_ref = String(i + 2);
+    if (sourcePage && !out._source_page) out._source_page = sourcePage;
+    if (!out._extraction_confidence) out._extraction_confidence = "high";
+    return out;
+  });
+  return { ext, rows };
+
 }
+
+const MAX_LEN: Record<string, number> = {
+  product_name: 255,
+  category_name: 255,
+  subcategory_name: 255,
+  material_type: 255,
+  model_name: 255,
+  sku_code: 120,
+  brand: 150,
+  vendor_name: 255,
+  unit: 50,
+  specification: 10000,
+  description: 10000,
+  source_document: 500,
+  source_row_ref: 100,
+};
 
 export function validateAndNormalizeImportRow(raw: Record<string, any>) {
   const errors: string[] = [];
-  const productName = String(raw.product_name || "").trim();
+  const warnings: string[] = [];
+  const clean = (key: string): string | null => {
+    const value = raw[key];
+    if (value === null || value === undefined) return null;
+    let text = String(value).trim();
+    if (!text) return null;
+    const hasCtrl = [...text].some((ch) => ch.charCodeAt(0) < 32 && ch !== "\t" && ch !== "\n" && ch !== "\r");
+    if (hasCtrl) {
+      errors.push(`${key} contains unsupported control characters`);
+      text = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").trim();
+    }
+    const max = MAX_LEN[key];
+    if (max && text.length > max) errors.push(`${key} exceeds ${max} characters`);
+    return text || null;
+  };
+
+  const productName = clean("product_name") || "";
   if (!productName) errors.push("Missing product_name");
-  else if (productName.length > 255) errors.push("product_name exceeds 255 characters");
+  const brand = clean("brand");
+  const categoryName = clean("category_name");
+  const subcategoryName = clean("subcategory_name");
+  const materialType = clean("material_type");
+  const modelName = clean("model_name");
+  const skuCode = clean("sku_code");
+  const description = clean("description");
+  let specification = clean("specification");
+  const vendorName = clean("vendor_name");
+  const unit = clean("unit") || "Unit";
+  const sourceDocument = clean("source_document") || clean("_source_document");
+  const sourceRowRef = clean("source_row_ref") || clean("_source_row_ref");
+  const rawPage = raw.source_page ?? raw._source_page;
+  let sourcePage: number | null = null;
+  if (rawPage !== undefined && rawPage !== null && String(rawPage).trim() !== "") {
+    const p = Number(String(rawPage).replace(/[^0-9]/g, ""));
+    if (Number.isFinite(p) && p >= 1) sourcePage = Math.floor(p);
+  }
+  let specificationsJson: string | null = null;
+  const specsRaw = raw.specifications;
+  if (specsRaw !== undefined && specsRaw !== null) {
+    if (typeof specsRaw === "object") {
+      specificationsJson = JSON.stringify(specsRaw);
+    } else if (String(specsRaw).trim()) {
+      try {
+        const parsed = JSON.parse(String(specsRaw));
+        if (parsed && typeof parsed === "object") specificationsJson = JSON.stringify(parsed);
+        else {
+          warnings.push("specifications column is not a JSON object/list; kept as text specification.");
+          if (!specification) specification = String(specsRaw).trim().slice(0, 10000);
+        }
+      } catch {
+        warnings.push("specifications column is not JSON; kept as text specification.");
+        if (!specification) specification = String(specsRaw).trim().slice(0, 10000);
+      }
+    }
+  }
+  if (skuCode && !/^[A-Za-z0-9][A-Za-z0-9._/\- ]{0,119}$/.test(skuCode)) {
+    errors.push("sku_code contains unsupported characters");
+  }
+  if (modelName && !brand) warnings.push("model_name supplied without brand; brand left missing for manual review.");
 
-  const brand = String(raw.brand || "").trim() || null;
-  const specification = String(raw.specification || "").trim() || null;
-  const unit = String(raw.unit || "").trim() || "Unit";
-
-  const rawPrice = String(raw.unit_price || raw.unit_price_inr || "").trim().replace(/,/g, "");
+  const rawPrice = String(raw.unit_price ?? raw.unit_price_inr ?? "").trim().replace(/,/g, "");
   let unitPricePaise: number | null = null;
   if (rawPrice) {
     const cleaned = rawPrice.replace(/[₹INRinr\s]/g, "");
     const pval = Number(cleaned);
     if (!Number.isFinite(pval)) errors.push(`Invalid numeric price '${rawPrice}'`);
     else if (pval < 0) errors.push("unit_price cannot be negative");
+    else if (pval > 1_000_000_000) errors.push("unit_price exceeds the supported maximum");
     else unitPricePaise = Math.round(pval * 100);
   }
 
-  const rawGst = String(raw.gst_rate || raw.gst_rate_bps || "").trim().replace(/%/g, "");
+  const rawGst = String(raw.gst_rate ?? raw.gst_rate_bps ?? "").trim().replace(/%/g, "");
   let gstRateBps: number | null = null;
   if (rawGst) {
     const gval = Number(rawGst);
@@ -618,7 +774,7 @@ export function validateAndNormalizeImportRow(raw: Record<string, any>) {
     avail = "in_stock";
   }
 
-  const rawMoq = String(raw.min_order_qty || "").trim();
+  const rawMoq = String(raw.min_order_qty ?? "").trim();
   let moq: number | null = null;
   if (rawMoq) {
     const mval = Math.floor(Number(rawMoq));
@@ -630,11 +786,23 @@ export function validateAndNormalizeImportRow(raw: Record<string, any>) {
     ? raw.delivery_locations.map((x: any) => String(x || "").trim()).filter(Boolean)
     : String(raw.delivery_locations || "").split(/[;|,]/).map((x) => x.trim()).filter(Boolean);
 
+  let confidence = String(raw._extraction_confidence || raw.extraction_confidence || "high").trim().toLowerCase();
+  if (!["high", "medium", "low"].includes(confidence)) confidence = "medium";
+  const requiresManual = confidence === "low" || ["true", "1", "yes"].includes(String(raw._requires_manual_correction || "").toLowerCase());
+
   return {
     normalized: {
       product_name: productName,
-      brand,
+      category_name: categoryName,
+      subcategory_name: subcategoryName,
+      material_type: materialType,
+      model_name: modelName,
+      sku_code: skuCode,
+      description,
       specification,
+      specifications_json: specificationsJson,
+      brand,
+      vendor_name: vendorName,
       unit,
       unit_price_paise: unitPricePaise,
       gst_rate_bps: gstRateBps,
@@ -643,7 +811,14 @@ export function validateAndNormalizeImportRow(raw: Record<string, any>) {
       min_order_qty: moq,
       delivery_locations: locs.length > 0 ? JSON.stringify(locs) : null,
       material_ref: String(raw.material_ref || "").trim() || null,
+      source_document: sourceDocument,
+      source_page: sourcePage,
+      source_row_ref: sourceRowRef,
+      extraction_confidence: confidence,
+      requires_manual_correction: requiresManual,
+      validation_warnings: warnings,
     },
     errors,
+    warnings,
   };
 }

@@ -467,6 +467,12 @@ export default function VendorPortalPage() {
       ) || null
     : null;
 
+  const selectedQuoteHistory = selectedRfq
+    ? myQuotes
+        .filter((q: any) => q.rfq_id === selectedRfq.id)
+        .sort((a: any, b: any) => Number(a.revision_number || 0) - Number(b.revision_number || 0))
+    : [];
+
   const selectedVendorId = String(storeData.id || vendorId || "");
   const selectedInvitation = Array.isArray(selectedRfq?.invited_vendors)
     ? selectedRfq.invited_vendors.find((inv: any) => !selectedVendorId || String(inv.vendor_id || inv.id || "") === selectedVendorId) || selectedRfq.invited_vendors[0] || null
@@ -1327,6 +1333,12 @@ export default function VendorPortalPage() {
                 {invitationActionError && canDeclineInvitation && (
                   <div role="alert" className="bg-white border-2 border-[#7D301A] p-4 text-xs font-black uppercase text-[#7D301A] shadow-[2px_2px_0px_#2C2624]">
                     {invitationActionError}
+                  </div>
+                )}
+
+                {quoteSubmitError && (
+                  <div role="alert" className="bg-white border-2 border-[#B94D24] p-4 text-xs font-black text-[#7D301A] shadow-[2px_2px_0px_#2C2624]">
+                    {quoteSubmitError}
                   </div>
                 )}
 
