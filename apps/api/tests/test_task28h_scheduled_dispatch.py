@@ -15,7 +15,17 @@ from apps.api.src.core.webhook_claims import (
     guarded_update_scheduled_job,
     stable_scheduled_event_id,
 )
-from packages.db.models import Integration, Organization, RFQ, WebhookDelivery, WebhookEndpoint, WebhookScheduledJob
+from packages.db.models import (
+    Integration,
+    Organization,
+    Project,
+    Requirement,
+    RFQ,
+    User,
+    WebhookDelivery,
+    WebhookEndpoint,
+    WebhookScheduledJob,
+)
 from packages.db.session import SessionLocal
 
 
@@ -69,15 +79,52 @@ def _seed_job(db, *, job_id, org_id, intg_id, rfq_id, due=None, status="pending"
 def _ensure_fixture(db):
     org = db.query(Organization).filter(Organization.id == "org_sched_test").first()
     if not org:
-        org = Organization(id="org_sched_test", name="Sched Test Org", org_type="buyer", is_active=True)
+        org = Organization(id="org_sched_test", name="Sched Test Org", slug="sched-test-org", org_type="buyer", is_active=True)
         db.add(org)
+        db.commit()
+    user = db.query(User).filter(User.id == "usr_sched_test").first()
+    if not user:
+        user = User(
+            id="usr_sched_test",
+            org_id=org.id,
+            email="sched-test@example.local",
+            hashed_password="not-used-in-tests",
+            full_name="Sched Test User",
+            role="buyer",
+            is_active=True,
+            is_verified=True,
+        )
+        db.add(user)
+        db.commit()
+    project = db.query(Project).filter(Project.id == "prj_sched_test").first()
+    if not project:
+        project = Project(
+            id="prj_sched_test",
+            org_id=org.id,
+            name="Sched Test Project",
+            project_code="PRJ-SCHED-TEST",
+            site_address="Sched Test Site",
+        )
+        db.add(project)
+        db.commit()
+    req = db.query(Requirement).filter(Requirement.id == "req_sched_test").first()
+    if not req:
+        req = Requirement(
+            id="req_sched_test",
+            org_id=org.id,
+            project_id=project.id,
+            title="Sched Test Requirement",
+            delivery_address="Sched Test Site",
+            created_by=user.id,
+        )
+        db.add(req)
         db.commit()
     rfq = db.query(RFQ).filter(RFQ.id == "rfq_sched_test").first()
     if not rfq:
         rfq = RFQ(
             id="rfq_sched_test",
             org_id=org.id,
-            requirement_id="req_sched_test",
+            requirement_id=req.id,
             rfq_number="RFQ-SCHED-TEST",
             revision=1,
             title="Sched Test",
@@ -114,6 +161,7 @@ def test_pg_two_workers_claim_same_scheduled_job_only_one_succeeds():
     s2 = Session()
     job_id = "whj_pg_claim_race_1"
     try:
+        _ensure_fixture(s1)
         s1.query(WebhookScheduledJob).filter(WebhookScheduledJob.id == job_id).delete()
         s1.commit()
         _seed_job(s1, job_id=job_id, org_id="org_sched_test", intg_id="intg_sched_test", rfq_id="rfq_sched_test")
@@ -149,6 +197,7 @@ def test_pg_expired_lease_reclamation():
     s = Session()
     job_id = "whj_pg_reclaim_1"
     try:
+        _ensure_fixture(s)
         _cleanup(s, job_ids=[job_id])
         now = datetime.now(timezone.utc)
         job = WebhookScheduledJob(
@@ -180,6 +229,7 @@ def test_pg_stale_worker_completion_rejected_and_current_owner_succeeds():
     s_stale = Session()
     job_id = "whj_pg_stale_owner_1"
     try:
+        _ensure_fixture(s_owner)
         _cleanup(s_owner, job_ids=[job_id])
         now = datetime.now(timezone.utc)
         _seed_job(s_owner, job_id=job_id, org_id="org_sched_test", intg_id="intg_sched_test", rfq_id="rfq_sched_test", due=now - timedelta(minutes=1))
@@ -219,7 +269,7 @@ def test_dispatch_uses_stable_event_id_and_reuses_existing_matching_delivery(mon
     evt = stable_scheduled_event_id(job_id)
     try:
         org, rfq, intg, ep = _ensure_fixture(db)
-        _cleanup(db, job_ids=[job_id, job_id + "_2"], event_like=[f"{evt}%"])
+        _cleanup(db, job_ids=[job_id], event_like=[f"{evt}%"])
         now = datetime.now(timezone.utc)
         _seed_job(db, job_id=job_id, org_id=org.id, intg_id=intg.id, rfq_id=rfq.id, due=now - timedelta(minutes=1))
 
@@ -241,10 +291,18 @@ def test_dispatch_uses_stable_event_id_and_reuses_existing_matching_delivery(mon
         for d in deliveries:
             d.status = "delivered"
         db.commit()
-        _seed_job(db, job_id=job_id + "_2", org_id=org.id, intg_id=intg.id, rfq_id=rfq.id, due=now - timedelta(minutes=1))
+        row = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.id == job_id).first()
+        row.status = "pending"
+        row.scheduled_for = now - timedelta(minutes=1)
+        row.dispatched_at = None
+        row.claim_id = None
+        row.locked_by = None
+        row.locked_at = None
+        row.lease_expires_at = None
+        db.commit()
         calls_before = len(calls)
         res2 = wh.dispatch_due_comparison_jobs(db, org_id=org.id, force=True)
-        assert any(r["job_id"] == job_id + "_2" for r in res2)
+        assert any(r["job_id"] == job_id for r in res2)
         assert len(calls) == calls_before
         rows = db.query(WebhookDelivery).filter(WebhookDelivery.event_id.like(f"{evt}%")).all()
         assert len(rows) == len(deliveries)
@@ -253,7 +311,7 @@ def test_dispatch_uses_stable_event_id_and_reuses_existing_matching_delivery(mon
             db.rollback()
         except Exception:
             pass
-        _cleanup(db, job_ids=[job_id, job_id + "_2"], event_like=[f"{evt}%"])
+        _cleanup(db, job_ids=[job_id], event_like=[f"{evt}%"])
         db.close()
 
 

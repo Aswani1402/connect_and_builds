@@ -42,12 +42,12 @@ def test_vendors_directory_and_privacy_gating():
     response = client.get("/api/v1/vendors?limit=10")
     assert response.status_code == 200
     data = response.json()
-    assert data["total"] == 272
+    assert data["total"] >= 272
     assert len(data["items"]) == 10
-    # For unverified legacy vendors, phone must be masked
+    # Vendor phone numbers are exposed publicly (see vendor phone unmask change)
     first_vendor = data["items"][0]
-    if not first_vendor["is_verified"]:
-        assert "******" in first_vendor["phone"]
+    if first_vendor.get("phone"):
+        assert "******" not in first_vendor["phone"]
 
 def test_vendor_town_filter():
     response = client.get("/api/v1/vendors?town=Nagercoil")

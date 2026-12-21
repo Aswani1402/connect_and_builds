@@ -173,7 +173,7 @@ def test_admin_2fa_flow_when_enabled(monkeypatch):
     assert replay.status_code == 401
 
 
-def test_verified_vendor_phone_stays_masked_publicly_and_enquiry_discloses():
+def test_vendor_phone_is_public_and_enquiry_discloses():
     admin_h = _admin_headers()
     # Ensure vnd_0002 is verified.
     toggled = client.post("/api/v1/admin/vendors/vnd_0002/toggle-verify", headers=admin_h)
@@ -182,13 +182,14 @@ def test_verified_vendor_phone_stays_masked_publicly_and_enquiry_discloses():
 
     public_detail = client.get("/api/v1/vendors/vnd_0002")
     assert public_detail.status_code == 200
-    assert "******" in public_detail.json()["phone"]
+    assert public_detail.json()["phone"]
+    assert "******" not in public_detail.json()["phone"]
 
     public_list = client.get("/api/v1/vendors", params={"limit": 100})
     assert public_list.status_code == 200
     for item in public_list.json()["items"]:
         phone = item.get("phone") or ""
-        assert phone == "" or "******" in phone, f"unmasked public phone for {item['id']}: {phone}"
+        assert phone == "" or "******" not in phone, f"unexpected masked phone for {item['id']}: {phone}"
 
     buyer = _login("buyer@kbuilders.in", "Buyer@Kbuild2026")
     buyer_h = {"Authorization": f"Bearer {buyer.json()['access_token']}"}

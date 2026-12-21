@@ -35,21 +35,21 @@ def _register_vendor(name: str, phone: str, town: str = "Nagercoil"):
 
 def test_vendor_contact_masking_across_all_endpoints():
     """
-    Vendor Privacy Invariant:
-    Unverified legacy vendors must have phone numbers masked across all public endpoints.
-    Only when a vendor profile is claimed and approved by an admin does the verified phone unmask.
+    Vendor directory contact visibility:
+    Public vendor endpoints expose full phone numbers for builder contact;
+    private/internal fields stay hidden.
     """
     # 1. Check directory list endpoint
     list_resp = client.get("/api/v1/vendors?limit=20").json()
     for v in list_resp["items"]:
-        if not v["is_verified"]:
-            assert "******" in v["phone"], f"Unverified vendor {v['name']} has unmasked phone!"
+        assert "******" not in (v.get("phone") or ""), f"Vendor {v['name']} has masked phone!"
 
-    # 2. Check vendor detail endpoint for unverified vendor
+    # 2. Check vendor detail endpoint for an unverified vendor
     unverified_v = next(v for v in list_resp["items"] if not v["is_verified"])
     detail_resp = client.get(f"/api/v1/vendors/{unverified_v['id']}").json()
     assert detail_resp["is_verified"] is False
-    assert "******" in detail_resp["phone"]
+    assert "******" not in (detail_resp.get("phone") or "")
+    assert "verification_status" not in detail_resp
 
 
 def test_vendor_registration_me_and_duplicate_prevention():
@@ -306,7 +306,7 @@ def test_vendor_claim_security_and_admin_verification_workflow():
     approved_q = client.get("/api/v1/admin/verifications?status=approved", headers=admin_headers).json()
     assert any(item["id"] == doc_verif_id and item["status"] == "approved" for item in approved_q)
 
-    # Verify vendor is now verified publicly, but its phone is STILL masked and internal fields are hidden.
+    # Verify vendor is now verified publicly, its phone is publicly exposed, and internal fields are hidden.
     v_detail = client.get(f"/api/v1/vendors/{vendor_id}").json()
     assert v_detail["is_verified"] is True
     assert "verification_status" not in v_detail
@@ -319,7 +319,7 @@ def test_vendor_claim_security_and_admin_verification_workflow():
     assert "source_url" not in v_detail
     assert "lead_origin" not in v_detail
     assert "duplicate_review_status" not in v_detail
-    assert v_detail["phone"] == "9842******"
+    assert v_detail["phone"] == "9842199887"
 
     # Full contact disclosure requires an authenticated builder enquiry (audited, rate-limited).
     enq = client.post(

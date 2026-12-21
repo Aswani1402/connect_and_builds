@@ -125,7 +125,7 @@ def test_public_vendor_list_and_detail_hide_private_fields_and_mask_phone():
         leaked = FORBIDDEN_PUBLIC_KEYS & set(it.keys())
         assert not leaked, f"list item {it.get('id')} leaks {leaked}"
         if it.get("phone"):
-            assert "******" in it["phone"], it["phone"]
+            assert "******" not in it["phone"], it["phone"]
 
     vid = items[0]["id"]
     det = client.get(f"/api/v1/vendors/{vid}")
@@ -134,7 +134,7 @@ def test_public_vendor_list_and_detail_hide_private_fields_and_mask_phone():
     leaked = FORBIDDEN_PUBLIC_KEYS & set(d.keys())
     assert not leaked, f"detail {vid} leaks {leaked}"
     assert "contact_person" not in d
-    assert "******" in d["phone"], d["phone"]
+    assert d["phone"] and "******" not in d["phone"], d["phone"]
 
 
 def test_hidden_or_inactive_vendor_detail_is_404_not_403():

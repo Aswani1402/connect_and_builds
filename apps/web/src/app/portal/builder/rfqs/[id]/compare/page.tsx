@@ -17,6 +17,7 @@ const formatDate = (value: any) => {
 };
 
 const normalizeText = (value: any) => String(value ?? "").trim().toLowerCase();
+const statusOf = (q: any) => normalizeText(q?.status);
 
 function buildComparisonFallback(matrixData: any, rfqDetail: any) {
   const rawRequirementItems: any[] = Array.isArray(rfqDetail?.items)
@@ -35,7 +36,6 @@ function buildComparisonFallback(matrixData: any, rfqDetail: any) {
   }));
 
   const EXCLUDED_STATUSES = new Set(["rejected", "cancelled", "withdrawn", "draft"]);
-  const statusOf = (q: any) => normalizeText(q?.status);
   const isActiveQuote = (q: any) => !EXCLUDED_STATUSES.has(statusOf(q));
   const quoteTs = (q: any) => {
     const t = q?.created_at ? new Date(q.created_at).getTime() : q?.submitted_at ? new Date(q.submitted_at).getTime() : 0;
