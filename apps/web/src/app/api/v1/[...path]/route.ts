@@ -722,7 +722,11 @@ async function getVendor(id: string, opts?: { internal?: boolean }) {
     pincode: v.pincode,
     district: v.district,
     state: v.state,
+    gstin: v.gstin || null,
     products_summary: v.products_summary,
+    description: v.description || null,
+    logo_url: v.logo_url || null,
+    whatsapp_number: v.whatsapp_number || null,
     source_url: v.source_url,
     is_verified: v.is_verified,
     verification_status: v.verification_status,
@@ -756,8 +760,14 @@ const VENDOR_EDITABLE_COLUMNS: Record<string, string> = {
   phone: "phone",
   address: "address",
   town: "town",
+  district: "district",
+  state: "state",
   pincode: "pincode",
+  gstin: "gstin",
   products_summary: "products_summary",
+  description: "description",
+  logo_url: "logo_url",
+  whatsapp_number: "whatsapp_number",
 };
 
 const VENDOR_IDENTITY_FIELDS = ["name", "phone"];
@@ -776,7 +786,7 @@ const VENDOR_PROTECTED_FIELDS = [
   "source_url",
 ];
 
-function normalizeVendorField(key: string, raw: any): string {
+function normalizeVendorField(key: string, raw: any): string | null {
   const value = String(raw ?? "").trim();
   if (["name", "phone", "town", "pincode"].includes(key) && !value) {
     fail(400, `${key} cannot be empty.`);
@@ -784,8 +794,32 @@ function normalizeVendorField(key: string, raw: any): string {
   if (key === "phone" && !/^\+?[0-9][0-9\s\-]{5,18}$/.test(value)) {
     fail(400, "Enter a valid phone number (7 to 15 digits; spaces, + or - allowed).");
   }
+  if (key === "whatsapp_number" && value) {
+    const digits = value.replace(/\D/g, "");
+    if (digits.length < 10 || digits.length > 15) {
+      fail(400, "Enter a valid WhatsApp number (10-15 digits).");
+    }
+  }
   if (key === "name" && value.length > 255) fail(400, "name must be 255 characters or fewer.");
-  if (key === "pincode" && value.length > 20) fail(400, "pincode must be 20 characters or fewer.");
+  if (key === "pincode" && value) {
+    if (!/^\d{6}$/.test(value)) fail(400, "PIN code must be 6 digits.");
+  }
+  if (key === "gstin" && value) {
+    const normalized = value.replace(/\s+/g, "").toUpperCase();
+    if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(normalized)) {
+      fail(400, "Invalid GSTIN format.");
+    }
+    return normalized;
+  }
+  if (key === "logo_url" && value) {
+    if (!(value.startsWith("http://") || value.startsWith("https://") || value.startsWith("data:image/"))) {
+      fail(400, "Logo must be an http(s) URL or an uploaded image.");
+    }
+    if (value.length > 1500000) fail(400, "Logo image is too large; use an image under 1 MB.");
+  }
+  if (["district", "state", "gstin", "description", "logo_url", "whatsapp_number"].includes(key)) {
+    return value || null;
+  }
   return value;
 }
 
@@ -811,11 +845,11 @@ async function updateVendor(user: SessionUser, id: string, body: any) {
   }
 
   const changedFields: string[] = [];
-  const nextValues: Record<string, string> = {};
+  const nextValues: Record<string, string | null> = {};
   for (const [key] of Object.entries(VENDOR_EDITABLE_COLUMNS)) {
     if (body?.[key] === undefined || body?.[key] === null) continue;
     const value = normalizeVendorField(key, body[key]);
-    if (value !== String(v[key] ?? "")) {
+    if ((value ?? "") !== String(v[key] ?? "")) {
       nextValues[key] = value;
       changedFields.push(key);
     }
@@ -893,10 +927,17 @@ async function updateVendor(user: SessionUser, id: string, body: any) {
       phone: updated.phone,
       address: updated.address,
       town: updated.town,
+      district: updated.district,
+      state: updated.state,
       pincode: updated.pincode,
+      gstin: updated.gstin,
       products_summary: updated.products_summary,
+      description: updated.description,
+      logo_url: updated.logo_url,
+      whatsapp_number: updated.whatsapp_number,
       whatsapp_opt_in: updated.whatsapp_opt_in,
       is_verified: updated.is_verified,
+      verification_status: updated.verification_status,
     },
   });
 }
@@ -1007,7 +1048,24 @@ async function submitVendorVerification(user: SessionUser, vendorId: string, bod
   );
   await sql(`update vendors set verification_status = 'pending', updated_at = now() where id = $1`, [vendorId]);
   await audit("VENDOR_VERIFICATION_DOC_SUBMITTED", "vendor", vendorId, { orgId: user.org_id, userId: user.id });
-  return json({ status: "success", verification_id: verifId });
+  const submittedVerif = await sqlOne<any>(
+    `select id, status, document_type, reviewer_notes, created_at from vendor_verifications where id = $1`,
+    [verifId]
+  ).catch(() => null);
+  return json({
+    status: "success",
+    verification_id: verifId,
+    verification_status: "pending",
+    latest_verification: submittedVerif
+      ? {
+          id: submittedVerif.id,
+          status: submittedVerif.status,
+          document_type: submittedVerif.document_type,
+          reviewer_notes: submittedVerif.reviewer_notes || null,
+          created_at: iso(submittedVerif.created_at),
+        }
+      : null,
+  });
 }
 
 /* --------------------- Vendor Self-Service Listings ---------------- */

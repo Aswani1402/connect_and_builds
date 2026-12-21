@@ -28,6 +28,9 @@ export function serializePublicVendor(row: any) {
     district: row.district ?? null,
     state: row.state ?? null,
     products_summary: row.products_summary ?? null,
+    description: row.description ?? null,
+    logo_url: row.logo_url ?? null,
+    whatsapp_number: row.whatsapp_number ?? null,
     is_verified: Boolean(row.is_verified),
     phone: maskVendorPhone(row.phone),
   };
@@ -43,6 +46,8 @@ export function serializePublicVendorMatch(row: any) {
     state: row.state ?? null,
     pincode: row.pincode ?? null,
     products_summary: row.products_summary ?? null,
+    description: row.description ?? null,
+    logo_url: row.logo_url ?? null,
     is_verified: Boolean(row.is_verified),
     phone_masked: maskVendorPhone(row.phone),
   };

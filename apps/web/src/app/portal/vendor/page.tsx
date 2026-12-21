@@ -53,6 +53,9 @@ export default function VendorPortalPage() {
   const [rfqList, setRfqList] = useState<RFQItem[]>([]);
   const [myQuotes, setMyQuotes] = useState<any[]>([]);
   const [myOrders, setMyOrders] = useState<any[]>([]);
+  const [procurementHistory, setProcurementHistory] = useState<any[]>([]);
+  const [historyLoading, setHistoryLoading] = useState<boolean>(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [selectedPoId, setSelectedPoId] = useState<string | null>(null);
   const [selectedRfq, setSelectedRfq] = useState<any>(null);
   const [quoteItems, setQuoteItems] = useState<QuoteLineInput[]>([]);
@@ -76,16 +79,31 @@ export default function VendorPortalPage() {
     name: "",
     contact_person: "",
     phone: "",
+    whatsapp_number: "",
     address: "",
     town: "Nagercoil",
+    district: "",
+    state: "Tamil Nadu",
     pincode: "629001",
+    gstin: "",
     products_summary: "",
+    description: "",
+    logo_url: "",
     whatsapp_opt_in: true,
     is_verified: false,
     verification_status: "pending",
+    latest_verification: null as any,
   });
   const [isSavingStore, setIsSavingStore] = useState<boolean>(false);
   const [storeSaveMessage, setStoreSaveMessage] = useState<string | null>(null);
+  const [storeSaveError, setStoreSaveError] = useState<string | null>(null);
+  const [storeLogoError, setStoreLogoError] = useState<string | null>(null);
+  const [verificationDocType, setVerificationDocType] = useState<string>("gst_cert");
+  const [verificationDocUrl, setVerificationDocUrl] = useState<string>("");
+  const [verificationNotes, setVerificationNotes] = useState<string>("");
+  const [isSubmittingVerification, setIsSubmittingVerification] = useState<boolean>(false);
+  const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
+  const [verificationError, setVerificationError] = useState<string | null>(null);
 
   // WhatsApp notification consent & OTP lifecycle
   const [waProvider, setWaProvider] = useState<any>(null);
@@ -133,6 +151,7 @@ export default function VendorPortalPage() {
           loadRfqs(storedToken),
           loadMyQuotes(storedToken),
           loadMyOrders(storedToken),
+          loadProcurementHistory(storedToken),
           loadWhatsAppState(storedToken),
         ]);
       } catch (err) {
@@ -167,6 +186,24 @@ export default function VendorPortalPage() {
       if (Array.isArray(res)) setMyOrders(res);
     } catch (e) {
       console.error("Failed to load purchase orders:", e);
+    }
+  };
+
+  const loadProcurementHistory = async (authToken?: string | null) => {
+    const t = authToken || token;
+    if (!t) return;
+    setHistoryLoading(true);
+    try {
+      const res: any = await fetchApi("/procurement/history?limit=100", {
+        headers: { Authorization: `Bearer ${t}` },
+      });
+      setProcurementHistory(Array.isArray(res?.events) ? res.events : []);
+      setHistoryError(null);
+    } catch (e: any) {
+      console.error("Failed to load procurement history:", e);
+      setHistoryError(e?.message || "Could not load procurement history.");
+    } finally {
+      setHistoryLoading(false);
     }
   };
 
@@ -304,13 +341,20 @@ export default function VendorPortalPage() {
           name: v.name || "",
           contact_person: v.contact_person || "",
           phone: v.phone || "",
+          whatsapp_number: v.whatsapp_number || v.whatsapp || "",
           address: v.address || "",
           town: v.town || "Nagercoil",
+          district: v.district || "",
+          state: v.state || "Tamil Nadu",
           pincode: v.pincode || "629001",
+          gstin: v.gstin || "",
           products_summary: v.products_summary || "",
+          description: v.description || v.products_summary || "",
+          logo_url: v.logo_url || v.logo || "",
           whatsapp_opt_in: v.whatsapp_opt_in ?? true,
           is_verified: v.is_verified ?? false,
           verification_status: v.verification_status || "pending",
+          latest_verification: v.latest_verification || null,
         });
       }
     } catch (e) {
@@ -368,6 +412,12 @@ export default function VendorPortalPage() {
           !["rejected", "cancelled", "withdrawn"].includes(String(q.status || "").toLowerCase())
       ) || null
     : null;
+
+  const selectedQuoteHistory = selectedRfq
+    ? myQuotes
+        .filter((q: any) => q.rfq_id === selectedRfq.id)
+        .sort((a: any, b: any) => Number(a.revision_number || 0) - Number(b.revision_number || 0))
+    : [];
 
   const selectedVendorId = String(storeData.id || vendorId || "");
   const selectedInvitation = Array.isArray(selectedRfq?.invited_vendors)
@@ -481,32 +531,128 @@ export default function VendorPortalPage() {
     }
   };
 
+  const handleStoreLogoFile = (file: File | null) => {
+    setStoreLogoError(null);
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setStoreLogoError("Logo must be an image file (PNG, JPG, WebP or SVG).");
+      return;
+    }
+    if (file.size > 1024 * 1024) {
+      setStoreLogoError("Logo image must be 1 MB or smaller.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setStoreData((prev) => ({
+        ...prev,
+        logo_url: typeof reader.result === "string" ? reader.result : "",
+      }));
+    };
+    reader.onerror = () => setStoreLogoError("Could not read the selected logo image.");
+    reader.readAsDataURL(file);
+  };
+
   // Handle Store Profile Save
   const handleSaveStore = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSavingStore(true);
     setStoreSaveMessage(null);
+    setStoreSaveError(null);
+    const phoneDigits = storeData.phone.trim().replace(/\D/g, "");
+    if (phoneDigits && (phoneDigits.length < 10 || phoneDigits.length > 15)) {
+      setStoreSaveError("Enter a valid business phone number (10-15 digits).");
+      setIsSavingStore(false);
+      return;
+    }
+    if (storeData.pincode.trim() && !/^\d{6}$/.test(storeData.pincode.trim())) {
+      setStoreSaveError("PIN code must be 6 digits.");
+      setIsSavingStore(false);
+      return;
+    }
     try {
-      await fetchApi("/vendors/me", {
+      const res: any = await fetchApi("/vendors/me", {
         method: "PUT",
         headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: JSON.stringify({
           name: storeData.name,
           contact_person: storeData.contact_person,
           phone: storeData.phone,
+          whatsapp_number: storeData.whatsapp_number || undefined,
           address: storeData.address,
           town: storeData.town,
+          district: storeData.district || undefined,
+          state: storeData.state || undefined,
           pincode: storeData.pincode,
+          gstin: storeData.gstin || undefined,
           products_summary: storeData.products_summary,
+          description: storeData.description || storeData.products_summary,
+          logo_url: storeData.logo_url || undefined,
           whatsapp_opt_in: storeData.whatsapp_opt_in
         }),
       });
-      setStoreSaveMessage("✅ Store profile and catalog details saved successfully!");
-      setTimeout(() => setStoreSaveMessage(null), 4000);
+      const updated = res?.vendor || res;
+      if (updated && updated.id) {
+        setStoreData((prev) => ({
+          ...prev,
+          name: updated.name ?? prev.name,
+          contact_person: updated.contact_person ?? prev.contact_person,
+          phone: updated.phone ?? prev.phone,
+          address: updated.address ?? prev.address,
+          town: updated.town ?? prev.town,
+          whatsapp_number: updated.whatsapp_number ?? prev.whatsapp_number,
+          district: updated.district ?? prev.district,
+          state: updated.state ?? prev.state,
+          pincode: updated.pincode ?? prev.pincode,
+          gstin: updated.gstin ?? prev.gstin,
+          products_summary: updated.products_summary ?? prev.products_summary,
+          description: updated.description ?? prev.description,
+          logo_url: updated.logo_url ?? prev.logo_url,
+          whatsapp_opt_in: updated.whatsapp_opt_in ?? prev.whatsapp_opt_in,
+          is_verified: updated.is_verified ?? prev.is_verified,
+          verification_status: updated.verification_status ?? prev.verification_status,
+          latest_verification: updated.latest_verification ?? prev.latest_verification,
+        }));
+      }
+      setStoreSaveMessage("Store profile and catalog details saved successfully.");
     } catch (err: any) {
-      alert(`Save error: ${err.message}`);
+      setStoreSaveError(err?.message || "Could not save store profile. Please review the highlighted values and retry.");
     } finally {
       setIsSavingStore(false);
+    }
+  };
+
+  const handleSubmitVerification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setVerificationError(null);
+    setVerificationMessage(null);
+    if (!storeData.id) {
+      setVerificationError("Supplier profile is still loading. Please retry.");
+      return;
+    }
+    if (!verificationDocUrl.trim()) {
+      setVerificationError("Add a verification document URL before submitting.");
+      return;
+    }
+    setIsSubmittingVerification(true);
+    try {
+      await fetchApi(`/vendors/${storeData.id}/verification`, {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: JSON.stringify({
+          document_type: verificationDocType,
+          document_url: verificationDocUrl.trim(),
+          notes: verificationNotes.trim() || undefined,
+        }),
+      });
+      setVerificationMessage("Verification documents submitted. Admin review is pending.");
+      setVerificationDocUrl("");
+      setVerificationNotes("");
+      if (token) await loadVendorProfile(token);
+    } catch (err: any) {
+      setVerificationError(err?.message || "Could not submit verification documents. Please retry.");
+    } finally {
+      setIsSubmittingVerification(false);
     }
   };
 
@@ -1020,10 +1166,26 @@ export default function VendorPortalPage() {
                 {/* Existing-quote notice */}
                 {existingQuoteForSelected && (
                   <div className="bg-[#FFE1C3] border-2 border-[#2C2624] p-4 text-xs font-bold text-[#2C2624] shadow-[2px_2px_0px_#2C2624]">
-                    You already submitted quotation{" "}
-                    <span className="font-mono font-black text-[#B94D24]">{existingQuoteForSelected.quote_number}</span>{" "}
-                    for this RFQ. You can submit a revised quote with changed prices or terms; an identical
-                    re-submission is blocked.
+                    <div>
+                      You already submitted quotation{" "}
+                      <span className="font-mono font-black text-[#B94D24]">{existingQuoteForSelected.quote_number}</span>{" "}
+                      for this RFQ. You can submit a revised quote with changed prices or terms; an identical
+                      re-submission is blocked.
+                    </div>
+                    {selectedQuoteHistory.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-[#2C2624] space-y-1">
+                        <div className="text-[10px] font-black uppercase">Your quotation history for this RFQ</div>
+                        {selectedQuoteHistory.map((qh: any) => (
+                          <div key={qh.id} className="flex flex-wrap justify-between gap-2 font-mono text-[11px]">
+                            <span>
+                              Rev {qh.revision_number || 1} · {qh.quote_number} · {String(qh.status || "").toUpperCase()}
+                              {qh.is_latest ? " · CURRENT" : qh.superseded_by_quote_number ? ` · SUPERSEDED BY ${qh.superseded_by_quote_number}` : ""}
+                            </span>
+                            <span>₹{Number(qh.total_paise || 0) / 100 ? (Number(qh.total_paise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 }) : "0.00"}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1114,14 +1276,42 @@ export default function VendorPortalPage() {
                   Update your contact phone, WhatsApp link, and list of supplied materials visible to builders across India.
                 </p>
               </div>
-              <span className={`text-[10px] font-black uppercase px-2 py-0.5 border border-[#2C2624] ${storeData.is_verified ? "bg-[#FFE1C3]" : "bg-[#FFE1C3]"}`}>
-                {storeData.is_verified ? "Verified Supplier" : "Pending Verification"}
+              <span className={`text-[10px] font-black uppercase px-2 py-0.5 border border-[#2C2624] ${
+                storeData.verification_status === "approved" || storeData.is_verified
+                  ? "bg-[#FFE1C3] text-[#2C2624]"
+                  : storeData.verification_status === "rejected"
+                  ? "bg-[#B94D24] text-white"
+                  : "bg-white text-[#2C2624]"
+              }`}>
+                {storeData.is_verified || storeData.verification_status === "approved"
+                  ? "Verified Supplier"
+                  : storeData.verification_status === "rejected"
+                  ? "Verification Rejected"
+                  : "Pending Verification"}
               </span>
             </div>
 
             {storeSaveMessage && (
-              <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] text-xs font-black text-[#7D301A]">
+              <div role="status" className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] text-xs font-black text-[#7D301A]">
                 {storeSaveMessage}
+              </div>
+            )}
+            {storeSaveError && (
+              <div role="alert" className="p-3 bg-white border-2 border-[#B94D24] text-xs font-black text-[#7D301A]">
+                {storeSaveError}
+              </div>
+            )}
+            {storeData.logo_url && (
+              <div className="flex items-center gap-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={storeData.logo_url} alt="Store logo" className="h-16 w-16 object-contain border-2 border-[#2C2624] bg-white p-1" />
+                <button
+                  type="button"
+                  onClick={() => setStoreData((prev) => ({ ...prev, logo_url: "" }))}
+                  className="text-[11px] font-black uppercase text-[#B94D24] underline"
+                >
+                  Remove Logo
+                </button>
               </div>
             )}
 
@@ -1167,6 +1357,19 @@ export default function VendorPortalPage() {
 
               <div>
                 <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624] mb-1">
+                  WhatsApp Business Number
+                </label>
+                <input
+                  type="tel"
+                  value={storeData.whatsapp_number}
+                  onChange={(e) => setStoreData({ ...storeData, whatsapp_number: e.target.value })}
+                  placeholder="WhatsApp number for RFQ notices"
+                  className="w-full px-3 py-2.5 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] text-xs font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624] mb-1">
                   Town / Locality *
                 </label>
                 <input
@@ -1175,6 +1378,47 @@ export default function VendorPortalPage() {
                   value={storeData.town}
                   onChange={(e) => setStoreData({ ...storeData, town: e.target.value })}
                   className="w-full px-3 py-2.5 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624] mb-1">
+                  District *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={storeData.district}
+                  onChange={(e) => setStoreData({ ...storeData, district: e.target.value })}
+                  placeholder="e.g. Kanyakumari"
+                  className="w-full px-3 py-2.5 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624] mb-1">
+                  PIN Code *
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  value={storeData.pincode}
+                  onChange={(e) => setStoreData({ ...storeData, pincode: e.target.value })}
+                  className="w-full px-3 py-2.5 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] text-xs font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624] mb-1">
+                  GSTIN (optional)
+                </label>
+                <input
+                  type="text"
+                  value={storeData.gstin}
+                  onChange={(e) => setStoreData({ ...storeData, gstin: e.target.value.toUpperCase() })}
+                  placeholder="15-character GSTIN"
+                  className="w-full px-3 py-2.5 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] text-xs uppercase"
                 />
               </div>
 
@@ -1206,6 +1450,34 @@ export default function VendorPortalPage() {
                 <p className="text-[11px] font-bold text-[#2C2624] mt-1">
                   Builders searching for these keywords will see your supplier profile and direct RFQs to you.
                 </p>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624] mb-1">
+                  Business Description
+                </label>
+                <textarea
+                  rows={3}
+                  value={storeData.description}
+                  onChange={(e) => setStoreData({ ...storeData, description: e.target.value })}
+                  placeholder="Tell builders about your business, service area, delivery capability and experience."
+                  className="w-full px-3 py-2.5 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] text-xs"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624] mb-1">
+                  Business Logo (optional, max 1 MB)
+                </label>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  onChange={(e) => handleStoreLogoFile(e.target.files?.[0] || null)}
+                  className="w-full px-3 py-2 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] text-xs"
+                />
+                {storeLogoError && (
+                  <p role="alert" className="mt-1 text-[11px] font-black text-[#7D301A]">{storeLogoError}</p>
+                )}
               </div>
             </div>
 
@@ -1242,6 +1514,120 @@ export default function VendorPortalPage() {
               </button>
             </div>
           </form>
+
+          <div className="mt-6 bg-white border-4 border-[#2C2624] p-6 sm:p-8 shadow-[4px_4px_0px_#2C2624] space-y-4 text-[#2C2624]">
+            <div className="border-b-2 border-[#2C2624] pb-3 flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <h3 className="text-lg font-black uppercase tracking-tight text-[#2C2624]">
+                  Supplier Verification Status
+                </h3>
+                <p className="text-xs font-bold text-[#2C2624] mt-0.5">
+                  Track admin review of your GST, trade licence or electricity bill documents.
+                </p>
+              </div>
+              <span className={`text-[10px] font-black uppercase px-2 py-1 border-2 border-[#2C2624] ${
+                storeData.is_verified || storeData.verification_status === "approved"
+                  ? "bg-[#FFE1C3]"
+                  : storeData.verification_status === "rejected"
+                  ? "bg-[#B94D24] text-white"
+                  : "bg-white"
+              }`}>
+                {storeData.is_verified || storeData.verification_status === "approved"
+                  ? "Approved"
+                  : storeData.verification_status === "rejected"
+                  ? "Rejected"
+                  : "Pending Review"}
+              </span>
+            </div>
+
+            {storeData.latest_verification && (
+              <div className="p-3 bg-[#FEF7EC] border-2 border-[#2C2624] text-xs font-bold space-y-1">
+                <div>
+                  Latest submission: <span className="uppercase font-black">{storeData.latest_verification.status}</span>
+                  {storeData.latest_verification.document_type ? ` • ${storeData.latest_verification.document_type}` : ""}
+                </div>
+                {storeData.latest_verification.created_at && (
+                  <div className="text-[#2C2624]/70">
+                    Submitted: {String(storeData.latest_verification.created_at).slice(0, 10)}
+                  </div>
+                )}
+                {storeData.latest_verification.reviewer_notes && (
+                  <div>Reviewer notes: {storeData.latest_verification.reviewer_notes}</div>
+                )}
+                {storeData.latest_verification.rejection_reason && (
+                  <div role="alert" className="text-[#7D301A] font-black">
+                    Rejection reason: {storeData.latest_verification.rejection_reason}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {verificationMessage && (
+              <div role="status" className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] text-xs font-black text-[#7D301A]">
+                {verificationMessage}
+              </div>
+            )}
+            {verificationError && (
+              <div role="alert" className="p-3 bg-white border-2 border-[#B94D24] text-xs font-black text-[#7D301A]">
+                {verificationError}
+              </div>
+            )}
+
+            <form onSubmit={handleSubmitVerification} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624] mb-1">
+                    Document Type
+                  </label>
+                  <select
+                    value={verificationDocType}
+                    onChange={(e) => setVerificationDocType(e.target.value)}
+                    className="w-full px-3 py-2 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] text-xs"
+                  >
+                    <option value="gst_cert">GST Certificate</option>
+                    <option value="trade_license">Trade Licence</option>
+                    <option value="electricity_bill">Electricity Bill</option>
+                    <option value="profile_claim">Business Ownership Proof</option>
+                    <option value="other">Other Supporting Document</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624] mb-1">
+                    Document URL *
+                  </label>
+                  <input
+                    type="url"
+                    required
+                    value={verificationDocUrl}
+                    onChange={(e) => setVerificationDocUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full px-3 py-2 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624] mb-1">
+                  Notes for Reviewer
+                </label>
+                <textarea
+                  rows={2}
+                  value={verificationNotes}
+                  onChange={(e) => setVerificationNotes(e.target.value)}
+                  placeholder="Optional context for admin verification"
+                  className="w-full px-3 py-2 bg-white text-[#2C2624] font-bold border-2 border-[#2C2624] text-xs"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isSubmittingVerification}
+                  className="px-6 py-2.5 bg-[#2C2624] text-white font-black text-xs uppercase tracking-wider border-2 border-[#2C2624] shadow-[3px_3px_0px_#B94D24] disabled:opacity-50"
+                >
+                  {isSubmittingVerification ? "Submitting..." : "Submit Verification Documents"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
@@ -1365,6 +1751,61 @@ export default function VendorPortalPage() {
               ))}
             </div>
           )}
+
+          <div className="pt-4 border-t-2 border-[#2C2624] space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-black uppercase text-[#2C2624]">Procurement History</h3>
+                <p className="text-xs font-bold text-[#2C2624] mt-1">
+                  RFQ, quotation revisions, award, delivery, GRN, invoice and payment trail for your orders.
+                </p>
+              </div>
+              <span className="font-mono text-xs font-black bg-[#2C2624] text-white px-2.5 py-1">
+                {procurementHistory.length} Events
+              </span>
+            </div>
+            {historyLoading ? (
+              <div className="p-4 bg-[#FEF7EC] border-2 border-dashed border-[#2C2624] text-center text-xs font-bold text-[#2C2624]">
+                Loading procurement history...
+              </div>
+            ) : historyError ? (
+              <div className="p-3 bg-white border-2 border-[#B94D24] text-xs font-bold text-[#7D301A]">
+                {historyError}
+              </div>
+            ) : procurementHistory.length === 0 ? (
+              <div className="p-4 bg-[#FEF7EC] border-2 border-dashed border-[#2C2624] text-center text-xs font-bold text-[#2C2624]">
+                No procurement history yet. Events will appear as orders move through award and delivery.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {procurementHistory
+                  .slice()
+                  .sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")))
+                  .map((ev, idx) => (
+                    <div
+                      key={`${ev.po_id || "po"}-${ev.entity_type || "event"}-${ev.entity_id || idx}-${idx}`}
+                      className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-black uppercase text-[#2C2624]">
+                          {String(ev.event || "event").replace(/_/g, " ")}
+                          {ev.po_number ? ` • ${ev.po_number}` : ""}
+                        </div>
+                        <div className="text-[11px] font-bold text-[#2C2624]/80">
+                          {ev.entity_type || "record"}
+                          {ev.status ? ` • ${ev.status}` : ""}
+                          {ev.reason ? ` • ${ev.reason}` : ""}
+                          {ev.note ? ` • ${ev.note}` : ""}
+                        </div>
+                      </div>
+                      <div className="text-[11px] font-mono font-bold text-[#2C2624] whitespace-nowrap">
+                        {ev.at ? String(ev.at).split("T")[0] : ""}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1462,7 +1903,10 @@ export default function VendorPortalPage() {
           token={token}
           roleMode="vendor"
           onClose={() => setSelectedPoId(null)}
-          onUpdated={() => loadMyOrders(token)}
+          onUpdated={() => {
+            loadMyOrders(token);
+            loadProcurementHistory(token);
+          }}
         />
       )}
     </div>

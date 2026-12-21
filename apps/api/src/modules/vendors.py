@@ -1,4 +1,5 @@
 import base64
+import re
 from datetime import datetime, timedelta, timezone
 import json
 from typing import List, Optional
@@ -56,8 +57,14 @@ class VendorUpdateRequest(BaseModel):
     phone: Optional[str] = None
     address: Optional[str] = None
     town: Optional[str] = None
+    district: Optional[str] = None
+    state: Optional[str] = None
     pincode: Optional[str] = None
+    gstin: Optional[str] = None
     products_summary: Optional[str] = None
+    description: Optional[str] = None
+    logo_url: Optional[str] = None
+    whatsapp_number: Optional[str] = None
     whatsapp_opt_in: Optional[bool] = None
 
 
@@ -204,6 +211,9 @@ def _serialize_vendor_detail_public(v: Vendor, db: Session) -> dict:
         "district": v.district,
         "state": v.state,
         "products_summary": v.products_summary,
+        "description": getattr(v, "description", None),
+        "logo_url": getattr(v, "logo_url", None),
+        "whatsapp_number": getattr(v, "whatsapp_number", None),
         "is_verified": bool(v.is_verified),
         "categories": [{"category": c.category_name, "subcategory": c.subcategory_name} for c in cats],
         "mapped_materials": [
@@ -267,7 +277,11 @@ def _serialize_vendor_detail_internal(v: Vendor, db: Session, *, unmask_phone: b
         "pincode": v.pincode,
         "district": v.district,
         "state": v.state,
+        "gstin": v.gstin,
         "products_summary": v.products_summary,
+        "description": getattr(v, "description", None),
+        "logo_url": getattr(v, "logo_url", None),
+        "whatsapp_number": getattr(v, "whatsapp_number", None),
         "source_url": v.source_url,
         "is_verified": v.is_verified,
         "verification_status": v.verification_status,
@@ -401,15 +415,47 @@ def _apply_vendor_updates(v: Vendor, req: VendorUpdateRequest, db: Session, user
 
     # Non-identity fields (preserve ordinary editable fields)
     if req.contact_person is not None:
-        v.contact_person = req.contact_person.strip()
+        cp = req.contact_person.strip()
+        if not cp:
+            raise HTTPException(status_code=400, detail="Contact person cannot be empty when provided")
+        v.contact_person = cp
     if req.address is not None:
         v.address = req.address.strip()
     if req.town is not None:
         v.town = req.town.strip()
+    if req.district is not None:
+        v.district = req.district.strip() or None
+    if req.state is not None:
+        v.state = req.state.strip() or None
     if req.pincode is not None:
-        v.pincode = req.pincode.strip()
+        pin = req.pincode.strip()
+        if pin and not re.fullmatch(r"\d{6}", pin):
+            raise HTTPException(status_code=400, detail="PIN code must be 6 digits.")
+        v.pincode = pin
+    if req.gstin is not None:
+        gstin = req.gstin.strip().upper()
+        if gstin and not re.fullmatch(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", gstin):
+            raise HTTPException(status_code=400, detail="Invalid GSTIN format.")
+        v.gstin = gstin or None
     if req.products_summary is not None:
         v.products_summary = req.products_summary.strip()
+    if req.description is not None:
+        v.description = req.description.strip() or None
+    if req.logo_url is not None:
+        logo = req.logo_url.strip()
+        if logo:
+            if not (logo.startswith("http://") or logo.startswith("https://") or logo.startswith("data:image/")):
+                raise HTTPException(status_code=400, detail="Logo must be an http(s) URL or an uploaded image.")
+            if len(logo) > 1_500_000:
+                raise HTTPException(status_code=400, detail="Logo image is too large; use an image under 1 MB.")
+        v.logo_url = logo or None
+    if req.whatsapp_number is not None:
+        wa = req.whatsapp_number.strip()
+        if wa:
+            wa_digits = "".join(ch for ch in wa if ch.isdigit())
+            if not (10 <= len(wa_digits) <= 15):
+                raise HTTPException(status_code=400, detail="Enter a valid WhatsApp number (10-15 digits).")
+        v.whatsapp_number = wa or None
 
     # WhatsApp opt-in: must require explicit, recorded consent.
     # We only allow setting to True if explicitly provided true in this request AND (phone is set).
@@ -449,8 +495,14 @@ def _apply_vendor_updates(v: Vendor, req: VendorUpdateRequest, db: Session, user
             "phone": v.phone,
             "address": v.address,
             "town": v.town,
+            "district": v.district,
+            "state": v.state,
             "pincode": v.pincode,
+            "gstin": v.gstin,
             "products_summary": v.products_summary,
+            "description": getattr(v, "description", None),
+            "logo_url": getattr(v, "logo_url", None),
+            "whatsapp_number": getattr(v, "whatsapp_number", None),
             "whatsapp_opt_in": v.whatsapp_opt_in,
             "is_verified": v.is_verified,
             "verification_status": v.verification_status,
@@ -535,6 +587,9 @@ def list_vendors(
                 "pincode": v.pincode,
                 "district": v.district,
                 "products_summary": v.products_summary,
+                "description": getattr(v, "description", None),
+                "logo_url": getattr(v, "logo_url", None),
+                "whatsapp_number": getattr(v, "whatsapp_number", None),
                 "is_verified": v.is_verified,
             } for v in vendors
         ]
@@ -1697,7 +1752,18 @@ def submit_verification(
     db.commit()
 
     log_audit_event(db, "VENDOR_VERIFICATION_DOC_SUBMITTED", "vendor", v.id, user=user)
-    return {"status": "success", "verification_id": verif.id}
+    return {
+        "status": "success",
+        "verification_id": verif.id,
+        "verification_status": v.verification_status,
+        "latest_verification": {
+            "id": verif.id,
+            "status": verif.status,
+            "document_type": verif.document_type,
+            "reviewer_notes": verif.reviewer_notes,
+            "created_at": verif.created_at.isoformat() if verif.created_at else None,
+        },
+    }
 
 @router.put("/{vendor_id}")
 @router.patch("/{vendor_id}")
