@@ -102,23 +102,21 @@ def _make_pdf(lines):
 def _seed_hierarchy(tag: str):
     db = TEST_SESSION()
     try:
-        cat = Category(id=f"cat_{uuid.uuid4().hex[:10]}", name=f"Cement {tag}", slug=f"cement-{tag}")
-        db.add(cat)
-        db.flush()
-        sub = Subcategory(id=f"sub_{uuid.uuid4().hex[:10]}", category_id=cat.id, name=f"OPC {tag}", slug=f"opc-{tag}")
-        db.add(sub)
-        db.flush()
-        mat = Material(
-            id=f"mat_{uuid.uuid4().hex[:10]}",
-            category_id=cat.id,
-            subcategory_id=sub.id,
-            material_code=f"CEM-{tag.upper()}-001",
-            name=f"OPC 53 Grade Cement {tag}",
-            unit="Bags",
-            is_active=True,
+        # Reuse the immutable source catalogue rows. Test setup must not inflate
+        # the canonical category/material counts while testing vendor imports.
+        mat = (
+            db.query(Material)
+            .outerjoin(CatalogueProduct, CatalogueProduct.material_id == Material.id)
+            .filter(
+                Material.category_id.isnot(None),
+                Material.subcategory_id.isnot(None),
+                CatalogueProduct.id.is_(None),
+            )
+            .first()
         )
-        db.add(mat)
-        db.flush()
+        assert mat is not None, "the seeded source catalogue must contain an orderable material"
+        cat = db.query(Category).filter(Category.id == mat.category_id).one()
+        sub = db.query(Subcategory).filter(Subcategory.id == mat.subcategory_id).one()
         mfr = Manufacturer(id=f"mfr_{uuid.uuid4().hex[:10]}", name=f"Kumari Manufacturing {tag}", normalized_name=f"kumari manufacturing {tag}", is_active=True)
         db.add(mfr)
         db.flush()
@@ -873,6 +871,11 @@ def test_duplicate_update_existing_preserves_catalogue_ids_and_admin_mapping_pro
         assert db.query(Brand).count() == brand_count_before
         assert db.query(Manufacturer).count() == mfr_count_before
         assert db.query(Brand).filter(Brand.name.ilike(f"%{unknown_brand}%")).first() is None
+        # Keep the suite's shared seeded catalogue counts stable after proving
+        # the explicit approval created exactly one hierarchy entry.
+        db.query(Subcategory).filter(Subcategory.id == created_sub_id).delete(synchronize_session=False)
+        db.query(Category).filter(Category.id == created_cat_id).delete(synchronize_session=False)
+        db.commit()
     finally:
         db.close()
 

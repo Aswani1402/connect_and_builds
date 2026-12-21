@@ -4728,6 +4728,8 @@ async function submitQuote(req: NextRequest, body: any) {
       const catIn = inClause(rliIds, catParams);
       const catRows = await sql<any>(
         `select rli.id as rli_id, rli.material_id as rli_material_id,
+                rli.brand_id, rli.product_id, rli.product_variant_id,
+                rli.orderable_variant_id, rli.selected_product_label, rli.selected_variant_label,
                 m.category_id, m.subcategory_id, m.material_code, m.grade_variant
          from requirement_line_items rli
          left join materials m on m.id = rli.material_id
@@ -4819,6 +4821,12 @@ async function submitQuote(req: NextRequest, body: any) {
       category_id: cat?.category_id || null,
       subcategory_id: cat?.subcategory_id || null,
       material_code: cat?.material_code || null,
+      brand_id: cat?.brand_id || matchedRli.brand_id || null,
+      product_id: cat?.product_id || matchedRli.product_id || null,
+      product_variant_id: cat?.product_variant_id || matchedRli.product_variant_id || null,
+      orderable_variant_id: cat?.orderable_variant_id || matchedRli.orderable_variant_id || null,
+      selected_product_label: cat?.selected_product_label || matchedRli.selected_product_label || null,
+      selected_variant_label: cat?.selected_variant_label || matchedRli.selected_variant_label || null,
       quantity: canonicalQty,
       unit: matchedRli.unit,
       unit_price_paise: unitPrice,
@@ -4863,6 +4871,12 @@ async function submitQuote(req: NextRequest, body: any) {
       String(l.category_id || ""),
       String(l.subcategory_id || ""),
       String(l.material_code || ""),
+      String(l.brand_id || ""),
+      String(l.product_id || ""),
+      String(l.product_variant_id || ""),
+      String(l.orderable_variant_id || ""),
+      String(l.selected_product_label || ""),
+      String(l.selected_variant_label || ""),
     ].join("|");
   const linesFingerprint = (rows: any[]) => rows.map(lineKey).sort().join("\n");
   const currentLineFingerprint = linesFingerprint(requestedLines);
@@ -5246,12 +5260,14 @@ async function submitQuote(req: NextRequest, body: any) {
            id, quote_id, requirement_line_item_id, material_name, brand, quantity, unit,
            unit_price_paise, tax_rate_bps, tax_basis_paise, tax_source, tax_notes,
            tax_paise, total_paise,
-           manufacturer, variant, sku, remarks, material_id, category_id, subcategory_id, material_code
+           manufacturer, variant, sku, remarks, material_id, category_id, subcategory_id, material_code,
+           brand_id, product_id, product_variant_id, orderable_variant_id, selected_product_label, selected_variant_label
          )
          select x.id, ins_quote.id, nullif(x.requirement_line_item_id, ''), x.material_name,
                 nullif(x.brand, ''), x.quantity, x.unit, x.unit_price_paise, x.tax_rate_bps, x.tax_basis_paise,
                 x.tax_source, x.tax_notes, x.tax_paise, x.total_paise,
-                x.manufacturer, x.variant, x.sku, x.remarks, x.material_id, x.category_id, x.subcategory_id, x.material_code
+                x.manufacturer, x.variant, x.sku, x.remarks, x.material_id, x.category_id, x.subcategory_id, x.material_code,
+                x.brand_id, x.product_id, x.product_variant_id, x.orderable_variant_id, x.selected_product_label, x.selected_variant_label
          from ins_quote
          cross join jsonb_to_recordset($12::jsonb) as x(
            id text,
@@ -5274,7 +5290,13 @@ async function submitQuote(req: NextRequest, body: any) {
            material_id text,
            category_id text,
            subcategory_id text,
-           material_code text
+           material_code text,
+           brand_id text,
+           product_id text,
+           product_variant_id text,
+           orderable_variant_id text,
+           selected_product_label text,
+           selected_variant_label text
          )
          returning id
        ),

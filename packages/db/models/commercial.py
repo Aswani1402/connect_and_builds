@@ -76,7 +76,6 @@ class QuoteLineItem(Base):
     sku = Column(String(100), nullable=True)
     remarks = Column(Text, nullable=True)
     # Catalogue chain snapshot copied from the existing catalogue rows (never fabricated).
-    material_id = Column(String(32), nullable=True, index=True)
     category_id = Column(String(32), nullable=True)
     subcategory_id = Column(String(32), nullable=True)
     material_code = Column(String(64), nullable=True)
@@ -232,7 +231,6 @@ class PurchaseOrderItem(Base):
     requirement_line_item_id = Column(String(32), nullable=True)
     material_name = Column(String(255), nullable=False)
     # Catalogue chain snapshot (copied from quote/requirement line, never invented).
-    material_id = Column(String(32), nullable=True)
     category_id = Column(String(32), nullable=True)
     subcategory_id = Column(String(32), nullable=True)
     material_code = Column(String(64), nullable=True)

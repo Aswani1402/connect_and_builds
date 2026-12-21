@@ -1,11 +1,7 @@
-"""Vendor public profile completion: business description, logo and WhatsApp contact.
+"""Add vendor business profile display fields after procurement lifecycle columns.
 
 Revision ID: 0038_vendor_profile_fields
 Revises: 0037_procurement_lifecycle
-Create Date: 2026-12-21 08:30:00.000000
-
-Additive and idempotent: guarded so fresh installs where Base.metadata already
-created the columns skip them, while incremental upgrades receive the columns.
 """
 from typing import Sequence, Union
 
@@ -24,42 +20,35 @@ VENDOR_COLUMNS = (
 )
 
 
-def _existing_vendor_columns(bind) -> set:
-    insp = sa.inspect(bind)
-    try:
-        if not insp.has_table("vendors"):
-            return set()
-        return {c["name"] for c in insp.get_columns("vendors")}
-    except Exception:
+def _existing_columns(bind) -> set[str]:
+    inspector = sa.inspect(bind)
+    if not inspector.has_table("vendors"):
         return set()
+    return {column["name"] for column in inspector.get_columns("vendors")}
 
 
 def upgrade() -> None:
     bind = op.get_bind()
-    cols = _existing_vendor_columns(bind)
-    if not cols:
-        return
-    is_pg = bind.dialect.name == "postgresql"
-    for col_name, col_type, kwargs in VENDOR_COLUMNS:
-        if col_name in cols:
+    columns = _existing_columns(bind)
+    for name, column_type, kwargs in VENDOR_COLUMNS:
+        if name in columns:
             continue
-        if is_pg:
-            op.add_column("vendors", sa.Column(col_name, col_type, **kwargs))
+        if bind.dialect.name == "postgresql":
+            op.add_column("vendors", sa.Column(name, column_type, **kwargs))
         else:
             with op.batch_alter_table("vendors") as batch_op:
-                batch_op.add_column(sa.Column(col_name, col_type, **kwargs))
-        cols.add(col_name)
+                batch_op.add_column(sa.Column(name, column_type, **kwargs))
+        columns.add(name)
 
 
 def downgrade() -> None:
     bind = op.get_bind()
-    cols = _existing_vendor_columns(bind)
-    is_pg = bind.dialect.name == "postgresql"
-    for col_name, _col_type, _kwargs in reversed(VENDOR_COLUMNS):
-        if col_name not in cols:
+    columns = _existing_columns(bind)
+    for name, _column_type, _kwargs in reversed(VENDOR_COLUMNS):
+        if name not in columns:
             continue
-        if is_pg:
-            op.drop_column("vendors", col_name)
+        if bind.dialect.name == "postgresql":
+            op.drop_column("vendors", name)
         else:
             with op.batch_alter_table("vendors") as batch_op:
-                batch_op.drop_column(col_name)
+                batch_op.drop_column(name)

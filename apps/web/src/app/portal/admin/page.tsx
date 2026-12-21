@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
 
-type AdminTab = "overview" | "verifications" | "listings" | "vendors" | "mappings" | "duplicates" | "builders" | "integrations" | "materials" | "audit_logs" | "whatsapp" | "users" | "orgs" | "procurement";
+type AdminTab = "overview" | "verifications" | "listings" | "catalogue_submissions" | "vendors" | "mappings" | "catalogue_review" | "duplicates" | "builders" | "integrations" | "materials" | "audit_logs" | "whatsapp" | "users" | "orgs" | "procurement";
 
 function formatAdminDate(value: any): string {
   if (!value) return "—";

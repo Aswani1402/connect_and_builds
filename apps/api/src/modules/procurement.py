@@ -327,6 +327,13 @@ class QuoteLineItemSchema(BaseModel):
     variant: Optional[str] = None
     sku: Optional[str] = None
     remarks: Optional[str] = None
+    # Catalogue IDs must match the selection already stored on the RFQ line.
+    brand_id: Optional[str] = None
+    product_id: Optional[str] = None
+    product_variant_id: Optional[str] = None
+    orderable_variant_id: Optional[str] = None
+    selected_product_label: Optional[str] = None
+    selected_variant_label: Optional[str] = None
     quantity: int
     unit: str
     unit_price_paise: int
@@ -1684,6 +1691,12 @@ def get_rfq_detail(
                 "capacity_or_workers": getattr(rli, "capacity_or_workers", None),
                 "target_price_paise": rli.target_price_paise,
                 "spec_notes": rli.spec_notes or (mat.spec if mat else None),
+                "brand_id": getattr(rli, "brand_id", None),
+                "product_id": getattr(rli, "product_id", None),
+                "product_variant_id": getattr(rli, "product_variant_id", None),
+                "orderable_variant_id": getattr(rli, "orderable_variant_id", None),
+                "selected_product_label": getattr(rli, "selected_product_label", None),
+                "selected_variant_label": getattr(rli, "selected_variant_label", None),
                 "quantity": rli.quantity,
             })
 
@@ -2441,6 +2454,12 @@ def get_public_quote_form(
             "quantity": rli.quantity,
             "unit": rli.unit,
             "spec_notes": rli.spec_notes or (pub_mat.spec if pub_mat else None),
+            "brand_id": getattr(rli, "brand_id", None),
+            "product_id": getattr(rli, "product_id", None),
+            "product_variant_id": getattr(rli, "product_variant_id", None),
+            "orderable_variant_id": getattr(rli, "orderable_variant_id", None),
+            "selected_product_label": getattr(rli, "selected_product_label", None),
+            "selected_variant_label": getattr(rli, "selected_variant_label", None),
             "prefill_unit_price_inr": None,
             "prefill_tax_rate_bps": None,
             "prefill_source_quote": None,
@@ -2530,6 +2549,13 @@ def _quote_line_key(line) -> str:
         _quote_line_field(line, "manufacturer"),
         _quote_line_field(line, "variant"),
         _quote_line_field(line, "sku"),
+        _quote_line_field(line, "material_id"),
+        _quote_line_field(line, "brand_id"),
+        _quote_line_field(line, "product_id"),
+        _quote_line_field(line, "product_variant_id"),
+        _quote_line_field(line, "orderable_variant_id"),
+        _quote_line_field(line, "selected_product_label"),
+        _quote_line_field(line, "selected_variant_label"),
         _quote_line_field(line, "quantity", numeric=True),
         _quote_line_field(line, "unit"),
         _quote_line_field(line, "unit_price_paise", numeric=True),
@@ -2816,6 +2842,24 @@ def submit_quote(
 
         calc_subtotal_paise += line_subtotal
         calc_tax_paise += line_tax
+
+        # Catalogue references are anchored to the selected RFQ line, never the
+        # supplier payload. Reject attempts to substitute a different selection.
+        locked_selection = {
+            "brand_id": getattr(matched_rli, "brand_id", None) if matched_rli else None,
+            "product_id": getattr(matched_rli, "product_id", None) if matched_rli else None,
+            "product_variant_id": getattr(matched_rli, "product_variant_id", None) if matched_rli else None,
+            "orderable_variant_id": getattr(matched_rli, "orderable_variant_id", None) if matched_rli else None,
+            "selected_product_label": getattr(matched_rli, "selected_product_label", None) if matched_rli else None,
+            "selected_variant_label": getattr(matched_rli, "selected_variant_label", None) if matched_rli else None,
+        }
+        for selection_field, locked_value in locked_selection.items():
+            supplied_value = getattr(item, selection_field, None)
+            if supplied_value is not None and supplied_value != locked_value:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Catalogue selection field '{selection_field}' is locked to the requirement line and cannot be overridden by vendor quote submission.",
+                )
 
         _mat = rfq_material_map.get(getattr(matched_rli, "material_id", None)) if matched_rli else None
         _variant_val = (item.variant.strip() if item.variant and item.variant.strip() else None)
@@ -3737,7 +3781,6 @@ def award_quote_and_create_po(
                             tax_notes=qi.tax_notes,
                             tax_paise=qi.tax_paise,
                             total_paise=qi.total_paise,
-                            material_id=getattr(qi, "material_id", None),
                             brand_id=getattr(qi, "brand_id", None),
                             product_id=getattr(qi, "product_id", None),
                             product_variant_id=getattr(qi, "product_variant_id", None),

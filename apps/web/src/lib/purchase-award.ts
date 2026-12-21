@@ -438,6 +438,8 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
          insert into purchase_order_items (
            id, purchase_order_id, quote_line_item_id, requirement_line_item_id,
            material_name, material_id, category_id, subcategory_id, material_code,
+           brand_id, product_id, product_variant_id, orderable_variant_id,
+           selected_product_label, selected_variant_label,
            brand, manufacturer, variant, sku, spec_notes,
            quantity, unit, unit_price_paise, tax_rate_bps, tax_basis_paise, tax_source,
            tax_notes, tax_paise, total_paise
@@ -445,6 +447,8 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
          select ('poi_' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 26)),
                 ins_po.id, qli.id, qli.requirement_line_item_id,
                 qli.material_name, qli.material_id, qli.category_id, qli.subcategory_id, qli.material_code,
+                qli.brand_id, qli.product_id, qli.product_variant_id, qli.orderable_variant_id,
+                qli.selected_product_label, qli.selected_variant_label,
                 qli.brand, qli.manufacturer, qli.variant, qli.sku, qli.remarks,
                 qli.quantity, qli.unit, qli.unit_price_paise, qli.tax_rate_bps, qli.tax_basis_paise,
                 qli.tax_source, qli.tax_notes, qli.tax_paise, qli.total_paise

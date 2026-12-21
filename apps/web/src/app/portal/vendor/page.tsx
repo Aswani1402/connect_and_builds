@@ -467,12 +467,6 @@ export default function VendorPortalPage() {
       ) || null
     : null;
 
-  const selectedQuoteHistory = selectedRfq
-    ? myQuotes
-        .filter((q: any) => q.rfq_id === selectedRfq.id)
-        .sort((a: any, b: any) => Number(a.revision_number || 0) - Number(b.revision_number || 0))
-    : [];
-
   const selectedVendorId = String(storeData.id || vendorId || "");
   const selectedInvitation = Array.isArray(selectedRfq?.invited_vendors)
     ? selectedRfq.invited_vendors.find((inv: any) => !selectedVendorId || String(inv.vendor_id || inv.id || "") === selectedVendorId) || selectedRfq.invited_vendors[0] || null
