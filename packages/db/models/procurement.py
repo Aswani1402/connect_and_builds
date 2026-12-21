@@ -73,6 +73,14 @@ class RequirementLineItem(Base):
     target_price_paise = Column(BigInteger, nullable=True)
     spec_notes = Column(Text, nullable=True)
 
+    # Optional catalogue product selection (additive; preserves historical rows)
+    brand_id = Column(String(32), ForeignKey("catalogue_brands.id"), nullable=True, index=True)
+    product_id = Column(String(32), ForeignKey("catalogue_products.id"), nullable=True, index=True)
+    product_variant_id = Column(String(32), ForeignKey("catalogue_product_variants.id"), nullable=True, index=True)
+    orderable_variant_id = Column(String(32), ForeignKey("catalogue_orderable_variants.id"), nullable=True, index=True)
+    selected_product_label = Column(String(500), nullable=True)
+    selected_variant_label = Column(String(500), nullable=True)
+
     requirement = relationship("Requirement", back_populates="line_items")
 
 class RFQ(Base, TimestampMixin):

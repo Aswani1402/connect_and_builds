@@ -1,0 +1,11 @@
+{
+  "brand_candidate_rows": 212,
+  "product_evidence_rows": 9,
+  "variant_template_rows": 26,
+  "verification_rows": 247,
+  "notes": [
+    "Brands/products/variants are workbook-derived and evidence-linked where available; no fabricated SKUs/specs.",
+    "Brand Family Map is family-level candidate mapping only (not auto-attached to every material).",
+    "Most rows remain Needs Verification until per-product official evidence is captured."
+  ]
+}

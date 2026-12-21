@@ -2,7 +2,7 @@ import json
 import threading
 from typing import Optional, List
 from datetime import date, datetime, timedelta, timezone
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func, inspect, or_, text
@@ -279,6 +279,14 @@ class RequirementLineItemSchema(BaseModel):
     target_price_paise: Optional[int] = None
     spec_notes: Optional[str] = None
 
+    # Optional catalogue product selection (additive)
+    brand_id: Optional[str] = None
+    product_id: Optional[str] = None
+    product_variant_id: Optional[str] = None
+    orderable_variant_id: Optional[str] = None
+    selected_product_label: Optional[str] = None
+    selected_variant_label: Optional[str] = None
+
 class CreateRequirementRequest(BaseModel):
     project_id: Optional[str] = None
     title: str
@@ -308,6 +316,8 @@ class CreateRFQRequest(BaseModel):
     eligibility_location: Optional[str] = None
 
 class QuoteLineItemSchema(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
     requirement_line_item_id: Optional[str] = None
     material_name: str
     brand: Optional[str] = None
@@ -431,6 +441,80 @@ class PORevisionRequest(BaseModel):
 
 # --- Requirements Endpoints ---
 
+
+def _validate_catalogue_selection(db: Session, item) -> None:
+    """Validate optional catalogue product/variant selection (additive, safe for legacy nulls)."""
+    pid = getattr(item, 'product_id', None)
+    vid = getattr(item, 'product_variant_id', None)
+    ovid = getattr(item, 'orderable_variant_id', None)
+    brand_id = getattr(item, 'brand_id', None)
+    material_id = getattr(item, 'material_id', None)
+    if not any([pid, vid, ovid, brand_id]):
+        return
+    try:
+        from packages.db.models.catalogue_hierarchy import Brand, CatalogueProduct, CatalogueProductVariant, CatalogueOrderableVariant
+    except Exception:
+        raise HTTPException(status_code=400, detail='Catalogue product selection is not available on this server.')
+    product = None
+    if brand_id and not pid and not vid and not ovid:
+        brand = db.query(Brand).filter(Brand.id == brand_id, Brand.is_active == True).first()
+        if not brand:
+            raise HTTPException(status_code=400, detail=f'Selected brand not found/active: {brand_id}')
+    if pid:
+        product = db.query(CatalogueProduct).filter(CatalogueProduct.id == pid, CatalogueProduct.is_active == True).first()
+        if not product:
+            raise HTTPException(status_code=400, detail=f'Selected product not found/active: {pid}')
+        if material_id and product.material_id != material_id:
+            raise HTTPException(status_code=400, detail='Selected product does not belong to the selected material.')
+        if brand_id and product.brand_id and product.brand_id != brand_id:
+            raise HTTPException(status_code=400, detail='Selected product does not belong to the selected brand.')
+        if str(getattr(product, 'verification_status', '')).lower() == 'discontinued':
+            raise HTTPException(status_code=400, detail='Selected product is discontinued.')
+    variant = None
+    if vid:
+        variant = db.query(CatalogueProductVariant).filter(CatalogueProductVariant.id == vid, CatalogueProductVariant.is_active == True).first()
+        if not variant:
+            raise HTTPException(status_code=400, detail=f'Selected product variant not found/active: {vid}')
+        if product and variant.product_id != product.id:
+            raise HTTPException(status_code=400, detail='Selected variant does not belong to the selected product.')
+        if not product:
+            product = db.query(CatalogueProduct).filter(CatalogueProduct.id == variant.product_id, CatalogueProduct.is_active == True).first()
+            if not product:
+                raise HTTPException(status_code=400, detail='Selected variant references missing/inactive product.')
+            if material_id and product.material_id != material_id:
+                raise HTTPException(status_code=400, detail="Selected variant's product does not belong to the selected material.")
+        if str(getattr(variant, 'verification_status', '')).lower() == 'discontinued':
+            raise HTTPException(status_code=400, detail='Selected variant is discontinued.')
+    if ovid:
+        ov = db.query(CatalogueOrderableVariant).filter(CatalogueOrderableVariant.id == ovid, CatalogueOrderableVariant.is_active == True).first()
+        if not ov:
+            raise HTTPException(status_code=400, detail=f'Selected orderable variant not found/active: {ovid}')
+        if variant and ov.variant_id != variant.id:
+            raise HTTPException(status_code=400, detail='Selected orderable variant does not belong to the selected variant.')
+        if product and ov.product_id != product.id:
+            raise HTTPException(status_code=400, detail='Selected orderable variant does not belong to the selected product.')
+        if not product and ov.product_id:
+            product = db.query(CatalogueProduct).filter(CatalogueProduct.id == ov.product_id, CatalogueProduct.is_active == True).first()
+            if not product:
+                raise HTTPException(status_code=400, detail='Selected orderable variant references missing/inactive product.')
+            if material_id and product.material_id != material_id:
+                raise HTTPException(status_code=400, detail="Selected orderable variant's product does not belong to the selected material.")
+        if material_id and ov.material_id != material_id:
+            raise HTTPException(status_code=400, detail='Selected orderable variant does not belong to the selected material.')
+        ov_status = str(getattr(ov, 'verification_status', '') or '').lower()
+        if ov_status == 'discontinued':
+            raise HTTPException(status_code=400, detail='Selected orderable variant is discontinued.')
+        if not bool(getattr(ov, 'is_orderable', False)):
+            raise HTTPException(status_code=400, detail='Selected orderable variant is not marked orderable (candidate/needs verification).')
+        if ov_status != 'verified':
+            raise HTTPException(status_code=400, detail='Only verified, active orderable variants can be selected for new purchases.')
+        if product and str(getattr(product, 'verification_status', '') or '').lower() != 'verified':
+            raise HTTPException(status_code=400, detail='Selected product is not verified for new purchases.')
+        if variant and str(getattr(variant, 'verification_status', '') or '').lower() != 'verified':
+            raise HTTPException(status_code=400, detail='Selected variant is not verified for new purchases.')
+        if brand_id and product and product.brand_id and product.brand_id != brand_id:
+            raise HTTPException(status_code=400, detail='Selected orderable variant brand/product relationship is invalid.')
+
 @router.post("/requirements")
 def create_requirement(
     req: CreateRequirementRequest,
@@ -471,6 +555,7 @@ def create_requirement(
     # 3. Line Items Validation
     processed_items = []
     for idx, item in enumerate(req.items):
+        _validate_catalogue_selection(db, item)
         if item.quantity <= 0:
             raise HTTPException(
                 status_code=400,
@@ -538,7 +623,13 @@ def create_requirement(
             "duration_text": item.duration_text.strip() if item.duration_text else None,
             "capacity_or_workers": item.capacity_or_workers.strip() if item.capacity_or_workers else None,
             "target_price_paise": item.target_price_paise,
-            "spec_notes": item.spec_notes.strip() if item.spec_notes else None
+            "spec_notes": item.spec_notes.strip() if item.spec_notes else None,
+            "brand_id": getattr(item, "brand_id", None),
+            "product_id": getattr(item, "product_id", None),
+            "product_variant_id": getattr(item, "product_variant_id", None),
+            "orderable_variant_id": getattr(item, "orderable_variant_id", None),
+            "selected_product_label": getattr(item, "selected_product_label", None),
+            "selected_variant_label": getattr(item, "selected_variant_label", None),
         })
 
     has_service = any(p["service_id"] or p["requirement_kind"] in {"service", "equipment", "labour"} for p in processed_items)
@@ -609,7 +700,13 @@ def create_requirement(
             duration_text=p_item["duration_text"],
             capacity_or_workers=p_item["capacity_or_workers"],
             target_price_paise=p_item["target_price_paise"],
-            spec_notes=p_item["spec_notes"]
+            spec_notes=p_item["spec_notes"],
+            brand_id=p_item.get("brand_id"),
+            product_id=p_item.get("product_id"),
+            product_variant_id=p_item.get("product_variant_id"),
+            orderable_variant_id=p_item.get("orderable_variant_id"),
+            selected_product_label=p_item.get("selected_product_label"),
+            selected_variant_label=p_item.get("selected_variant_label"),
         )
         db.add(rli)
 
@@ -721,6 +818,12 @@ def get_requirement_detail(requirement_id: str, user: User = Depends(get_current
             "capacity_or_workers": getattr(it, "capacity_or_workers", None),
             "target_price_paise": it.target_price_paise,
             "spec_notes": it.spec_notes,
+            "brand_id": getattr(it, "brand_id", None),
+            "product_id": getattr(it, "product_id", None),
+            "product_variant_id": getattr(it, "product_variant_id", None),
+            "orderable_variant_id": getattr(it, "orderable_variant_id", None),
+            "selected_product_label": getattr(it, "selected_product_label", None),
+            "selected_variant_label": getattr(it, "selected_variant_label", None),
             "active_rfq_id": rfq_info.get("active_rfq_id"),
             "active_rfq_number": rfq_info.get("active_rfq_number"),
             "active_rfq_title": rfq_info.get("active_rfq_title"),
@@ -1514,7 +1617,13 @@ def get_rfq_detail(
                 "duration_text": getattr(rli, "duration_text", None),
                 "capacity_or_workers": getattr(rli, "capacity_or_workers", None),
                 "target_price_paise": rli.target_price_paise,
-                "spec_notes": rli.spec_notes
+                "spec_notes": rli.spec_notes,
+                "brand_id": getattr(rli, "brand_id", None),
+                "product_id": getattr(rli, "product_id", None),
+                "product_variant_id": getattr(rli, "product_variant_id", None),
+                "orderable_variant_id": getattr(rli, "orderable_variant_id", None),
+                "selected_product_label": getattr(rli, "selected_product_label", None),
+                "selected_variant_label": getattr(rli, "selected_variant_label", None),
             })
 
     return {
@@ -2247,6 +2356,12 @@ def get_public_quote_form(
             "quantity": rli.quantity,
             "unit": rli.unit,
             "spec_notes": rli.spec_notes,
+            "brand_id": getattr(rli, "brand_id", None),
+            "product_id": getattr(rli, "product_id", None),
+            "product_variant_id": getattr(rli, "product_variant_id", None),
+            "orderable_variant_id": getattr(rli, "orderable_variant_id", None),
+            "selected_product_label": getattr(rli, "selected_product_label", None),
+            "selected_variant_label": getattr(rli, "selected_variant_label", None),
             "prefill_unit_price_inr": None,
             "prefill_tax_rate_bps": None,
             "prefill_source_quote": None,
@@ -2553,6 +2668,7 @@ def submit_quote(
     prepared_lines = []
 
     for item in req.items:
+        _validate_catalogue_selection(db, item)
         if item.quantity <= 0:
             raise HTTPException(status_code=400, detail=f"Quantity for {item.material_name} must be greater than zero.")
         if item.unit_price_paise < 0:
@@ -2607,6 +2723,21 @@ def submit_quote(
         calc_subtotal_paise += line_subtotal
         calc_tax_paise += line_tax
 
+        # Catalogue selection is locked from the requirement line item. Vendor-submitted
+        # quote payloads must never override it (schema excludes these fields; enforce server-side too).
+        locked_selection = {
+            "brand_id": getattr(matched_rli, "brand_id", None) if matched_rli else None,
+            "product_id": getattr(matched_rli, "product_id", None) if matched_rli else None,
+            "product_variant_id": getattr(matched_rli, "product_variant_id", None) if matched_rli else None,
+            "orderable_variant_id": getattr(matched_rli, "orderable_variant_id", None) if matched_rli else None,
+            "selected_product_label": getattr(matched_rli, "selected_product_label", None) if matched_rli else None,
+            "selected_variant_label": getattr(matched_rli, "selected_variant_label", None) if matched_rli else None,
+        }
+        for _sel_field in ("brand_id", "product_id", "product_variant_id", "orderable_variant_id", "selected_product_label", "selected_variant_label"):
+            _submitted = getattr(item, _sel_field, None)
+            if _submitted is not None and _submitted != locked_selection.get(_sel_field):
+                raise HTTPException(status_code=400, detail=f"Catalogue selection field '{_sel_field}' is locked to the requirement line and cannot be overridden by vendor quote submission.")
+
         prepared_lines.append({
             "material_name": canonical_name,
             "brand": item.brand.strip() if item.brand and item.brand.strip() else None,
@@ -2620,6 +2751,13 @@ def submit_quote(
             "tax_notes": item.tax_notes,
             "tax_paise": line_tax,
             "total_paise": line_total,
+            # authoritative locked selection (never vendor-supplied)
+            "brand_id": locked_selection["brand_id"],
+            "product_id": locked_selection["product_id"],
+            "product_variant_id": locked_selection["product_variant_id"],
+            "orderable_variant_id": locked_selection["orderable_variant_id"],
+            "selected_product_label": locked_selection["selected_product_label"],
+            "selected_variant_label": locked_selection["selected_variant_label"],
         })
 
     total_paise = calc_subtotal_paise + calc_tax_paise + req.delivery_paise
@@ -2736,6 +2874,16 @@ def submit_quote(
                 db.flush()
 
                 for line_data in prepared_lines:
+                    # Carry locked requirement-line selection/material (authoritative; never vendor-overridden).
+                    _req_li = db.query(RequirementLineItem).filter(RequirementLineItem.id == line_data.get("requirement_line_item_id")).first() if line_data.get("requirement_line_item_id") else None
+                    if _req_li:
+                        line_data["material_id"] = getattr(_req_li, "material_id", None)
+                        line_data["brand_id"] = getattr(_req_li, "brand_id", None)
+                        line_data["product_id"] = getattr(_req_li, "product_id", None)
+                        line_data["product_variant_id"] = getattr(_req_li, "product_variant_id", None)
+                        line_data["orderable_variant_id"] = getattr(_req_li, "orderable_variant_id", None)
+                        line_data["selected_product_label"] = getattr(_req_li, "selected_product_label", None)
+                        line_data["selected_variant_label"] = getattr(_req_li, "selected_variant_label", None)
                     db.add(QuoteLineItem(quote_id=new_quote.id, **line_data))
                 db.flush()
 
@@ -2871,6 +3019,7 @@ def _po_snapshot(db: Session, po: PurchaseOrder) -> dict:
         "items": [
             {
                 "id": it.id,
+                "material_id": getattr(it, "material_id", None),
                 "material_name": it.material_name,
                 "quantity": int(it.quantity),
                 "unit": it.unit,
@@ -2878,6 +3027,12 @@ def _po_snapshot(db: Session, po: PurchaseOrder) -> dict:
                 "tax_rate_bps": int(it.tax_rate_bps),
                 "tax_paise": int(it.tax_paise),
                 "total_paise": int(it.total_paise),
+                "brand_id": getattr(it, "brand_id", None) if hasattr(it, "brand_id") else None,
+                "product_id": getattr(it, "product_id", None),
+                "product_variant_id": getattr(it, "product_variant_id", None),
+                "orderable_variant_id": getattr(it, "orderable_variant_id", None),
+                "selected_product_label": getattr(it, "selected_product_label", None),
+                "selected_variant_label": getattr(it, "selected_variant_label", None),
             }
             for it in items
         ],
@@ -3120,7 +3275,14 @@ def award_quote_and_create_po(
                             tax_source=qi.tax_source,
                             tax_notes=qi.tax_notes,
                             tax_paise=qi.tax_paise,
-                            total_paise=qi.total_paise
+                            total_paise=qi.total_paise,
+                            material_id=getattr(qi, "material_id", None),
+                            brand_id=getattr(qi, "brand_id", None),
+                            product_id=getattr(qi, "product_id", None),
+                            product_variant_id=getattr(qi, "product_variant_id", None),
+                            orderable_variant_id=getattr(qi, "orderable_variant_id", None),
+                            selected_product_label=getattr(qi, "selected_product_label", None),
+                            selected_variant_label=getattr(qi, "selected_variant_label", None),
                         )
                     )
                 db.flush()
@@ -3763,6 +3925,7 @@ def get_po_detail(po_id: str, user: User = Depends(get_current_user), db: Sessio
         "items": [
             {
                 "id": it.id,
+                "material_id": getattr(it, "material_id", None),
                 "material_name": it.material_name,
                 "quantity": it.quantity,
                 "unit": it.unit,
@@ -3771,6 +3934,12 @@ def get_po_detail(po_id: str, user: User = Depends(get_current_user), db: Sessio
                 "tax_rate": f"{it.tax_rate_bps / 100.0}%",
                 "total_paise": it.total_paise,
                 "total_inr": f"₹{it.total_paise / 100:,.2f}",
+                "brand_id": getattr(it, "brand_id", None),
+                "product_id": getattr(it, "product_id", None),
+                "product_variant_id": getattr(it, "product_variant_id", None),
+                "orderable_variant_id": getattr(it, "orderable_variant_id", None),
+                "selected_product_label": getattr(it, "selected_product_label", None),
+                "selected_variant_label": getattr(it, "selected_variant_label", None),
                 "received_qty": totals_map.get(it.id, {}).get("received_qty", 0),
                 "accepted_qty": totals_map.get(it.id, {}).get("accepted_qty", 0),
                 "rejected_qty": totals_map.get(it.id, {}).get("rejected_qty", 0),

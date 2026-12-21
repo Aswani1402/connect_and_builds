@@ -1,0 +1,74 @@
+{
+  "mode": "apply",
+  "db": "C:\\Users\\Aswini_Ayappan\\OneDrive\\Desktop\\najil_builds\\NanjilBuilds_catalogue_implementation\\catalogue_implementation\\_tmp\\legacy_idem.db",
+  "started_at": "2026-12-17T13:04:52",
+  "counts": {
+    "matched_mappings_seen": 6319,
+    "unmatched_candidates_seen": 864,
+    "source_mapping_updated": 6319,
+    "unmatched_canonical_kept_for_review": 864,
+    "brand_updated": 212,
+    "product_skipped_unresolved_material": 9,
+    "evidence_skipped_incomplete": 3,
+    "evidence_existing": 6
+  },
+  "errors": [],
+  "warnings": [
+    {
+      "type": "product_unresolved_material",
+      "product_name": "Tata Tiscon 550SD TMT Rebar",
+      "material_name": "TMT reinforcement"
+    },
+    {
+      "type": "product_unresolved_material",
+      "product_name": "Tata Tiscon Superlinks",
+      "material_name": "TMT reinforcement accessories"
+    },
+    {
+      "type": "product_unresolved_material",
+      "product_name": "Tata Tiscon CRS550D",
+      "material_name": "TMT corrosion-resistant reinforcement"
+    },
+    {
+      "type": "product_unresolved_material",
+      "product_name": "Apcolite Premium Emulsion",
+      "material_name": "Interior wall paint"
+    },
+    {
+      "type": "product_unresolved_material",
+      "product_name": "Conplast product series",
+      "material_name": "Construction chemicals / admixtures"
+    },
+    {
+      "type": "product_unresolved_material",
+      "product_name": "Nitobond product series",
+      "material_name": "Construction adhesives / repair"
+    },
+    {
+      "type": "product_unresolved_material",
+      "product_name": "Nitotile product series",
+      "material_name": "Tile adhesive / grout"
+    },
+    {
+      "type": "product_unresolved_material",
+      "product_name": "Renderoc product series",
+      "material_name": "Repair mortar / concrete repair"
+    },
+    {
+      "type": "product_unresolved_material",
+      "product_name": "AQUAPANEL Cement Board Indoor",
+      "material_name": "Cement board / wet-area board"
+    }
+  ],
+  "finished_at": "2026-12-17T13:04:52",
+  "status": "applied",
+  "validation": {
+    "mapping_rows": 7183,
+    "canonical_rows": 7183,
+    "brands_rows": 212,
+    "products_rows": 9,
+    "evidence_rows": 9,
+    "alias_rows": 3450,
+    "db_material_count": 6319
+  }
+}

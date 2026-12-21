@@ -2235,6 +2235,7 @@ Module._load = function (request, parent, isMain) {
   if (request === "@/lib/integrations") return require(path.join(TMP_COMPILED_DIR, "lib", "integrations.js"));
   if (request === "@/lib/services-catalogue") return require(path.join(TMP_COMPILED_DIR, "lib", "services-catalogue.js"));
   if (request === "@/lib/vendor-catalog-import") return require(path.join(TMP_COMPILED_DIR, "lib", "vendor-catalog-import.js"));
+  if (request === "@/lib/catalogue-workflow") return require(path.join(TMP_COMPILED_DIR, "lib", "catalogue-workflow.js"));
   if (request === "@/lib/whatsapp") return require(path.join(TMP_COMPILED_DIR, "lib", "whatsapp.js"));
   if (request === "@/lib/units") return require(path.join(TMP_COMPILED_DIR, "lib", "units.js"));
   if (request === "@/lib/public-fallback") return require(path.join(TMP_COMPILED_DIR, "lib", "public-fallback.js"));

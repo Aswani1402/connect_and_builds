@@ -28,6 +28,14 @@ export interface RequirementLineInput {
   search_query: string;
   search_results: any[];
   is_searching: boolean;
+  // Optional catalogue product selection (additive)
+  brand_id?: string | null;
+  product_id?: string | null;
+  product_variant_id?: string | null;
+  orderable_variant_id?: string | null;
+  selected_product_label?: string | null;
+  selected_variant_label?: string | null;
+  verification_status?: string | null;
 }
 
 interface SelectedVendorPrefill {
@@ -570,6 +578,12 @@ export default function RequirementFormView({
             duration_text: it.duration_text?.trim() || null,
             capacity_or_workers: it.capacity_or_workers?.trim() || null,
             spec_notes: specParts.join(" | ") || null,
+            brand_id: it.brand_id || null,
+            product_id: it.product_id || null,
+            product_variant_id: it.product_variant_id || null,
+            orderable_variant_id: it.orderable_variant_id || null,
+            selected_product_label: it.selected_product_label || null,
+            selected_variant_label: it.selected_variant_label || null,
           };
         }),
       };
@@ -1174,6 +1188,26 @@ export default function RequirementFormView({
                     </div>
                   )}
                 </div>
+
+                {(item.selected_product_label || item.selected_variant_label) && (
+                  <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-2 text-xs">
+                    <div className="font-black uppercase text-[10px] tracking-wider text-[#2C2624]">Selected Catalogue Product (optional)</div>
+                    {item.selected_product_label && <div className="text-[#2C2624]"><span className="font-bold">Product:</span> {item.selected_product_label}</div>}
+                    {item.selected_variant_label && <div className="text-[#2C2624]"><span className="font-bold">Variant:</span> {item.selected_variant_label}</div>}
+                    {item.verification_status && <div className="text-[#2C2624]"><span className="font-bold">Status:</span> {item.verification_status}</div>}
+                    {!isView && <div className="text-[10px] text-[#2C2624]/70 mt-1">Material-only requests remain valid. Clear cart selection to remove this product/variant.</div>}
+                  </div>
+                )}
+
+                {(item.selected_product_label || item.selected_variant_label) && (
+                  <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-2 text-xs">
+                    <div className="font-black uppercase text-[10px] tracking-wider text-[#2C2624]">Selected Catalogue Product (optional)</div>
+                    {item.selected_product_label && <div className="text-[#2C2624]"><span className="font-bold">Product:</span> {item.selected_product_label}</div>}
+                    {item.selected_variant_label && <div className="text-[#2C2624]"><span className="font-bold">Variant:</span> {item.selected_variant_label}</div>}
+                    {item.verification_status && <div className="text-[#2C2624]"><span className="font-bold">Status:</span> {item.verification_status}</div>}
+                    {!isView && <div className="text-[10px] text-[#2C2624]/70 mt-1">Material-only requests remain valid. Clear cart selection to remove this product/variant.</div>}
+                  </div>
+                )}
 
                 {/* Quantity / Unit / Subcategory Tag */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

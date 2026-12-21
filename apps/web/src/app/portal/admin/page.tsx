@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
 
-type AdminTab = "overview" | "verifications" | "listings" | "vendors" | "mappings" | "duplicates" | "builders" | "integrations" | "materials" | "audit_logs" | "whatsapp" | "users" | "orgs";
+type AdminTab = "overview" | "verifications" | "listings" | "catalogue_submissions" | "vendors" | "mappings" | "catalogue_review" | "duplicates" | "builders" | "integrations" | "materials" | "audit_logs" | "whatsapp" | "users" | "orgs";
 
 function formatAdminDate(value: any): string {
   if (!value) return "—";
@@ -22,6 +22,18 @@ export default function AdminConsolePage() {
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [vendorsList, setVendorsList] = useState<any[]>([]);
   const [mappingsList, setMappingsList] = useState<any[]>([]);
+  const [catalogueReview, setCatalogueReview] = useState<any>(null);
+  const [catalogueReviewBusy, setCatalogueReviewBusy] = useState(false);
+  const [catalogueSubmissions, setCatalogueSubmissions] = useState<any[]>([]);
+  const [submissionFilter, setSubmissionFilter] = useState<string>("");
+  const [activeSubmission, setActiveSubmission] = useState<any>(null);
+  const [submissionLoading, setSubmissionLoading] = useState<boolean>(false);
+  const [submissionBusy, setSubmissionBusy] = useState<boolean>(false);
+  const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [submissionNotice, setSubmissionNotice] = useState<string | null>(null);
+  const [expandedSubmissionRow, setExpandedSubmissionRow] = useState<string | null>(null);
+  const [rowMapDrafts, setRowMapDrafts] = useState<Record<string, any>>({});
+  const [submissionSubcategories, setSubmissionSubcategories] = useState<any[]>([]);
   const [duplicatesList, setDuplicatesList] = useState<any[]>([]);
   const [buildersList, setBuildersList] = useState<any[]>([]);
   const [integrationsList, setIntegrationsList] = useState<any[]>([]);
@@ -106,6 +118,12 @@ export default function AdminConsolePage() {
       fetchApi<any>("/admin/requirements?limit=100", { headers: authHeaders })
         .then((rq) => setAdminRequirements(Array.isArray(rq?.requirements) ? rq.requirements : []))
         .catch(() => setAdminRequirements([]));
+      fetchApi<any>("/admin/catalogue/review?limit=100", { headers: authHeaders })
+        .then(setCatalogueReview)
+        .catch(() => setCatalogueReview(null));
+      fetchApi<any>("/admin/catalogue/submissions", { headers: authHeaders })
+        .then((res) => setCatalogueSubmissions(res?.submissions || []))
+        .catch(() => setCatalogueSubmissions([]));
       if (cats && cats.length > 0 && !newMatCatId) {
         setNewMatCatId(cats[0].id);
       }
@@ -378,6 +396,38 @@ export default function AdminConsolePage() {
     }
   };
 
+  const handleCatalogueReviewAction = async (reviewId: string, action: "approve" | "reject" | "request_verification") => {
+    let reason = "Approved via Admin Catalogue Review Console";
+    if (action !== "approve") {
+      const promptText = action === "reject"
+        ? "Enter reason for rejecting this catalogue record:"
+        : "Enter the verification information still required:";
+      const response = window.prompt(promptText);
+      if (!response || !response.trim()) return;
+      reason = response.trim();
+    }
+    setCatalogueReviewBusy(true);
+    setAdminError(null);
+    try {
+      const result = await fetchApi<any>(`/admin/catalogue/review/source-mappings/${reviewId}/transition`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ action, reason }),
+      });
+      setCatalogueReview((prev: any) => prev ? {
+        ...prev,
+        review_items: (prev.review_items || []).map((item: any) =>
+          item.id === reviewId ? { ...item, mapping_status: result.mapping_status || action } : item
+        ),
+      } : prev);
+    } catch (err: any) {
+      setAdminError(err?.message || "Catalogue review action failed");
+      alert(`Catalogue review failed: ${err.message}`);
+    } finally {
+      setCatalogueReviewBusy(false);
+    }
+  };
+
   const handleReviewVerification = async (verificationId: string, decision: "approve" | "reject") => {
     let reason = "";
     if (decision === "reject") {
@@ -396,6 +446,189 @@ export default function AdminConsolePage() {
       await loadAdminData(adminToken);
     } catch (err: any) {
       alert(`Verification review failed: ${err.message}`);
+    }
+  };
+
+  const refreshCatalogueSubmissions = async (filterOverride?: string) => {
+    const status = filterOverride !== undefined ? filterOverride : submissionFilter;
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    const res = await fetchApi<any>(`/admin/catalogue/submissions${qs}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    setCatalogueSubmissions(res?.submissions || []);
+  };
+
+  const openCatalogueSubmission = async (submissionId: string) => {
+    setSubmissionLoading(true);
+    setSubmissionError(null);
+    setSubmissionNotice(null);
+    setExpandedSubmissionRow(null);
+    setRowMapDrafts({});
+    setSubmissionSubcategories([]);
+    try {
+      const detail = await fetchApi<any>(`/admin/catalogue/submissions/${submissionId}`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      setActiveSubmission(detail);
+    } catch (err: any) {
+      setSubmissionError(err?.message || "Could not load catalogue submission.");
+    } finally {
+      setSubmissionLoading(false);
+    }
+  };
+
+  const refreshActiveCatalogueSubmission = async (submissionId: string) => {
+    const detail = await fetchApi<any>(`/admin/catalogue/submissions/${submissionId}`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    setActiveSubmission(detail);
+    await refreshCatalogueSubmissions().catch(() => {});
+  };
+
+  const handleAdminSubmissionReview = async (
+    submissionId: string,
+    decision: "approved" | "rejected" | "request_correction",
+    opts: { rowIds?: string[]; presetReason?: string } = {}
+  ) => {
+    let reason = opts.presetReason || "";
+    if (decision !== "approved") {
+      const prompted = window.prompt(
+        decision === "rejected"
+          ? "Enter rejection reason (required):"
+          : "Describe the corrections required (required):"
+      );
+      if (!prompted || !prompted.trim()) {
+        setSubmissionError("A reason is required for rejection or correction requests.");
+        return;
+      }
+      reason = prompted.trim();
+    } else if (!reason) {
+      reason = "Approved by administrator";
+    }
+    setSubmissionBusy(true);
+    setSubmissionError(null);
+    setSubmissionNotice(null);
+    try {
+      const updated = await fetchApi<any>(`/admin/catalogue/submissions/${submissionId}/review`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ decision, reason, row_ids: opts.rowIds }),
+      });
+      setActiveSubmission(updated);
+      setSubmissionNotice(
+        `Decision recorded: ${decision === "approved" ? "Approved" : decision === "rejected" ? "Rejected" : "Corrections requested"}. Status: ${String(updated.submission_status || updated.approval_status || "").replace(/_/g, " ")}.`
+      );
+      await refreshCatalogueSubmissions().catch(() => {});
+    } catch (err: any) {
+      setSubmissionError(err?.message || "Review action failed.");
+    } finally {
+      setSubmissionBusy(false);
+    }
+  };
+
+  const handleAdminPublishSubmission = async (submissionId: string, opts: { rowIds?: string[]; idempotencyKey?: string } = {}) => {
+    if (typeof window !== "undefined" && !window.confirm("Publish all approved records to the public catalogue? Pending and rejected records will not be published.")) {
+      return;
+    }
+    setSubmissionBusy(true);
+    setSubmissionError(null);
+    setSubmissionNotice(null);
+    try {
+      const res = await fetchApi<any>(`/admin/catalogue/submissions/${submissionId}/publish`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ row_ids: opts.rowIds, idempotency_key: opts.idempotencyKey }),
+      });
+      setSubmissionNotice(
+        res.already_published
+          ? "Approved records were already published (no duplicate publication created)."
+          : `Published ${res.published_rows} approved record(s). Submission status: ${String(res.submission_status || "").replace(/_/g, " ")}.`
+      );
+      await refreshActiveCatalogueSubmission(submissionId);
+    } catch (err: any) {
+      setSubmissionError(err?.message || "Publication failed.");
+    } finally {
+      setSubmissionBusy(false);
+    }
+  };
+
+  const handleAdminMapRow = async (submissionId: string, rowId: string, patch: any) => {
+    setSubmissionBusy(true);
+    setSubmissionError(null);
+    setSubmissionNotice(null);
+    try {
+      await fetchApi(`/admin/catalogue/submissions/${submissionId}/rows/${rowId}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify(patch),
+      });
+      await refreshActiveCatalogueSubmission(submissionId);
+      setSubmissionNotice("Row mapping updated and revalidated.");
+    } catch (err: any) {
+      setSubmissionError(err?.message || "Could not update row mapping.");
+    } finally {
+      setSubmissionBusy(false);
+    }
+  };
+
+  const handleAdminProposalReview = async (submissionId: string, proposalId: string, body: any) => {
+    if (["reject", "rejected"].includes(body.decision)) {
+      const prompted = window.prompt("Enter reason for rejecting this proposed category:");
+      if (!prompted || !prompted.trim()) return;
+      body = { ...body, notes: prompted.trim() };
+    }
+    setSubmissionBusy(true);
+    setSubmissionError(null);
+    setSubmissionNotice(null);
+    try {
+      const res = await fetchApi<any>(`/admin/catalogue/submissions/${submissionId}/category-proposals/${proposalId}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify(body),
+      });
+      await refreshActiveCatalogueSubmission(submissionId);
+      await loadAdminData(adminToken).catch(() => {});
+      setSubmissionNotice(`Category proposal ${String(res.status || body.decision).replace(/_/g, " ")}.`);
+    } catch (err: any) {
+      setSubmissionError(err?.message || "Could not review category proposal.");
+    } finally {
+      setSubmissionBusy(false);
+    }
+  };
+
+  const handleAdminSourceDownload = async (submissionId: string) => {
+    setSubmissionError(null);
+    try {
+      const res = await fetchApi<any>(`/admin/catalogue/submissions/${submissionId}/source-download-url`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (!res?.url) throw new Error("Source file URL unavailable");
+      const response = await fetch(res.url, { headers: { Authorization: `Bearer ${adminToken}` } });
+      if (!response.ok) throw new Error("Could not download source file");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = activeSubmission?.source_file?.filename || activeSubmission?.filename || "catalogue-source";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setSubmissionError(err?.message || "Could not download source file.");
+    }
+  };
+
+  const loadSubmissionSubcategories = async (categoryId: string) => {
+    if (!categoryId) {
+      setSubmissionSubcategories([]);
+      return;
+    }
+    try {
+      const res = await fetchApi<any>(`/catalogue/categories/${categoryId}/subcategories`);
+      setSubmissionSubcategories(Array.isArray(res) ? res : res?.subcategories || []);
+    } catch {
+      setSubmissionSubcategories([]);
     }
   };
 
@@ -484,8 +717,10 @@ export default function AdminConsolePage() {
           { id: "overview", label: "📊 Overview & Metrics" },
           { id: "verifications", label: `🛡️ Verifications (${verifications.filter((v) => v.status === "pending").length})` },
           { id: "listings", label: `📦 Product Listings (${productListings.length})` },
+          { id: "catalogue_submissions", label: `📤 Catalogue Submissions (${catalogueSubmissions.filter((s) => ["pending_approval", "correction_requested", "approved", "partially_approved"].includes(s.status)).length})` },
           { id: "vendors", label: `🚛 Vendors Directory (${vendorsList.length})` },
           { id: "mappings", label: `🔗 Mapping Queue (${mappingsList.length})` },
+          { id: "catalogue_review", label: `🔎 Catalogue Review (${catalogueReview?.counts?.review_queue_total ?? 0})` },
           { id: "duplicates", label: `⚠️ Duplicate Review (${duplicatesList.length})` },
           { id: "builders", label: `🏗️ Builders (${buildersList.length})` },
           { id: "integrations", label: `🔌 Integrations (${integrationsList.length})` },
@@ -713,6 +948,611 @@ export default function AdminConsolePage() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 1D: CATALOGUE UPLOAD SUBMISSIONS & APPROVAL WORKFLOW */}
+      {activeTab === "catalogue_submissions" && (
+        <div className="bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-6 space-y-4">
+          <div className="border-b-2 border-[#2C2624] pb-3 flex flex-wrap justify-between items-center gap-3">
+            <div>
+              <h3 className="text-base font-black uppercase text-[#2C2624]">Catalogue Upload Submissions</h3>
+              <p className="text-xs text-[#2C2624] font-bold">
+                Inspect uploaded source files and extracted records, compare existing catalogue entries, approve or reject with reasons, map hierarchy, and publish only approved records.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={submissionFilter}
+                onChange={(e) => {
+                  setSubmissionFilter(e.target.value);
+                  refreshCatalogueSubmissions(e.target.value).catch(() => {});
+                }}
+                className="border-2 border-[#2C2624] bg-white px-2 py-1.5 text-xs font-black uppercase"
+              >
+                <option value="">All statuses</option>
+                <option value="draft">Draft</option>
+                <option value="pending_approval">Pending approval</option>
+                <option value="approved">Approved</option>
+                <option value="correction_requested">Correction requested</option>
+                <option value="rejected">Rejected</option>
+                <option value="partially_published">Partially published</option>
+                <option value="published">Published</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => refreshCatalogueSubmissions().catch((err: any) => setSubmissionError(err?.message || "Could not load submissions."))}
+                className="px-3 py-1.5 bg-[#FFE1C3] text-[#2C2624] font-black uppercase text-xs border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624]"
+              >
+                ↻ Refresh Queue
+              </button>
+            </div>
+          </div>
+
+          {submissionError && (
+            <div className="p-3 border-2 border-[#7D301A] bg-[#FEF7EC] text-[#7D301A] text-xs font-black uppercase">{submissionError}</div>
+          )}
+          {submissionNotice && (
+            <div className="p-3 border-2 border-[#2C2624] bg-[#FFE1C3] text-[#2C2624] text-xs font-black uppercase">{submissionNotice}</div>
+          )}
+
+          {!activeSubmission && (
+            <>
+              {catalogueSubmissions.length === 0 ? (
+                <div className="p-8 text-center text-xs font-black uppercase text-[#2C2624]">
+                  No catalogue submissions match the selected status.
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-[560px]">
+                  <table className="min-w-full divide-y-2 divide-black text-left text-xs">
+                    <thead className="bg-[#FEF7EC] font-black uppercase sticky top-0">
+                      <tr>
+                        <th className="px-3 py-2 border-r border-[#2C2624]">Vendor / Source</th>
+                        <th className="px-3 py-2 border-r border-[#2C2624]">Status</th>
+                        <th className="px-3 py-2 border-r border-[#2C2624]">Counts</th>
+                        <th className="px-3 py-2 border-r border-[#2C2624]">Timeline</th>
+                        <th className="px-3 py-2 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y border-[#2C2624] font-bold">
+                      {catalogueSubmissions.map((s: any) => (
+                        <tr key={s.id} className="hover:bg-[#FFE1C3]/40 align-top">
+                          <td className="px-3 py-2 border-r border-[#2C2624]">
+                            <div className="font-black">{s.vendor_name || s.vendor_id}</div>
+                            <div className="text-[10px] font-mono">{s.filename || "—"} ({String(s.file_type || "").toUpperCase()})</div>
+                          </td>
+                          <td className="px-3 py-2 border-r border-[#2C2624] uppercase">
+                            <span className="inline-block bg-white border border-[#2C2624] px-2 py-0.5 text-[10px]">
+                              {String(s.status || "").replace(/_/g, " ")}
+                            </span>
+                            {s.rejection_reason && <div className="mt-1 text-[10px] text-[#7D301A] normal-case">Reason: {s.rejection_reason}</div>}
+                            {s.correction_notes && <div className="mt-1 text-[10px] text-[#7D301A] normal-case">Correction: {s.correction_notes}</div>}
+                          </td>
+                          <td className="px-3 py-2 border-r border-[#2C2624] text-[10px] font-mono">
+                            Total {s.total_rows} &bull; Invalid {s.invalid_rows} &bull; Dup {s.duplicate_rows}<br />
+                            Pending {s.pending_rows} &bull; Approved {s.approved_rows} &bull; Published {s.published_rows}
+                          </td>
+                          <td className="px-3 py-2 border-r border-[#2C2624] text-[10px]">
+                            {s.submitted_at ? `Submitted ${new Date(s.submitted_at).toLocaleString()}` : "Not submitted"}
+                            {s.reviewed_at ? <div>Reviewed {new Date(s.reviewed_at).toLocaleString()}</div> : null}
+                            {s.published_at ? <div>Published {new Date(s.published_at).toLocaleString()}</div> : null}
+                            {s.resubmission_count > 0 ? <div>Resubmissions: {s.resubmission_count}</div> : null}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => openCatalogueSubmission(s.id)}
+                              className="px-2.5 py-1 bg-[#B94D24] text-white font-black uppercase text-[10px] border border-[#2C2624]"
+                            >
+                              Inspect / Review
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+
+          {activeSubmission && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap justify-between items-center gap-2 border-b-2 border-[#2C2624] pb-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSubmission(null);
+                    setSubmissionNotice(null);
+                    setSubmissionError(null);
+                    refreshCatalogueSubmissions().catch(() => {});
+                  }}
+                  className="px-2.5 py-1 bg-white border-2 border-[#2C2624] text-[10px] font-black uppercase"
+                >
+                  ← Back to Queue
+                </button>
+                <div className="text-xs font-black uppercase">
+                  {activeSubmission.vendor?.name || activeSubmission.vendor?.id} &bull; {activeSubmission.filename} &bull;{" "}
+                  <span className="bg-[#2C2624] text-white px-2 py-0.5">
+                    {String(activeSubmission.submission_status || "draft").replace(/_/g, " ")}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleAdminSourceDownload(activeSubmission.id)}
+                  className="px-2.5 py-1 bg-[#FFE1C3] border-2 border-[#2C2624] text-[10px] font-black uppercase"
+                >
+                  ⬇ Download Source File
+                </button>
+              </div>
+
+              {submissionLoading ? (
+                <div className="p-8 text-center text-xs font-black uppercase">Loading submission detail...</div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-7 gap-2 text-center text-[10px]">
+                    {[
+                      ["Total", activeSubmission.summary?.total_records ?? activeSubmission.total_rows],
+                      ["Parsed", activeSubmission.summary?.parsed_records ?? activeSubmission.parsed_rows],
+                      ["Invalid", activeSubmission.summary?.invalid_records ?? activeSubmission.invalid_rows],
+                      ["Ready", activeSubmission.summary?.ready_records ?? 0],
+                      ["Skipped", activeSubmission.summary?.skipped_records ?? 0],
+                      ["Duplicate rows", activeSubmission.summary?.duplicate_rows ?? 0],
+                      ["Low confidence", (activeSubmission.summary?.low_confidence_rows || []).length],
+                    ].map(([label, value]) => (
+                      <div key={String(label)} className="bg-[#FEF7EC] border-2 border-[#2C2624] p-2">
+                        <div className="font-black uppercase">{label}</div>
+                        <div className="text-base font-black">{String(value ?? 0)}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {activeSubmission.decision_reason && (
+                    <div className="p-2 bg-[#FEF7EC] border-2 border-[#2C2624] text-xs font-bold">
+                      <b>Decision reason:</b> {activeSubmission.decision_reason}
+                    </div>
+                  )}
+                  {activeSubmission.rejection_reason && (
+                    <div className="p-2 bg-[#B94D24] text-white border-2 border-[#2C2624] text-xs font-bold">
+                      <b>Rejection reason:</b> {activeSubmission.rejection_reason}
+                    </div>
+                  )}
+                  {activeSubmission.correction_notes && (
+                    <div className="p-2 bg-[#FFE1C3] border-2 border-[#2C2624] text-xs font-bold">
+                      <b>Corrections requested:</b> {activeSubmission.correction_notes}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={submissionBusy}
+                      onClick={() => handleAdminSubmissionReview(activeSubmission.id, "approved")}
+                      className="px-3 py-1.5 bg-[#FFE1C3] text-[#2C2624] border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] text-[11px] font-black uppercase disabled:opacity-50"
+                    >
+                      ✓ Approve Pending Rows
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submissionBusy}
+                      onClick={() => handleAdminSubmissionReview(activeSubmission.id, "request_correction")}
+                      className="px-3 py-1.5 bg-white text-[#B94D24] border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] text-[11px] font-black uppercase disabled:opacity-50"
+                    >
+                      ✎ Request Corrections
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submissionBusy}
+                      onClick={() => handleAdminSubmissionReview(activeSubmission.id, "rejected")}
+                      className="px-3 py-1.5 bg-white text-[#7D301A] border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] text-[11px] font-black uppercase disabled:opacity-50"
+                    >
+                      ✕ Reject Submission
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submissionBusy || !(activeSubmission.rows || []).some((r: any) => r.approval_status === "approved")}
+                      onClick={() => handleAdminPublishSubmission(activeSubmission.id)}
+                      className="px-3 py-1.5 bg-[#2C2624] text-white border-2 border-[#2C2624] shadow-[2px_2px_0px_#B94D24] text-[11px] font-black uppercase disabled:opacity-40"
+                    >
+                      🚀 Publish Approved Rows ({(activeSubmission.rows || []).filter((r: any) => r.approval_status === "approved").length})
+                    </button>
+                  </div>
+
+                  {(activeSubmission.category_proposals || []).length > 0 && (
+                    <div className="p-3 bg-[#FEF7EC] border-2 border-[#2C2624] space-y-2">
+                      <div className="text-xs font-black uppercase">Proposed New Categories / Subcategories Review</div>
+                      {(activeSubmission.category_proposals || []).map((p: any) => (
+                        <div key={p.id} className="p-2 bg-white border border-[#2C2624] text-[11px] font-bold flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <b>{p.proposed_name}</b>
+                            {p.proposed_parent_name ? ` (under ${p.proposed_parent_name})` : ""} &bull; status:{" "}
+                            <span className="uppercase">{p.status}</span>
+                            {p.review_notes ? ` • notes: ${p.review_notes}` : ""}
+                          </div>
+                          {p.status === "pending" && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={submissionBusy}
+                                onClick={() => handleAdminProposalReview(activeSubmission.id, p.id, { decision: "approve" })}
+                                className="px-2 py-0.5 bg-[#FFE1C3] border border-[#2C2624] text-[10px] font-black uppercase disabled:opacity-50"
+                              >
+                                Approve New Entry
+                              </button>
+                              <select
+                                id={`proposal-cat-${p.id}`}
+                                defaultValue=""
+                                className="border border-[#2C2624] bg-white text-[10px] font-bold px-1 py-0.5"
+                              >
+                                <option value="">Map to existing category...</option>
+                                {categoriesList.map((c: any) => (
+                                  <option key={c.id} value={c.id}>{c.name}</option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={submissionBusy}
+                                onClick={() => {
+                                  const sel = document.getElementById(`proposal-cat-${p.id}`) as HTMLSelectElement | null;
+                                  const categoryId = sel?.value || "";
+                                  if (!categoryId) {
+                                    setSubmissionError("Select an existing category to map this proposal.");
+                                    return;
+                                  }
+                                  handleAdminProposalReview(activeSubmission.id, p.id, { decision: "map_existing", category_id: categoryId });
+                                }}
+                                className="px-2 py-0.5 bg-white border border-[#2C2624] text-[10px] font-black uppercase disabled:opacity-50"
+                              >
+                                Map Existing
+                              </button>
+                              <button
+                                type="button"
+                                disabled={submissionBusy}
+                                onClick={() => handleAdminProposalReview(activeSubmission.id, p.id, { decision: "reject" })}
+                                className="px-2 py-0.5 bg-white text-[#7D301A] border border-[#2C2624] text-[10px] font-black uppercase disabled:opacity-50"
+                              >
+                                Reject Proposal
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="text-xs font-black uppercase">Extracted &amp; Corrected Records</div>
+                  {(activeSubmission.rows || []).length === 0 ? (
+                    <div className="p-4 text-center text-xs font-bold">No extracted rows found for this submission.</div>
+                  ) : (
+                    <div className="overflow-x-auto max-h-[560px] border-2 border-[#2C2624]">
+                      <table className="min-w-full divide-y-2 divide-black text-left text-[11px]">
+                        <thead className="bg-[#FEF7EC] font-black uppercase sticky top-0">
+                          <tr>
+                            <th className="px-2 py-2 border-r border-[#2C2624]"># / Source</th>
+                            <th className="px-2 py-2 border-r border-[#2C2624]">Uploaded Record</th>
+                            <th className="px-2 py-2 border-r border-[#2C2624]">Matched Hierarchy</th>
+                            <th className="px-2 py-2 border-r border-[#2C2624]">Validation / Duplicates</th>
+                            <th className="px-2 py-2 border-r border-[#2C2624]">Status</th>
+                            <th className="px-2 py-2 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y border-[#2C2624] font-bold align-top">
+                          {(activeSubmission.rows || []).map((r: any) => {
+                            const rowId = r.workflow_row_id || r.id;
+                            const expanded = expandedSubmissionRow === rowId;
+                            const draft = rowMapDrafts[rowId] || {
+                              category_id: r.matches?.category_id || "",
+                              subcategory_id: r.matches?.subcategory_id || "",
+                              material_id: r.matches?.material_id || "",
+                              brand_id: r.matches?.brand_id || "",
+                              manufacturer_id: r.matches?.manufacturer_id || "",
+                              product_id: r.matches?.product_id || "",
+                              variant_id: r.matches?.variant_id || "",
+                              duplicate_action: r.duplicate_action || "pending",
+                              duplicate_target_type: r.duplicate_target_type || "",
+                              duplicate_target_id: r.duplicate_target_id || "",
+                            };
+                            const setMapDraft = (key: string, val: any) =>
+                              setRowMapDrafts((prev) => ({ ...prev, [rowId]: { ...draft, [key]: val } }));
+                            return (
+                              <React.Fragment key={rowId}>
+                                <tr className={r.validation_errors?.length ? "bg-[#B94D24] text-white" : ""}>
+                                  <td className="px-2 py-2 border-r border-[#2C2624] font-mono">
+                                    <div>{r.row_number}</div>
+                                    <div className="text-[9px] normal-case opacity-80">
+                                      {r.source_document || activeSubmission.filename}
+                                      {r.source_page ? ` p.${r.source_page}` : ""}
+                                      {r.source_row_ref ? ` r.${r.source_row_ref}` : ""}
+                                    </div>
+                                  </td>
+                                  <td className="px-2 py-2 border-r border-[#2C2624]">
+                                    <div>{r.product_name || "—"}</div>
+                                    <div className="text-[10px]">
+                                      {r.brand || "Brand missing"} &bull; {r.unit} &bull; {r.unit_price_inr || "On RFQ"}
+                                      {r.sku_code ? ` • SKU ${r.sku_code}` : ""}
+                                    </div>
+                                    {(r.category_name || r.subcategory_name) && (
+                                      <div className="text-[10px]">{r.category_name || "?"}{r.subcategory_name ? ` → ${r.subcategory_name}` : ""}</div>
+                                    )}
+                                    {r.is_corrected && <div className="text-[9px] uppercase">Corrected by vendor</div>}
+                                  </td>
+                                  <td className="px-2 py-2 border-r border-[#2C2624] text-[10px]">
+                                    <div>Material: {r.suggested_material_name || r.matches?.material_id || "Unmatched"}</div>
+                                    <div>Match: {r.match_confidence || "unmatched"}</div>
+                                    {r.matches?.brand_id && <div>Brand ID: {r.matches.brand_id}</div>}
+                                    {r.matches?.product_id && <div>Product ID: {r.matches.product_id}</div>}
+                                    {r.matches?.variant_id && <div>Variant ID: {r.matches.variant_id}</div>}
+                                    {r.category_proposal_id && <div>Category proposal: {r.category_proposal_id}</div>}
+                                  </td>
+                                  <td className="px-2 py-2 border-r border-[#2C2624] text-[10px]">
+                                    {r.requires_manual_correction && <div>Manual verification required</div>}
+                                    {r.duplicate_flag && (
+                                      <div>
+                                        ⚠ {r.duplicate_reason} ({r.duplicate_candidates?.length || 0}) &bull; resolution: {r.duplicate_action || "pending"}
+                                      </div>
+                                    )}
+                                    {(r.validation_errors || []).map((e: any, i: number) => (
+                                      <div key={i}>{String(e)}</div>
+                                    ))}
+                                    {r.approval_reason && <div>Reason: {r.approval_reason}</div>}
+                                  </td>
+                                  <td className="px-2 py-2 border-r border-[#2C2624] uppercase">
+                                    <div>{r.approval_status || "draft"}</div>
+                                    {r.published_at && <div className="text-[9px] normal-case">Published {new Date(r.published_at).toLocaleString()}</div>}
+                                  </td>
+                                  <td className="px-2 py-2 text-right whitespace-nowrap space-y-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const next = expanded ? null : rowId;
+                                        setExpandedSubmissionRow(next);
+                                        if (next && draft.category_id) loadSubmissionSubcategories(draft.category_id);
+                                      }}
+                                      className="px-2 py-0.5 bg-white text-[#2C2624] border border-[#2C2624] text-[10px] font-black uppercase"
+                                    >
+                                      {expanded ? "Close" : "Inspect / Map"}
+                                    </button>
+                                    {["pending_approval", "approved"].includes(r.approval_status) && (
+                                      <div className="flex flex-wrap gap-1 justify-end">
+                                        {r.approval_status === "pending_approval" && (
+                                          <button
+                                            type="button"
+                                            disabled={submissionBusy}
+                                            onClick={() => handleAdminSubmissionReview(activeSubmission.id, "approved", { rowIds: [rowId], presetReason: "Row approved by administrator" })}
+                                            className="px-2 py-0.5 bg-[#FFE1C3] border border-[#2C2624] text-[10px] font-black uppercase disabled:opacity-50"
+                                          >
+                                            Approve Row
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          disabled={submissionBusy}
+                                          onClick={() => handleAdminSubmissionReview(activeSubmission.id, "rejected", { rowIds: [rowId] })}
+                                          className="px-2 py-0.5 bg-white text-[#7D301A] border border-[#2C2624] text-[10px] font-black uppercase disabled:opacity-50"
+                                        >
+                                          Reject Row
+                                        </button>
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                                {expanded && (
+                                  <tr>
+                                    <td colSpan={6} className="p-4 bg-[#FEF7EC] space-y-3 text-[11px]">
+                                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                                        <div className="p-2 bg-white border border-[#2C2624] break-all">
+                                          <div className="text-[10px] font-black uppercase mb-1">Original extracted values</div>
+                                          {JSON.stringify(r.original || {}, null, 1)}
+                                        </div>
+                                        <div className="p-2 bg-white border border-[#2C2624] break-all">
+                                          <div className="text-[10px] font-black uppercase mb-1">Extracted values</div>
+                                          {JSON.stringify(r.extracted || {}, null, 1)}
+                                        </div>
+                                        <div className="p-2 bg-white border border-[#2C2624] break-all">
+                                          <div className="text-[10px] font-black uppercase mb-1">Vendor corrected values</div>
+                                          {r.corrected ? JSON.stringify(r.corrected, null, 1) : "Not corrected by vendor"}
+                                        </div>
+                                      </div>
+
+                                      {(r.duplicate_candidates || []).length > 0 && (
+                                        <div className="space-y-2">
+                                          <div className="text-[10px] font-black uppercase">Existing vs uploaded comparison</div>
+                                          {(r.duplicate_candidates || []).map((c: any, idx: number) => (
+                                            <div key={idx} className="p-2 bg-white border-2 border-[#2C2624] space-y-1 text-[10px]">
+                                              <div className="flex flex-wrap justify-between gap-2 font-black uppercase">
+                                                <span>{String(c.type || "duplicate").replace(/_/g, " ")} • confidence {c.confidence} • suggested {c.suggested_action}</span>
+                                                <span>Target: {c.target_type} / {c.target_id}</span>
+                                              </div>
+                                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                                <div className="p-1 border border-[#2C2624] break-all">
+                                                  <div className="uppercase text-[9px] font-black">Existing record</div>
+                                                  {JSON.stringify(c.existing_record || {})}
+                                                </div>
+                                                <div className="p-1 border border-[#2C2624] break-all">
+                                                  <div className="uppercase text-[9px] font-black">Uploaded record</div>
+                                                  {JSON.stringify(c.uploaded_record || {})}
+                                                </div>
+                                              </div>
+                                              <div>Matching fields: {(c.matching_fields || []).join(", ") || "—"}</div>
+                                              {(c.differences || []).length > 0 && (
+                                                <div>
+                                                  Differences: {(c.differences || []).map((d: any) => `${d.field}: existing=${JSON.stringify(d.existing)} vs uploaded=${JSON.stringify(d.uploaded)}`).join("; ")}
+                                                </div>
+                                              )}
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+
+                                      <div className="p-2 bg-white border-2 border-[#2C2624] space-y-2">
+                                        <div className="text-[10px] font-black uppercase">Admin hierarchy &amp; duplicate mapping (existing records only — no new brands are invented)</div>
+                                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10px] font-bold">
+                                          <label className="block">
+                                            <span className="block uppercase mb-0.5">Category</span>
+                                            <select
+                                              value={draft.category_id}
+                                              onChange={(e) => {
+                                                setMapDraft("category_id", e.target.value);
+                                                setMapDraft("subcategory_id", "");
+                                                loadSubmissionSubcategories(e.target.value);
+                                              }}
+                                              className="w-full border border-[#2C2624] bg-white px-1 py-1"
+                                            >
+                                              <option value="">Keep matched / select category</option>
+                                              {categoriesList.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                                            </select>
+                                          </label>
+                                          <label className="block">
+                                            <span className="block uppercase mb-0.5">Subcategory</span>
+                                            <select
+                                              value={draft.subcategory_id}
+                                              onChange={(e) => setMapDraft("subcategory_id", e.target.value)}
+                                              className="w-full border border-[#2C2624] bg-white px-1 py-1"
+                                            >
+                                              <option value="">Keep matched / select subcategory</option>
+                                              {submissionSubcategories.map((sc: any) => <option key={sc.id} value={sc.id}>{sc.name}</option>)}
+                                            </select>
+                                          </label>
+                                          <label className="block">
+                                            <span className="block uppercase mb-0.5">Material ID / Code</span>
+                                            <input
+                                              value={draft.material_id}
+                                              onChange={(e) => setMapDraft("material_id", e.target.value)}
+                                              className="w-full border border-[#2C2624] bg-white px-1 py-1 font-mono"
+                                            />
+                                          </label>
+                                          <label className="block">
+                                            <span className="block uppercase mb-0.5">Brand ID (existing only)</span>
+                                            <input
+                                              value={draft.brand_id}
+                                              onChange={(e) => setMapDraft("brand_id", e.target.value)}
+                                              className="w-full border border-[#2C2624] bg-white px-1 py-1 font-mono"
+                                            />
+                                          </label>
+                                          <label className="block">
+                                            <span className="block uppercase mb-0.5">Manufacturer ID (existing only)</span>
+                                            <input
+                                              value={draft.manufacturer_id}
+                                              onChange={(e) => setMapDraft("manufacturer_id", e.target.value)}
+                                              className="w-full border border-[#2C2624] bg-white px-1 py-1 font-mono"
+                                            />
+                                          </label>
+                                          <label className="block">
+                                            <span className="block uppercase mb-0.5">Product ID</span>
+                                            <input
+                                              value={draft.product_id}
+                                              onChange={(e) => setMapDraft("product_id", e.target.value)}
+                                              className="w-full border border-[#2C2624] bg-white px-1 py-1 font-mono"
+                                            />
+                                          </label>
+                                          <label className="block">
+                                            <span className="block uppercase mb-0.5">Variant ID</span>
+                                            <input
+                                              value={draft.variant_id}
+                                              onChange={(e) => setMapDraft("variant_id", e.target.value)}
+                                              className="w-full border border-[#2C2624] bg-white px-1 py-1 font-mono"
+                                            />
+                                          </label>
+                                          <label className="block">
+                                            <span className="block uppercase mb-0.5">Duplicate action</span>
+                                            <select
+                                              value={draft.duplicate_action}
+                                              onChange={(e) => setMapDraft("duplicate_action", e.target.value)}
+                                              className="w-full border border-[#2C2624] bg-white px-1 py-1"
+                                            >
+                                              {["pending", "skip", "create_new", "update_existing", "merge_existing", "link_existing", "resolve_existing"].map((a) => (
+                                                <option key={a} value={a}>{a}</option>
+                                              ))}
+                                            </select>
+                                          </label>
+                                          <label className="block">
+                                            <span className="block uppercase mb-0.5">Duplicate target type</span>
+                                            <select
+                                              value={draft.duplicate_target_type}
+                                              onChange={(e) => setMapDraft("duplicate_target_type", e.target.value)}
+                                              className="w-full border border-[#2C2624] bg-white px-1 py-1"
+                                            >
+                                              <option value="">—</option>
+                                              {["vendor_listing", "catalogue_material", "catalogue_product", "orderable_variant", "uploaded_row"].map((t) => (
+                                                <option key={t} value={t}>{t}</option>
+                                              ))}
+                                            </select>
+                                          </label>
+                                          <label className="block">
+                                            <span className="block uppercase mb-0.5">Duplicate target ID</span>
+                                            <input
+                                              value={draft.duplicate_target_id}
+                                              onChange={(e) => setMapDraft("duplicate_target_id", e.target.value)}
+                                              className="w-full border border-[#2C2624] bg-white px-1 py-1 font-mono"
+                                            />
+                                          </label>
+                                        </div>
+                                        <div className="flex flex-wrap gap-2">
+                                          <button
+                                            type="button"
+                                            disabled={submissionBusy}
+                                            onClick={() => {
+                                              const patch: any = {};
+                                              for (const k of ["category_id", "subcategory_id", "material_id", "brand_id", "manufacturer_id", "product_id", "variant_id", "duplicate_target_type", "duplicate_target_id"]) {
+                                                if (draft[k]) patch[k] = draft[k];
+                                              }
+                                              if (draft.duplicate_action && draft.duplicate_action !== r.duplicate_action) {
+                                                patch.duplicate_action = draft.duplicate_action;
+                                              }
+                                              handleAdminMapRow(activeSubmission.id, rowId, patch);
+                                            }}
+                                            className="px-3 py-1 bg-[#B94D24] text-white border border-[#2C2624] text-[10px] font-black uppercase disabled:opacity-50"
+                                          >
+                                            Save Mapping &amp; Revalidate
+                                          </button>
+                                          {(r.duplicate_candidates || []).slice(0, 1).map((c: any, idx: number) => (
+                                            <button
+                                              key={idx}
+                                              type="button"
+                                              disabled={submissionBusy}
+                                              onClick={() =>
+                                                handleAdminMapRow(activeSubmission.id, rowId, {
+                                                  duplicate_action: c.target_type === "vendor_listing" ? "update_existing" : "link_existing",
+                                                  duplicate_target_type: c.target_type,
+                                                  duplicate_target_id: c.target_id,
+                                                })
+                                              }
+                                              className="px-3 py-1 bg-white border border-[#2C2624] text-[10px] font-black uppercase disabled:opacity-50"
+                                            >
+                                              Resolve to top candidate ({c.target_type})
+                                            </button>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {(activeSubmission.history || []).length > 0 && (
+                    <div className="p-3 bg-[#FEF7EC] border-2 border-[#2C2624]">
+                      <div className="text-xs font-black uppercase mb-1">Approval &amp; Publication History</div>
+                      <ul className="space-y-1 text-[10px] font-bold">
+                        {(activeSubmission.history || []).slice().reverse().map((h: any) => (
+                          <li key={h.id} className="bg-white border border-[#2C2624] px-2 py-1">
+                            <span className="uppercase font-black">{String(h.action || "").replace(/_/g, " ")}</span>
+                            {h.actor_role ? ` • ${h.actor_role}` : ""} • {h.created_at ? new Date(h.created_at).toLocaleString() : ""}
+                            {h.reason ? ` • Reason: ${h.reason}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>
@@ -1340,6 +2180,126 @@ export default function AdminConsolePage() {
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* CATALOGUE REVIEW QUEUE */}
+      {activeTab === "catalogue_review" && (
+        <div className="bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-6 space-y-4">
+          <div className="border-b-2 border-[#2C2624] pb-3 flex flex-wrap justify-between items-center gap-3">
+            <div>
+              <h3 className="text-base font-black uppercase text-[#2C2624]">Catalogue Review Queue</h3>
+              <p className="text-xs text-[#2C2624] font-bold">
+                Review unresolved materials, aliases, candidate brands, product evidence and variant templates. Uncertain records remain unverified.
+              </p>
+            </div>
+            <span className="text-xs font-black bg-[#2C2624] text-white px-2.5 py-1 border-2 border-[#2C2624]">
+              {catalogueReview?.counts?.review_queue_total ?? 0} pending
+            </span>
+          </div>
+
+          {adminError && (
+            <div className="p-3 border-2 border-[#7D301A] bg-[#FEF7EC] text-[#7D301A] text-xs font-black uppercase">
+              {adminError}
+            </div>
+          )}
+
+          {!catalogueReview ? (
+            <div className="p-8 text-center text-xs font-black uppercase text-[#2C2624]">
+              Loading catalogue review queue...
+            </div>
+          ) : (catalogueReview.review_items || []).length === 0 ? (
+            <div className="p-8 text-center text-xs font-black uppercase text-[#2C2624]">
+              No pending catalogue review records.
+            </div>
+          ) : (
+            <div className="overflow-x-auto max-h-[560px]">
+              <table className="min-w-full divide-y-2 divide-black text-left text-xs">
+                <thead className="bg-[#FEF7EC] font-black uppercase sticky top-0">
+                  <tr>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Type / Status</th>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Record and Evidence</th>
+                    <th className="px-4 py-2.5 border-r border-[#2C2624]">Entity</th>
+                    <th className="px-4 py-2.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y border-[#2C2624] font-bold">
+                  {(catalogueReview.review_items || []).map((item: any) => {
+                    let notes: any = {};
+                    try { notes = JSON.parse(item.notes || "{}"); } catch { notes = { raw_notes: item.notes }; }
+                    const evidenceUrls = String(notes.source_url || notes.reference_urls || notes.source_urls || "")
+                      .split("|")
+                      .map((u: string) => u.trim())
+                      .filter((u: string) => /^https?:\/\//i.test(u));
+                    const title = notes.product_or_model || notes.alias_name || notes.canonical_material_name || notes.material_family || item.source_record_key;
+                    const subtitle = notes.brand_or_manufacturer || notes.material_family || notes.category || notes.subcategory || "";
+                    const canApproveAlias = item.source_record_type === "material_alias_candidate" && String(item.canonical_entity_id || "").startsWith("mat_");
+                    return (
+                      <tr key={item.id} className="hover:bg-[#FFE1C3]/40 align-top">
+                        <td className="px-4 py-2.5 border-r border-[#2C2624] uppercase">
+                          <div>{String(item.source_record_type || "").replaceAll("_", " ")}</div>
+                          <div className="mt-1 inline-block bg-[#FEF7EC] border border-[#2C2624] px-2 py-1 text-[10px]">
+                            {item.mapping_status}
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5 border-r border-[#2C2624] max-w-xl">
+                          <div className="font-black text-[#2C2624]">{title}</div>
+                          {subtitle && <div className="text-[#7D301A] mt-1">{subtitle}</div>}
+                          {notes.review && <div className="mt-1 text-[11px]">{notes.review}</div>}
+                          {notes.reason && <div className="mt-1 text-[11px]">{notes.reason}</div>}
+                          {notes.what_remains_before_orderable_sku && (
+                            <div className="mt-1 text-[11px]">Remaining verification: {notes.what_remains_before_orderable_sku}</div>
+                          )}
+                          {evidenceUrls.length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              {evidenceUrls.slice(0, 4).map((url: string) => (
+                                <a key={url} href={url} target="_blank" rel="noreferrer" className="underline text-[#B94D24] text-[11px] break-all">
+                                  Evidence link
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 border-r border-[#2C2624] font-mono text-[10px] break-all">
+                          {item.canonical_entity_id}
+                        </td>
+                        <td className="px-4 py-2.5 text-right space-x-2 whitespace-nowrap">
+                          {canApproveAlias && (
+                            <button
+                              disabled={catalogueReviewBusy}
+                              onClick={() => handleCatalogueReviewAction(item.id, "approve")}
+                              className="px-2.5 py-1 bg-[#FFE1C3] text-[#2C2624] font-black uppercase text-[10px] border border-[#2C2624] disabled:opacity-50"
+                            >
+                              Approve alias
+                            </button>
+                          )}
+                          <button
+                            disabled={catalogueReviewBusy}
+                            onClick={() => handleCatalogueReviewAction(item.id, "request_verification")}
+                            className="px-2.5 py-1 bg-white text-[#B94D24] font-black uppercase text-[10px] border border-[#2C2624] disabled:opacity-50"
+                          >
+                            Request info
+                          </button>
+                          <button
+                            disabled={catalogueReviewBusy}
+                            onClick={() => handleCatalogueReviewAction(item.id, "reject")}
+                            className="px-2.5 py-1 bg-white text-[#7D301A] font-black uppercase text-[10px] border border-[#2C2624] disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                          {!canApproveAlias && (
+                            <div className="mt-2 text-[10px] font-bold text-[#2C2624] max-w-[180px] ml-auto">
+                              Brand, product and variant records require primary-source verification; no automatic approval.
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

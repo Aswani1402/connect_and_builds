@@ -707,7 +707,7 @@ def test_pg_migration_0036_head_and_identifier_lengths():
     try:
         with engine.connect() as conn:
             head = conn.execute(text("select version_num from alembic_version")).scalar()
-            assert head == "0036_digest_id_lengths"
+            assert head == "0038_catalogue_upload_workflow"
             rows = conn.execute(text(
                 "select table_name, column_name, character_maximum_length "
                 "from information_schema.columns "
