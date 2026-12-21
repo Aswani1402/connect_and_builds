@@ -391,7 +391,7 @@ describe("TASK 28E integration API key authorization (Next)", () => {
 
   it("rejects missing/revoked keys, disabled integrations, inactive/vendor orgs and cross-org bindings without creating requirements", async () => {
     const db = makeIntegrationDb();
-    const created = await (await integrations.createIntegrationApiKey(userA, {})).json();
+    const created = await (await integrations.createIntegrationApiKey(userA, { label: "Security Test Key" })).json();
     const rawKey = created.api_key;
 
     const missing = await integrations.handleInboundRequirement(bearerReq(null), {});
@@ -441,7 +441,7 @@ describe("TASK 28E integration API key authorization (Next)", () => {
 
   it("scopes revoke/rotate to the owning organisation and immediately invalidates old keys", async () => {
     const db = makeIntegrationDb();
-    const created = await (await integrations.createIntegrationApiKey(userA, {})).json();
+    const created = await (await integrations.createIntegrationApiKey(userA, { label: "Security Test Key" })).json();
     const keyId = created.id;
     const oldRaw = created.api_key;
 

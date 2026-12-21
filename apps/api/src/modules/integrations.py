@@ -455,6 +455,12 @@ def generate_api_key(
     key_prefix = raw_key[:16]
     key_hash = _hash_api_key(raw_key)
 
+    label = (req.label or "").strip()
+    if not label:
+        raise HTTPException(status_code=422, detail="API key name is required.")
+    if len(label) > 100:
+        raise HTTPException(status_code=422, detail="API key name must be 100 characters or fewer.")
+
     cred = IntegrationCredential(
         org_id=org.id,
         integration_id=intg.id,
@@ -463,7 +469,7 @@ def generate_api_key(
         secret_key="[bearer_hashed_only]",
         key_prefix=key_prefix,
         api_key_hash=key_hash,
-        key_label=(req.label or "").strip()[:100] or None,
+        key_label=label,
         created_by=user.id,
         is_active=True,
     )
@@ -478,12 +484,13 @@ def generate_api_key(
         cred.id,
         user=user,
         org_id=org.id,
-        details={"key_prefix": key_prefix, "label": req.label or ""},
+        details={"key_prefix": key_prefix, "label": label},
     )
 
     return {
         "id": cred.id,
         "key_prefix": key_prefix,
+        "label": label,
         "api_key": raw_key, # Displayed ONCE only
         "created_at": cred.created_at.isoformat() if cred.created_at else None,
         "warning": "Copy this API key now. It cannot be retrieved again.",

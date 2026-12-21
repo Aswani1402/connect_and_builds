@@ -348,6 +348,7 @@ export async function buildRfqComparisonData(rfq: any) {
       requirement_items: expectedItems,
       summary,
       recommendation: null,
+      revisions_by_vendor: {},
     };
   }
 
@@ -355,6 +356,19 @@ export async function buildRfqComparisonData(rfq: any) {
   const excludedStatuses = new Set(["rejected", "cancelled", "withdrawn", "draft"]);
   const statusOf = (q: any) => String(q.status || "").trim().toLowerCase();
   const isActive = (q: any) => !excludedStatuses.has(statusOf(q));
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const dateOnly = (v: any) => {
+    if (!v) return "";
+    if (v instanceof Date) return v.toISOString().slice(0, 10);
+    return String(v).slice(0, 10);
+  };
+  const isQuoteExpired = (q: any) => {
+    const vu = dateOnly(q.valid_until);
+    if (!vu) return false;
+    const st = statusOf(q);
+    if (["awarded", "rejected", "cancelled", "withdrawn"].includes(st)) return false;
+    return vu < todayUtc;
+  };
   const quoteTs = (q: any) => {
     const t = q.created_at ? new Date(q.created_at).getTime() : 0;
     return Number.isFinite(t) ? t : 0;
@@ -363,11 +377,48 @@ export async function buildRfqComparisonData(rfq: any) {
   for (const q of quotes) {
     if (!isActive(q)) continue;
     const cur = latestByVendor[String(q.vendor_id)];
-    if (!cur || quoteTs(q) > quoteTs(cur) || (quoteTs(q) === quoteTs(cur) && String(q.id) > String(cur.id))) {
+    const qRev = num(q.revision_number) || 1;
+    const curRev = cur ? num(cur.revision_number) || 1 : 0;
+    if (
+      !cur ||
+      qRev > curRev ||
+      (qRev === curRev && quoteTs(q) > quoteTs(cur)) ||
+      (qRev === curRev && quoteTs(q) === quoteTs(cur) && String(q.id) > String(cur.id))
+    ) {
       latestByVendor[String(q.vendor_id)] = q;
     }
   }
   const latestIds = new Set(Object.values(latestByVendor).map((q: any) => String(q.id)));
+  const revisionsByVendor: Record<string, any[]> = {};
+  const sortedQuotes = [...quotes].sort((a: any, b: any) => {
+    const av = String(a.vendor_id || "").localeCompare(String(b.vendor_id || ""));
+    if (av !== 0) return av;
+    const ar = num(a.revision_number) || 1;
+    const br = num(b.revision_number) || 1;
+    if (ar !== br) return ar - br;
+    return quoteTs(a) - quoteTs(b);
+  });
+  for (const q of sortedQuotes) {
+    const vid = String(q.vendor_id);
+    const list = revisionsByVendor[vid] || [];
+    list.push({
+      quote_id: q.id,
+      quote_number: q.quote_number || null,
+      vendor_id: q.vendor_id,
+      status: q.status || null,
+      revision_number: num(q.revision_number) || 1,
+      previous_quote_id: q.previous_quote_id || null,
+      submission_outcome: q.submission_outcome || null,
+      total_paise: toPaise(q.total_paise),
+      total_inr: money(q.total_paise),
+      created_at: iso(q.created_at),
+      awarded_at: iso(q.awarded_at),
+      rejected_at: iso(q.rejected_at),
+      rejection_reason: q.rejection_reason || null,
+      cancelled_at: iso(q.cancelled_at),
+    });
+    revisionsByVendor[vid] = list;
+  }
   const matrix: any[] = [];
   for (const q of quotes) {
     const lines = await sql<any>(`select * from quote_line_items where quote_id = $1`, [q.id]);
@@ -381,6 +432,14 @@ export async function buildRfqComparisonData(rfq: any) {
         requirement_line_item_id: li.requirement_line_item_id,
         material_name: li.material_name,
         brand: li.brand || null,
+        manufacturer: li.manufacturer || null,
+        variant: li.variant || null,
+        sku: li.sku || null,
+        remarks: li.remarks || null,
+        material_id: li.material_id || null,
+        category_id: li.category_id || null,
+        subcategory_id: li.subcategory_id || null,
+        material_code: li.material_code || null,
         quantity: num(li.quantity),
         unit: li.unit,
         unit_price_paise: num(li.unit_price_paise),
@@ -401,6 +460,12 @@ export async function buildRfqComparisonData(rfq: any) {
         requirement_line_item_id: li.requirement_line_item_id,
         material: li.material_name,
         brand: li.brand || null,
+        manufacturer: li.manufacturer || null,
+        variant: li.variant || null,
+        sku: li.sku || null,
+        remarks: li.remarks || null,
+        material_id: li.material_id || null,
+        material_code: li.material_code || null,
         requested_quantity: num(li.quantity),
         requested_unit: li.unit,
         quoted_unit_rate_paise: num(li.unit_price_paise),
@@ -438,12 +503,23 @@ export async function buildRfqComparisonData(rfq: any) {
     const isLatestRevision = latestIds.has(String(q.id));
     const isSuperseded = active && !isLatestRevision;
     const latestQuote = latestByVendor[String(q.vendor_id)] || null;
-    const canAward = active && isLatestRevision && statusOf(q) !== "awarded";
+    const expired = isQuoteExpired(q);
+    const effectiveStatus = expired ? "expired" : q.status || null;
+    const canAward =
+      active &&
+      isLatestRevision &&
+      statusOf(q) !== "awarded" &&
+      !expired;
 
     matrix.push({
       quote_id: q.id,
       quote_number: q.quote_number,
       status: q.status || null,
+      effective_status: effectiveStatus,
+      is_expired: expired,
+      revision_number: num(q.revision_number) || 1,
+      previous_quote_id: q.previous_quote_id || null,
+      submission_outcome: q.submission_outcome || null,
       vendor_id: q.vendor_id,
       vendor_name: q.vendor_name || "Unknown",
       vendor_source: q.external_vendor_ref ? "external" : "nanjilbuilds",
@@ -455,13 +531,23 @@ export async function buildRfqComparisonData(rfq: any) {
       subtotal_paise: toPaise(q.subtotal_paise),
       tax_paise: toPaise(q.tax_paise),
       delivery_paise: toPaise(q.delivery_paise),
+      other_charges_paise: toPaise(q.other_charges_paise),
       total_paise: toPaise(q.total_paise),
       total_inr: money(q.total_paise),
       payment_terms: q.payment_terms,
       delivery_timeline: q.delivery_timeline || null,
+      delivery_location: q.delivery_location || null,
+      delivery_terms: q.delivery_terms || null,
       valid_until: q.valid_until ? String(q.valid_until) : null,
       notes: q.notes || null,
       submitted_at: iso(q.created_at),
+      awarded_at: iso(q.awarded_at),
+      awarded_by: q.awarded_by || null,
+      rejected_at: iso(q.rejected_at),
+      rejected_by: q.rejected_by || null,
+      rejection_reason: q.rejection_reason || null,
+      cancelled_at: iso(q.cancelled_at),
+      cancellation_reason: q.cancellation_reason || null,
       is_comparable: isComparable,
       missing_items: missingItems,
       unit_or_qty_mismatches: speculativeMismatches,
@@ -499,6 +585,7 @@ export async function buildRfqComparisonData(rfq: any) {
             "Lowest total landed price among complete, like-for-like quotations. This is a comparison aid only — the builder must review and choose the supplier.",
         }
       : null,
+    revisions_by_vendor: revisionsByVendor,
   };
 }
 
@@ -1000,6 +1087,7 @@ export async function emitIntegrationEvent(opts: {
             total_amount_paise: num(opts.quote.total_paise),
             currency: "INR",
             status: "submitted",
+            submission_outcome: opts.quote.submission_outcome || null,
             submitted_at: iso(opts.quote.created_at) || new Date().toISOString(),
           };
           // Only aggregate counts are shared here; other vendors' rates and details are never sent to external apps.
@@ -1608,11 +1696,16 @@ export async function createIntegrationApiKey(user: SessionUser, body: any) {
   if (!org) return errResp(403, "Builder or administrator organization required.");
   const intg = await getOrCreateOrgIntegration(org);
 
-  const { cred, rawKey, keyPrefix } = await issueIntegrationApiKey(org, intg, user.id, body?.label);
+  const label = String(body?.label ?? "").trim();
+  if (!label) return errResp(422, "API key name is required.");
+  if (label.length > 100) return errResp(422, "API key name must be 100 characters or fewer.");
+
+  const { cred, rawKey, keyPrefix } = await issueIntegrationApiKey(org, intg, user.id, label);
 
   return j({
     id: cred.id,
     key_prefix: keyPrefix,
+    label,
     api_key: rawKey,
     created_at: iso(cred.created_at),
     warning: "Copy this key now. It is shown only once and cannot be retrieved again.",
