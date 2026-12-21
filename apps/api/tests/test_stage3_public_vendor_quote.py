@@ -6,7 +6,7 @@ alembic-migrated SQLite DB (no production/Neon):
   * valid external (unregistered) vendor submission + quote persistence
   * vendor business/shop/contact/phone/GSTIN capture (no mandatory registration)
   * invalid, expired and revoked quotation links
-  * duplicate / unintended resubmission prevention (409, single quote)
+  * duplicate submission detection as unchanged (single quote, persisted outcome)
   * vendor isolation and RFQ-scoped signed links
 
 Outbound webhook HTTP is stubbed so no real network call is made.
@@ -263,20 +263,29 @@ def test_stage3_05_revoked_link_rejected():
     assert "revoked" in (form.get("token_warning") or "").lower()
 
 
-def test_stage3_06_duplicate_submission_blocked_single_quote():
+def test_stage3_06_duplicate_submission_detected_as_unchanged_single_quote():
     ctx = _setup_external_rfq()
     first = _submit(ctx)
     assert first.status_code == 200, first.text
+    first_data = first.json()
+    assert first_data["submission_outcome"] == "created"
 
     second = _submit(ctx)
-    assert second.status_code == 409, second.text
+    assert second.status_code == 200, second.text
+    second_data = second.json()
+    assert second_data["submission_outcome"] == "unchanged"
+    assert second_data["unchanged"] is True
+    assert second_data["quote_id"] == first_data["quote_id"]
+    assert second_data["quote_number"] == first_data["quote_number"]
 
     db = SessionLocal()
     try:
-        count = db.query(Quote).filter_by(
+        rows = db.query(Quote).filter_by(
             rfq_id=ctx["rfq_id"], vendor_id=ctx["vendor_id"]
-        ).count()
-        assert count == 1
+        ).all()
+        assert len(rows) == 1
+        assert rows[0].submission_outcome == "unchanged"
+        assert db.query(QuoteLineItem).filter_by(quote_id=rows[0].id).count() == 1
     finally:
         db.close()
 
@@ -367,9 +376,11 @@ def test_stage3_08_revision_creates_new_quote_and_preserves_history():
     finally:
         db.close()
 
-    # Replaying the latest revision unchanged is rejected and creates no third row.
+    # Replaying the latest revision unchanged is detected as unchanged and creates no third row.
     replay = _submit(ctx, items=[_item(ctx, unit_price_paise=36500)])
-    assert replay.status_code == 409, replay.text
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["submission_outcome"] == "unchanged"
+    assert replay.json()["quote_id"] == second_data["quote_id"]
     db = SessionLocal()
     try:
         assert db.query(Quote).filter_by(rfq_id=ctx["rfq_id"], vendor_id=ctx["vendor_id"]).count() == 2

@@ -66,6 +66,7 @@ export default function VendorPortalPage() {
   const [quoteNotes, setQuoteNotes] = useState<string>("Standard tested batch with manufacturer test certificate");
   const [isSubmittingQuote, setIsSubmittingQuote] = useState<boolean>(false);
   const [submittedQuoteResult, setSubmittedQuoteResult] = useState<any>(null);
+  const [quoteSubmitError, setQuoteSubmitError] = useState<string | null>(null);
   const [isDecliningInvitation, setIsDecliningInvitation] = useState<boolean>(false);
   const [invitationActionError, setInvitationActionError] = useState<string | null>(null);
 
@@ -398,6 +399,7 @@ export default function VendorPortalPage() {
     e.preventDefault();
     if (!selectedRfq) return;
     setIsSubmittingQuote(true);
+    setQuoteSubmitError(null);
     try {
       const payload = {
         rfq_id: selectedRfq.id,
@@ -430,7 +432,7 @@ export default function VendorPortalPage() {
       loadRfqs(token);
       loadMyQuotes(token);
     } catch (err: any) {
-      alert(`Quotation Error: ${err.message}`);
+      setQuoteSubmitError(err?.message || "Could not submit quotation. Please review your values and retry.");
     } finally {
       setIsSubmittingQuote(false);
     }
@@ -758,23 +760,33 @@ export default function VendorPortalPage() {
 
           {/* Right Column: Detailed RFQ Line Items & Quotation Form */}
           <div className="lg:col-span-7">
-            {submittedQuoteResult ? (
-              <div className="bg-[#FFE1C3] border-4 border-[#2C2624] p-6 sm:p-8 shadow-[4px_4px_0px_#2C2624] space-y-4 text-[#2C2624]">
+            {submittedQuoteResult ? (() => {
+              const outcome = submittedQuoteResult.submission_outcome || "created";
+              const isUnchanged = outcome === "unchanged";
+              const isRevised = outcome === "revised";
+              return (
+              <div className="bg-[#FFE1C3] border-4 border-[#2C2624] p-6 sm:p-8 shadow-[4px_4px_0px_#2C2624] space-y-4 text-[#2C2624]" aria-live="polite">
                 <div className="inline-block bg-[#FFE1C3] text-[#2C2624] px-2.5 py-1 text-xs font-black uppercase border border-[#2C2624]">
-                  SUCCESSFUL SUBMISSION
+                  {isUnchanged ? "NO CHANGES — QUOTATION UNCHANGED" : isRevised ? "REVISION SUBMITTED SUCCESSFULLY" : "SUCCESSFUL SUBMISSION"}
                 </div>
                 <h2 className="text-2xl font-black uppercase text-[#7D301A]">
-                  Quotation Sent to Builder!
+                  {isUnchanged ? "Existing Quote Remains Active" : isRevised ? "Revised Quotation Sent to Builder!" : "Quotation Sent to Builder!"}
                 </h2>
                 <div className="bg-white border-2 border-[#2C2624] p-4 space-y-2 text-xs font-bold">
                   <div>Quotation Code: <span className="font-mono font-black text-[#B94D24] text-sm">{submittedQuoteResult.quote_number}</span></div>
                   <div>Calculated Landed Value: <span className="font-black text-base">{submittedQuoteResult.total_inr}</span></div>
                   <div>Target RFQ: <span className="font-mono font-bold">{selectedRfq?.rfq_number}</span></div>
                   <div>Payment Terms: <span className="font-bold">{submittedQuoteResult.payment_terms}</span></div>
+                  <div>Submission Outcome: <span className="font-black uppercase">{outcome}</span></div>
+                  <div>Revision Number: <span className="font-black">#{submittedQuoteResult.revision_number || (isRevised ? 2 : 1)}</span></div>
                 </div>
 
                 <p className="text-xs font-bold text-[#2C2624]">
-                  The requisitioning builder has received your price breakdown. Once approved, you will receive a digital Purchase Order (PO).
+                  {isUnchanged
+                    ? "These values match your active quotation, so no duplicate quotation was created. Your existing submission stays active for builder review."
+                    : isRevised
+                    ? "Your revised price breakdown is now the latest submission. Earlier revisions remain preserved in quotation history."
+                    : "The requisitioning builder has received your price breakdown. Once approved, you will receive a digital Purchase Order (PO)."}
                 </p>
 
                 <div className="flex flex-wrap gap-3 pt-2">
@@ -787,6 +799,12 @@ export default function VendorPortalPage() {
                   >
                     View My Submitted Quotes
                   </button>
+                  <button
+                    onClick={() => setSubmittedQuoteResult(null)}
+                    className="px-5 py-2.5 bg-white text-[#2C2624] font-black text-xs uppercase tracking-wider border-2 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] transition"
+                  >
+                    {isUnchanged ? "Edit Values & Resubmit" : "Submit Another Revision"}
+                  </button>
                   <a
                     href={getWhatsAppShareLink(selectedRfq)}
                     target="_blank"
@@ -797,7 +815,8 @@ export default function VendorPortalPage() {
                   </a>
                 </div>
               </div>
-            ) : selectedRfq ? (
+              );
+            })() : selectedRfq ? (
               <form onSubmit={handleSubmitQuotation} className="bg-white border-4 border-[#2C2624] p-6 sm:p-8 shadow-[4px_4px_0px_#2C2624] space-y-6 text-[#2C2624]">
                 {/* RFQ Meta Card */}
                 <div className="border-b-2 border-[#2C2624] pb-4">
@@ -1017,6 +1036,12 @@ export default function VendorPortalPage() {
                 {invitationActionError && canDeclineInvitation && (
                   <div role="alert" className="bg-white border-2 border-[#7D301A] p-4 text-xs font-black uppercase text-[#7D301A] shadow-[2px_2px_0px_#2C2624]">
                     {invitationActionError}
+                  </div>
+                )}
+
+                {quoteSubmitError && (
+                  <div role="alert" className="bg-white border-2 border-[#B94D24] p-4 text-xs font-black text-[#7D301A] shadow-[2px_2px_0px_#2C2624]">
+                    {quoteSubmitError}
                   </div>
                 )}
 
@@ -1263,6 +1288,19 @@ export default function VendorPortalPage() {
                       >
                         {q.status}
                       </span>
+                      {q.submission_outcome && (
+                        <span className="text-[10px] font-black uppercase px-2 py-0.5 border border-[#2C2624] bg-white text-[#2C2624]">
+                          {q.submission_outcome}
+                        </span>
+                      )}
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 border border-[#2C2624] bg-white text-[#2C2624]">
+                        Revision #{q.revision_number || 1}
+                      </span>
+                      {q.is_latest === false && (
+                        <span className="text-[10px] font-black uppercase px-2 py-0.5 border border-[#2C2624] bg-[#FFE1C3] text-[#7D301A]">
+                          Superseded{q.superseded_by_quote_number ? ` by ${q.superseded_by_quote_number}` : ""}
+                        </span>
+                      )}
                     </div>
                     <div className="text-sm font-black uppercase text-[#2C2624] mt-1">
                       {q.rfq_title || q.project_name || "RFQ Quote"}

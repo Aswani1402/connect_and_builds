@@ -25,6 +25,9 @@ class Quote(Base, TimestampMixin):
     submission_fingerprint = Column(String(64), nullable=True)
     submission_outcome = Column(String(16), nullable=True)
 
+    revision_number = Column(Integer, default=1, server_default="1", nullable=False)
+    previous_quote_id = Column(String(32), nullable=True, index=True)
+
     __table_args__ = (
         Index(
             "uq_quotes_rfq_vendor_fingerprint",
@@ -36,6 +39,7 @@ class Quote(Base, TimestampMixin):
                 "submission_fingerprint IS NOT NULL AND lower(coalesce(status, '')) NOT IN ('rejected', 'cancelled', 'withdrawn')"
             ),
         ),
+        Index("ix_quotes_rfq_vendor_revision", "rfq_id", "vendor_id", "revision_number"),
     )
 
     rfq = relationship("RFQ", back_populates="quotes")

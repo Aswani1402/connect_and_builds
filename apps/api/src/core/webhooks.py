@@ -360,6 +360,9 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
             "delivery_timeline": getattr(q, "delivery_timeline", None),
             "valid_until": q.valid_until.isoformat() if q.valid_until else None,
             "notes": getattr(q, "notes", None),
+            "revision_number": int(getattr(q, "revision_number", 1) or 1),
+            "previous_quote_id": getattr(q, "previous_quote_id", None),
+            "submission_outcome": getattr(q, "submission_outcome", None),
             "submitted_at": q.created_at.isoformat() if q.created_at else None,
             "is_comparable": is_comparable,
             "missing_items": missing_items,
@@ -446,6 +449,8 @@ def _build_quote_received_payload(db: Session, rfq: RFQ, req_obj: Optional[Requi
             "id": quote.id,
             "quote_number": quote.quote_number,
             "status": getattr(quote, "status", None),
+            "revision_number": int(getattr(quote, "revision_number", 1) or 1),
+            "previous_quote_id": getattr(quote, "previous_quote_id", None),
             "vendor": {
                 "vendor_id": quote.vendor_id,
                 "vendor_ref": ext.external_vendor_ref if ext else quote.vendor_id,
@@ -485,26 +490,16 @@ def _build_quote_received_payload(db: Session, rfq: RFQ, req_obj: Optional[Requi
             "delivery_timeline": getattr(quote, "delivery_timeline", None),
             "payment_terms": quote.payment_terms,
             "valid_until": quote.valid_until.isoformat() if quote.valid_until else None,
+            "notes": getattr(quote, "notes", None),
             "total_amount_paise": int(quote.total_paise),
             "total_amount": quote.total_paise / 100.0,
             "currency": "INR",
+            "submission_outcome": getattr(quote, "submission_outcome", None),
             "submitted_at": quote.created_at.isoformat() if quote.created_at else datetime.now(timezone.utc).isoformat(),
         },
+        # Privacy: never expose competitor quotes, rates or ranking to webhook consumers.
         "comparison_summary": {
             "quotes_count": comp["quotes_count"],
-            "recommendation": comp["recommendation"],
-            "ranked_quotes": [
-                {
-                    "quote_id": item["quote_id"],
-                    "quote_number": item["quote_number"],
-                    "vendor_name": item["vendor_name"],
-                    "external_vendor_ref": item["external_vendor_ref"],
-                    "total_paise": item["total_paise"],
-                    "delivery_paise": item["delivery_paise"],
-                    "delivery_timeline": item["delivery_timeline"],
-                }
-                for item in comp["comparison_matrix"]
-            ],
         },
     }
 

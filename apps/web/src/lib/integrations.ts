@@ -444,6 +444,9 @@ export async function buildRfqComparisonData(rfq: any) {
       quote_id: q.id,
       quote_number: q.quote_number,
       status: q.status || null,
+      revision_number: num(q.revision_number) || 1,
+      previous_quote_id: q.previous_quote_id || null,
+      submission_outcome: q.submission_outcome || null,
       vendor_id: q.vendor_id,
       vendor_name: q.vendor_name || "Unknown",
       vendor_source: q.external_vendor_ref ? "external" : "nanjilbuilds",
@@ -1000,6 +1003,9 @@ export async function emitIntegrationEvent(opts: {
             total_amount_paise: num(opts.quote.total_paise),
             currency: "INR",
             status: "submitted",
+            revision_number: num(opts.quote.revision_number) || 1,
+            previous_quote_id: opts.quote.previous_quote_id || null,
+            submission_outcome: opts.quote.submission_outcome || null,
             submitted_at: iso(opts.quote.created_at) || new Date().toISOString(),
           };
           // Only aggregate counts are shared here; other vendors' rates and details are never sent to external apps.

@@ -340,8 +340,10 @@ class SubmitQuoteRequest(BaseModel):
     # Public quotation identity capture. Signed-link suppliers (including builders'
     # external vendors) are not required to register; these confirm the real shop.
     vendor_name: Optional[str] = None
+    business_name: Optional[str] = None
     contact_person: Optional[str] = None
     contact_phone: Optional[str] = None
+    phone: Optional[str] = None
     gstin: Optional[str] = None
     items: List[QuoteLineItemSchema]
 
@@ -2337,6 +2339,17 @@ def get_public_quote_form(
     else:
         token_warning = "Read-only RFQ preview. A valid supplier-specific signed invitation link or verified invited vendor sign-in is required to submit a quotation."
 
+    if invited_vendor is not None:
+        _pub_ext_ref = (
+            db.query(ExternalVendorReference)
+            .filter(ExternalVendorReference.shadow_vendor_id == invited_vendor["id"])
+            .first()
+        )
+        invited_vendor["vendor_source"] = "external" if _pub_ext_ref else "nanjilbuilds"
+        invited_vendor["external_vendor_ref"] = (
+            _pub_ext_ref.external_vendor_ref if _pub_ext_ref else None
+        )
+
     line_items = []
     for ri in rfq.line_items:
         rli = ri.requirement_line_item
@@ -2626,31 +2639,12 @@ def submit_quote(
         else:
             auth_mode = "authenticated_vendor"
 
-    shop_name = (req.vendor_name or "").strip()
-    contact_person = (req.contact_person or "").strip()
-    contact_phone = (req.contact_phone or "").strip()
-    gstin = (req.gstin or "").strip().upper()
-
-    if contact_phone:
-        phone_digits = "".join(ch for ch in contact_phone if ch.isdigit())
-        if not (10 <= len(phone_digits) <= 15):
-            raise HTTPException(status_code=422, detail="Enter a valid vendor contact phone number (10-15 digits).")
-    if gstin and (len(gstin) != 15 or not gstin.isalnum()):
-        raise HTTPException(status_code=422, detail="Enter a valid 15-character GSTIN, or leave GST details blank.")
-
-    if shop_name:
-        vendor.name = shop_name[:255]
-    if contact_person:
-        vendor.contact_person = contact_person[:255]
-    if contact_phone:
-        vendor.phone = contact_phone[:100]
-    if gstin:
-        vendor.gstin = gstin[:20]
-
     if not req.items:
         raise HTTPException(status_code=400, detail="At least one quote line item is required")
     if req.delivery_paise < 0:
         raise HTTPException(status_code=400, detail="Delivery charges cannot be negative")
+    if req.valid_until is not None and req.valid_until < date.today():
+        raise HTTPException(status_code=400, detail="valid_until cannot be in the past.")
 
     # Lock material name, quantity, and unit against the RFQ's canonical requirement line items
     rfq_rli_by_id = {}
@@ -2666,6 +2660,7 @@ def submit_quote(
     calc_subtotal_paise = 0
     calc_tax_paise = 0
     prepared_lines = []
+    seen_rli_ids: set[str] = set()
 
     for item in req.items:
         _validate_catalogue_selection(db, item)
@@ -2673,8 +2668,11 @@ def submit_quote(
             raise HTTPException(status_code=400, detail=f"Quantity for {item.material_name} must be greater than zero.")
         if item.unit_price_paise < 0:
             raise HTTPException(status_code=400, detail=f"Unit price for {item.material_name} cannot be negative.")
-        if item.tax_rate_bps < 0:
-            raise HTTPException(status_code=400, detail=f"Tax rate for {item.material_name} cannot be negative.")
+        if item.tax_rate_bps < 0 or item.tax_rate_bps > 10000:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Tax rate for {item.material_name} must be between 0 and 10000 basis points.",
+            )
 
         matched_rli = None
         if rfq_rli_by_id:
@@ -2709,6 +2707,14 @@ def submit_quote(
                     status_code=400,
                     detail=f"Unit for '{matched_rli.material_name}' is locked as '{matched_rli.unit}'.",
                 )
+
+        if matched_rli is not None:
+            if matched_rli.id in seen_rli_ids:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Duplicate quotation line item for '{matched_rli.material_name}'.",
+                )
+            seen_rli_ids.add(matched_rli.id)
 
         canonical_name = matched_rli.material_name if matched_rli else item.material_name
         canonical_qty = int(matched_rli.quantity) if matched_rli else int(item.quantity)
@@ -2760,6 +2766,101 @@ def submit_quote(
             "selected_variant_label": locked_selection["selected_variant_label"],
         })
 
+    shop_name = (req.vendor_name or req.business_name or "").strip()
+    contact_person = (req.contact_person or "").strip()
+    contact_phone = (req.contact_phone or req.phone or "").strip()
+    gstin = (req.gstin or "").strip().upper()
+
+    if contact_phone:
+        phone_digits = "".join(ch for ch in contact_phone if ch.isdigit())
+        if not (10 <= len(phone_digits) <= 15):
+            raise HTTPException(status_code=422, detail="Enter a valid vendor contact phone number (10-15 digits).")
+    if gstin and (len(gstin) != 15 or not gstin.isalnum()):
+        raise HTTPException(status_code=422, detail="Enter a valid 15-character GSTIN, or leave GST details blank.")
+
+    ext_ref_row = (
+        db.query(ExternalVendorReference)
+        .filter(ExternalVendorReference.shadow_vendor_id == vendor.id)
+        .first()
+    )
+    is_external_vendor = ext_ref_row is not None
+    if is_external_vendor:
+        if not shop_name:
+            raise HTTPException(status_code=400, detail="Business or shop name is required for external suppliers submitting a quotation.")
+        if not contact_person:
+            raise HTTPException(status_code=400, detail="Contact person name is required for external suppliers submitting a quotation.")
+        if not contact_phone:
+            raise HTTPException(status_code=400, detail="Phone number is required for external suppliers submitting a quotation.")
+        if len(shop_name) > 255 or len(contact_person) > 255:
+            raise HTTPException(status_code=400, detail="Business name and contact person name must be 255 characters or fewer.")
+        name_changed = shop_name != (vendor.name or "")
+        phone_changed = contact_phone != (vendor.phone or "")
+        contact_changed = contact_person != (vendor.contact_person or "")
+        if (name_changed or phone_changed) and (
+            bool(vendor.is_verified) or (getattr(vendor, "verification_status", "") or "") == "verified"
+        ):
+            log_audit_event(
+                db,
+                "VENDOR_IDENTITY_CHANGE_REJECTED",
+                "vendor",
+                vendor.id,
+                user=current_user,
+                org_id=rfq.org_id,
+                details={
+                    "source": "external_quote_submission",
+                    "fields": [
+                        *(["name"] if name_changed else []),
+                        *(["phone"] if phone_changed else []),
+                    ],
+                    "rejected": True,
+                    "admin_intervention_required": True,
+                },
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="This supplier profile is verified. Name and phone changes require an administrative review and cannot be applied directly.",
+            )
+        if name_changed or phone_changed or contact_changed:
+            vendor.name = shop_name[:255]
+            vendor.contact_person = contact_person[:255]
+            if phone_changed:
+                vendor.whatsapp_opt_in = False
+            vendor.phone = contact_phone[:100]
+            if gstin:
+                vendor.gstin = gstin[:20]
+            vendor.updated_at = datetime.now(timezone.utc)
+            db.flush()
+            log_audit_event(
+                db,
+                "VENDOR_IDENTITY_UPDATED",
+                "vendor",
+                vendor.id,
+                user=current_user,
+                org_id=rfq.org_id,
+                details={
+                    "source": "external_quote_submission",
+                    "fields": [
+                        *(["name"] if name_changed else []),
+                        *(["phone"] if phone_changed else []),
+                        *(["contact_person"] if contact_changed else []),
+                    ],
+                    "whatsapp_consent_reset": phone_changed,
+                },
+            )
+        elif gstin:
+            vendor.gstin = gstin[:20]
+            db.flush()
+    else:
+        if shop_name:
+            vendor.name = shop_name[:255]
+        if contact_person:
+            vendor.contact_person = contact_person[:255]
+        if contact_phone:
+            vendor.phone = contact_phone[:100]
+        if gstin:
+            vendor.gstin = gstin[:20]
+        db.flush()
+
     total_paise = calc_subtotal_paise + calc_tax_paise + req.delivery_paise
     target_rfq_id = rfq.id
     target_rfq_org_id = rfq.org_id
@@ -2800,12 +2901,12 @@ def submit_quote(
 
                 # --- Idempotency / revision policy (parity with Next.js) ---
                 # Revisions (changed money/terms/lines) are allowed as new Quote rows;
-                # only an exact active duplicate retry is rejected with 409. The row
-                # locks above (RFQ -> Requirement -> Invitation) serialize concurrent
-                # same-vendor submits; the partial unique fingerprint index is the
-                # cross-worker backstop. Invitation status "quoted" is NOT a rejection.
+                # an exact active duplicate retry returns the existing quote unchanged.
+                # The row locks above (RFQ -> Requirement -> Invitation) serialize
+                # concurrent same-vendor submits; the partial unique fingerprint index
+                # is the cross-worker backstop. Invitation status "quoted" is NOT a rejection.
                 fp_lines = _quote_lines_fingerprint(prepared_lines)
-                submission_fp = _quote_submission_fingerprint(
+                base_submission_fp = _quote_submission_fingerprint(
                     locked_rfq.id,
                     target_vendor_id,
                     calc_subtotal_paise,
@@ -2829,6 +2930,20 @@ def submit_quote(
                     if (_prior.status or "").strip().lower() not in _QUOTE_FP_EXCLUDED_STATUSES:
                         prior_active = _prior
                         break
+                latest_prior_any = prior_candidates[0] if prior_candidates else None
+                # Salt revision fingerprints with the prior active quote id so
+                # A -> B -> A revisions never collide with the original row.
+                submission_fp = (
+                    _quote_hashlib.sha256(
+                        f"{base_submission_fp}|rev:{prior_active.id}".encode("utf-8")
+                    ).hexdigest()
+                    if prior_active is not None
+                    else base_submission_fp
+                )
+                next_revision_number = (
+                    max(int(getattr(q, "revision_number", 1) or 1) for q in prior_candidates) + 1
+                    if prior_candidates else 1
+                )
 
                 if prior_active is not None and _quote_is_exact_duplicate(
                     db,
@@ -2842,14 +2957,49 @@ def submit_quote(
                     req.payment_terms,
                     req.delivery_timeline,
                 ):
-                    db.rollback()
-                    raise HTTPException(
-                        status_code=409,
-                        detail=(
-                            f"This exact quotation ({prior_active.quote_number}) was already "
-                            "submitted for this RFQ. Change at least one value to submit a revision."
-                        ),
+                    # Exact active duplicate: no new quote row or webhook event.
+                    # Persist the unchanged outcome and return the existing quote.
+                    prior_active.submission_outcome = "unchanged"
+                    prior_active.updated_at = datetime.now(timezone.utc)
+                    db.commit()
+                    log_audit_event(
+                        db,
+                        "QUOTE_SUBMISSION_UNCHANGED",
+                        "quote",
+                        prior_active.id,
+                        user=current_user,
+                        org_id=target_rfq_org_id,
+                        details={
+                            "submission_outcome": "unchanged",
+                            "vendor_id": target_vendor_id,
+                            "auth_mode": auth_mode,
+                            "quote_number": prior_active.quote_number,
+                        },
                     )
+                    prior_line_count = (
+                        db.query(QuoteLineItem).filter(QuoteLineItem.quote_id == prior_active.id).count()
+                    )
+                    return {
+                        "status": "success",
+                        "id": prior_active.id,
+                        "quote_id": prior_active.id,
+                        "quote_number": prior_active.quote_number,
+                        "submission_outcome": "unchanged",
+                        "unchanged": True,
+                        "duplicate": True,
+                        "message": "No changes detected. Your existing quotation remains active.",
+                        "revision_number": int(getattr(prior_active, "revision_number", 1) or 1),
+                        "previous_quote_id": getattr(prior_active, "previous_quote_id", None),
+                        "subtotal_paise": int(prior_active.subtotal_paise or 0),
+                        "tax_paise": int(prior_active.tax_paise or 0),
+                        "delivery_paise": int(prior_active.delivery_paise or 0),
+                        "total_paise": int(prior_active.total_paise or 0),
+                        "total_inr": f"₹{int(prior_active.total_paise or 0) / 100:,.2f}",
+                        "payment_terms": prior_active.payment_terms,
+                        "delivery_timeline": getattr(prior_active, "delivery_timeline", None),
+                        "valid_until": prior_active.valid_until.isoformat() if prior_active.valid_until else None,
+                        "line_items_count": int(prior_line_count),
+                    }
 
                 quote_number = generate_quote_number(db)
                 submission_outcome = "revised" if prior_active is not None else "created"
@@ -2859,6 +3009,8 @@ def submit_quote(
                     vendor_id=target_vendor_id,
                     quote_number=quote_number,
                     status="submitted",
+                    revision_number=next_revision_number,
+                    previous_quote_id=(latest_prior_any.id if latest_prior_any is not None else None),
                     submission_fingerprint=submission_fp,
                     submission_outcome=submission_outcome,
                     subtotal_paise=calc_subtotal_paise,
@@ -2910,8 +3062,56 @@ def submit_quote(
                 if _is_unique_violation(
                     exc, ("uq_quotes_rfq_vendor_fingerprint", "submission_fingerprint")
                 ):
-                    # Cross-worker / concurrent exact-duplicate backstop. Rollback already
-                    # issued above; surface a safe conflict, never a raw database error.
+                    # Cross-worker / concurrent exact-duplicate backstop. Re-check the
+                    # active row and return the same unchanged response contract.
+                    dup_prior = (
+                        db.query(Quote)
+                        .filter(
+                            Quote.rfq_id == target_rfq_id,
+                            Quote.vendor_id == target_vendor_id,
+                            Quote.submission_fingerprint == submission_fp,
+                        )
+                        .order_by(Quote.created_at.desc())
+                        .first()
+                    )
+                    if dup_prior is not None:
+                        dup_prior.submission_outcome = "unchanged"
+                        dup_prior.updated_at = datetime.now(timezone.utc)
+                        db.commit()
+                        log_audit_event(
+                            db,
+                            "QUOTE_SUBMISSION_UNCHANGED",
+                            "quote",
+                            dup_prior.id,
+                            user=current_user,
+                            org_id=target_rfq_org_id,
+                            details={
+                                "submission_outcome": "unchanged",
+                                "vendor_id": target_vendor_id,
+                                "auth_mode": auth_mode,
+                                "quote_number": dup_prior.quote_number,
+                            },
+                        )
+                        return {
+                            "status": "success",
+                            "id": dup_prior.id,
+                            "quote_id": dup_prior.id,
+                            "quote_number": dup_prior.quote_number,
+                            "submission_outcome": "unchanged",
+                            "unchanged": True,
+                            "duplicate": True,
+                            "message": "No changes detected. Your existing quotation remains active.",
+                            "revision_number": int(getattr(dup_prior, "revision_number", 1) or 1),
+                            "previous_quote_id": getattr(dup_prior, "previous_quote_id", None),
+                            "subtotal_paise": int(dup_prior.subtotal_paise or 0),
+                            "tax_paise": int(dup_prior.tax_paise or 0),
+                            "delivery_paise": int(dup_prior.delivery_paise or 0),
+                            "total_paise": int(dup_prior.total_paise or 0),
+                            "total_inr": f"₹{int(dup_prior.total_paise or 0) / 100:,.2f}",
+                            "payment_terms": dup_prior.payment_terms,
+                            "delivery_timeline": getattr(dup_prior, "delivery_timeline", None),
+                            "valid_until": dup_prior.valid_until.isoformat() if dup_prior.valid_until else None,
+                        }
                     raise HTTPException(
                         status_code=409,
                         detail="This exact quotation was already submitted for this RFQ. Change at least one value to submit a revision.",
@@ -2959,6 +3159,8 @@ def submit_quote(
         "quote_id": new_quote_id,
         "quote_number": new_quote_number,
         "submission_outcome": submission_outcome,
+        "revision_number": next_revision_number,
+        "previous_quote_id": (latest_prior_any.id if latest_prior_any is not None else None),
         "subtotal_paise": calc_subtotal_paise,
         "tax_paise": calc_tax_paise,
         "delivery_paise": req.delivery_paise,

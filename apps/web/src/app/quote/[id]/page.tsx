@@ -307,14 +307,25 @@ export default function PublicVendorQuoteFormPage() {
   }
 
   if (submittedQuote) {
+    const submissionOutcome = submittedQuote.submission_outcome || "created";
+    const isUnchanged = submissionOutcome === "unchanged";
+    const isRevision = submissionOutcome === "revised";
     return (
       <div className="max-w-2xl mx-auto px-4 py-14">
-        <div className="bg-white border-4 border-[#2C2624] p-8 shadow-[4px_4px_0px_#2C2624] space-y-6">
+        <div className="bg-white border-4 border-[#2C2624] p-8 shadow-[4px_4px_0px_#2C2624] space-y-6" aria-live="polite">
           <div className="inline-block bg-[#FFE1C3] text-[#2C2624] font-black uppercase text-xs px-3 py-1 border-2 border-[#2C2624]">
-            ✓ QUOTATION SUBMITTED SUCCESSFULLY
+            {isUnchanged
+              ? "✓ NO CHANGES DETECTED — QUOTATION UNCHANGED"
+              : isRevision
+              ? "✓ REVISED QUOTATION SUBMITTED SUCCESSFULLY"
+              : "✓ QUOTATION SUBMITTED SUCCESSFULLY"}
           </div>
           <h1 className="text-2xl sm:text-3xl font-black uppercase text-[#2C2624]">
-            Thank You! Your Quote Is Recorded
+            {isUnchanged
+              ? "No Changes — Your Existing Quote Stays Active"
+              : isRevision
+              ? "Thank You! Your Revised Quote Is Recorded"
+              : "Thank You! Your Quote Is Recorded"}
           </h1>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
@@ -329,9 +340,33 @@ export default function PublicVendorQuoteFormPage() {
                 {submittedQuote.total_inr}
               </span>
             </div>
+            <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
+              <span className="font-bold text-[#2C2624] uppercase block">Submission Outcome</span>
+              <span className="font-mono font-black text-base text-[#2C2624] uppercase">
+                {submissionOutcome}
+              </span>
+            </div>
+            <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
+              <span className="font-bold text-[#2C2624] uppercase block">Revision Number</span>
+              <span className="font-mono font-black text-base text-[#2C2624]">
+                #{submittedQuote.revision_number || (isRevision ? 2 : 1)}
+              </span>
+            </div>
           </div>
           <p className="text-xs font-bold text-[#2C2624]">
-            Your quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}) is now visible to the builder in Purchase Management for comparison and Purchase Order issuance.
+            {isUnchanged ? (
+              <>
+                These values are identical to your active quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}). No duplicate quotation or revision was created, and your existing quotation remains active for builder comparison.
+              </>
+            ) : isRevision ? (
+              <>
+                Your revised quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}) is now the latest submission visible to the builder. Earlier revisions remain preserved in quotation history.
+              </>
+            ) : (
+              <>
+                Your quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}) is now visible to the builder in Purchase Management for comparison and Purchase Order issuance.
+              </>
+            )}
           </p>
           <div className="pt-2 flex flex-wrap gap-3">
             <button
@@ -342,7 +377,7 @@ export default function PublicVendorQuoteFormPage() {
               }}
               className="px-4 py-2 bg-white text-[#2C2624] font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#FEF7EC]"
             >
-              Submit Revised Quotation
+              {isUnchanged ? "Edit Values & Resubmit" : "Submit Revised Quotation"}
             </button>
             {submissionMode === "signed_link" && invitedVendor?.vendor_source === "external" ? (
               <Link

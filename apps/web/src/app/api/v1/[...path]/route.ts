@@ -608,25 +608,67 @@ async function listMyVendorQuotes(user: SessionUser) {
      order by q.created_at desc`,
     [vendor.id]
   );
+  const historyByRfq = new Map<string, any[]>();
+  for (const q of rows) {
+    const key = String(q.rfq_id || "");
+    const group = historyByRfq.get(key) || [];
+    group.push(q);
+    historyByRfq.set(key, group);
+  }
+  const historyMeta = new Map<
+    string,
+    {
+      revision_number: number;
+      previous_quote_id: string | null;
+      is_latest: boolean;
+      superseded_by_quote_id: string | null;
+      superseded_by_quote_number: string | null;
+    }
+  >();
+  for (const group of historyByRfq.values()) {
+    const ordered = [...group].sort((a, b) => {
+      const t = String(a.created_at || "").localeCompare(String(b.created_at || ""));
+      return t !== 0 ? t : String(a.id || "").localeCompare(String(b.id || ""));
+    });
+    ordered.forEach((q, index) => {
+      const next = ordered[index + 1];
+      historyMeta.set(q.id, {
+        revision_number: index + 1,
+        previous_quote_id: index > 0 ? ordered[index - 1].id : null,
+        is_latest: index === ordered.length - 1,
+        superseded_by_quote_id: next ? next.id : null,
+        superseded_by_quote_number: next ? next.quote_number || null : null,
+      });
+    });
+  }
   return json(
-    rows.map((q) => ({
-      id: q.id,
-      quote_number: q.quote_number,
-      rfq_id: q.rfq_id,
-      rfq_number: q.rfq_number || null,
-      rfq_title: q.rfq_title || null,
-      requirement_code: q.requirement_code || null,
-      project_name: q.project_name || null,
-      status: q.status,
-      subtotal_paise: num(q.subtotal_paise),
-      tax_paise: num(q.tax_paise),
-      delivery_paise: num(q.delivery_paise),
-      total_paise: num(q.total_paise),
-      total_inr: money(q.total_paise),
-      payment_terms: q.payment_terms,
-      valid_until: iso(q.valid_until),
-      created_at: iso(q.created_at),
-    }))
+    rows.map((q) => {
+      const meta = historyMeta.get(q.id);
+      return {
+        id: q.id,
+        quote_number: q.quote_number,
+        rfq_id: q.rfq_id,
+        rfq_number: q.rfq_number || null,
+        rfq_title: q.rfq_title || null,
+        requirement_code: q.requirement_code || null,
+        project_name: q.project_name || null,
+        status: q.status,
+        submission_outcome: q.submission_outcome || null,
+        revision_number: num(q.revision_number) || meta?.revision_number || 1,
+        previous_quote_id: q.previous_quote_id || meta?.previous_quote_id || null,
+        is_latest: meta?.is_latest ?? true,
+        superseded_by_quote_id: meta?.superseded_by_quote_id || null,
+        superseded_by_quote_number: meta?.superseded_by_quote_number || null,
+        subtotal_paise: num(q.subtotal_paise),
+        tax_paise: num(q.tax_paise),
+        delivery_paise: num(q.delivery_paise),
+        total_paise: num(q.total_paise),
+        total_inr: money(q.total_paise),
+        payment_terms: q.payment_terms,
+        valid_until: iso(q.valid_until),
+        created_at: iso(q.created_at),
+      };
+    })
   );
 }
 
@@ -4498,8 +4540,9 @@ async function submitQuote(req: NextRequest, body: any) {
   let submitterBusinessName = "";
   let submitterContactName = "";
   let submitterPhone = "";
+  let submitterGstin = "";
   if (isExternalVendor) {
-    submitterBusinessName = String(body.business_name || body.vendor_business_name || "").trim();
+    submitterBusinessName = String(body.business_name || body.vendor_business_name || body.vendor_name || "").trim();
     submitterContactName = String(body.contact_person || body.submitter_name || body.contact_name || "").trim();
     submitterPhone = String(body.phone || body.contact_phone || body.vendor_phone || "").trim();
     if (!submitterBusinessName) {
@@ -4517,6 +4560,16 @@ async function submitQuote(req: NextRequest, body: any) {
     const phoneDigits = submitterPhone.replace(/\D/g, "");
     if (!/^\+?[0-9][0-9\s\-]{5,18}$/.test(submitterPhone) || phoneDigits.length < 7 || phoneDigits.length > 15 || submitterPhone.length > 50) {
       fail(400, "Enter a valid phone number (7 to 15 digits; spaces, + or - allowed).");
+    }
+  } else {
+    submitterBusinessName = String(body.business_name || body.vendor_business_name || body.vendor_name || "").trim();
+    submitterContactName = String(body.contact_person || body.submitter_name || body.contact_name || "").trim();
+    submitterPhone = String(body.phone || body.contact_phone || body.vendor_phone || "").trim();
+  }
+  if (body.gstin !== undefined && body.gstin !== null) {
+    submitterGstin = String(body.gstin).trim().toUpperCase();
+    if (submitterGstin && !/^[A-Z0-9]{15}$/.test(submitterGstin)) {
+      fail(400, "Enter a valid 15-character GSTIN, or leave GST details blank.");
     }
   }
 
@@ -4716,6 +4769,144 @@ async function submitQuote(req: NextRequest, body: any) {
     )
     .digest("hex");
 
+  const dateOnly = (value: any) => {
+    if (!value) return "";
+    if (value instanceof Date) return value.toISOString().slice(0, 10);
+    return String(value).slice(0, 10);
+  };
+  const isExactDuplicateOf = (priorRow: any, priorLineRows: any[]) => {
+    const sameMoney =
+      num(priorRow.subtotal_paise) === subtotal &&
+      num(priorRow.tax_paise) === tax &&
+      num(priorRow.delivery_paise) === delivery &&
+      num(priorRow.total_paise) === total;
+    const sameTerms =
+      dateOnly(priorRow.valid_until) === String(validUntil || "") &&
+      String(priorRow.payment_terms || "") === String(paymentTerms || "") &&
+      String(priorRow.delivery_timeline || "") === String(deliveryTimeline || "");
+    return sameMoney && sameTerms && linesFingerprint(priorLineRows) === currentLineFingerprint;
+  };
+  const respondUnchangedQuote = async (priorRow: any, priorLineRows: any[]) => {
+    try {
+      await sql(
+        `update quotes set submission_outcome = 'unchanged', updated_at = now() where id = $1`,
+        [priorRow.id],
+        { readOnly: false }
+      );
+    } catch {
+      // Outcome persistence is best-effort for legacy installations without the column.
+    }
+    await audit("QUOTE_SUBMISSION_UNCHANGED", "quote", priorRow.id, {
+      orgId: rfq.org_id,
+      userId: authUser?.id,
+      details: {
+        submission_outcome: "unchanged",
+        vendor_id: vendor.id,
+        auth_mode: authMode,
+        quote_number: priorRow.quote_number || null,
+      },
+    });
+    return json({
+      status: "success",
+      id: priorRow.id,
+      quote_id: priorRow.id,
+      quote_number: priorRow.quote_number,
+      submission_outcome: "unchanged",
+      unchanged: true,
+      duplicate: true,
+      message: "No changes detected. Your existing quotation remains active.",
+      subtotal_paise: num(priorRow.subtotal_paise),
+      tax_paise: num(priorRow.tax_paise),
+      delivery_paise: num(priorRow.delivery_paise),
+      total_paise: num(priorRow.total_paise),
+      total_inr: money(priorRow.total_paise),
+      payment_terms: priorRow.payment_terms || paymentTerms,
+      delivery_timeline: priorRow.delivery_timeline ?? deliveryTimeline,
+      valid_until: dateOnly(priorRow.valid_until) || validUntil,
+      revision_number: num(priorRow.revision_number) || 1,
+      previous_quote_id: priorRow.previous_quote_id || null,
+      line_items_count: priorLineRows.length,
+    });
+  };
+
+  // Identity capture / update happens only after all line and money validation succeeds.
+  if (isExternalVendor) {
+    const nameChanged = submitterBusinessName !== String(vendor.name || "");
+    const phoneChanged = submitterPhone !== String(vendor.phone || "");
+    const contactChanged = submitterContactName !== String(vendor.contact_person || "");
+    if (
+      (nameChanged || phoneChanged) &&
+      (Boolean(vendor.is_verified) || String(vendor.verification_status || "") === "verified")
+    ) {
+      await audit("VENDOR_IDENTITY_CHANGE_REJECTED", "vendor", vendor.id, {
+        orgId: rfq.org_id,
+        userId: authUser?.id,
+        details: {
+          source: "external_quote_submission",
+          fields: [
+            ...(nameChanged ? ["name"] : []),
+            ...(phoneChanged ? ["phone"] : []),
+          ],
+          rejected: true,
+          admin_intervention_required: true,
+        },
+      });
+      fail(
+        409,
+        "This supplier profile is verified. Name and phone changes require an administrative review and cannot be applied directly."
+      );
+    }
+    if (nameChanged || phoneChanged || contactChanged || submitterGstin) {
+      await sql(
+        `update vendors
+            set name = $1,
+                contact_person = $2,
+                phone = $3,
+                gstin = case when $5 <> '' then $5 else gstin end,
+                whatsapp_opt_in = case when phone is distinct from $3 then false else whatsapp_opt_in end,
+                updated_at = now()
+          where id = $4`,
+        [submitterBusinessName, submitterContactName, submitterPhone, vendor.id, submitterGstin],
+        { readOnly: false }
+      );
+      if (nameChanged || phoneChanged || contactChanged) {
+        await audit("VENDOR_IDENTITY_UPDATED", "vendor", vendor.id, {
+          orgId: rfq.org_id,
+          userId: authUser?.id,
+          details: {
+            source: "external_quote_submission",
+            fields: [
+              ...(nameChanged ? ["name"] : []),
+              ...(phoneChanged ? ["phone"] : []),
+              ...(contactChanged ? ["contact_person"] : []),
+            ],
+            whatsapp_consent_reset: phoneChanged,
+          },
+        });
+      }
+      vendor = {
+        ...vendor,
+        name: submitterBusinessName,
+        contact_person: submitterContactName,
+        phone: submitterPhone,
+        gstin: submitterGstin || vendor.gstin,
+      };
+    }
+  } else if (submitterBusinessName || submitterContactName || submitterPhone || submitterGstin) {
+    const nextName = submitterBusinessName || vendor.name;
+    const nextContact = submitterContactName || vendor.contact_person;
+    const nextPhone = submitterPhone || vendor.phone;
+    const nextGstin = submitterGstin || vendor.gstin || null;
+    await sql(
+      `update vendors
+          set name = $1, contact_person = $2, phone = $3, gstin = $4, updated_at = now()
+        where id = $5`,
+      [nextName, nextContact, nextPhone, nextGstin, vendor.id],
+      { readOnly: false }
+    ).catch(() => {});
+    vendor = { ...vendor, name: nextName, contact_person: nextContact, phone: nextPhone, gstin: nextGstin };
+  }
+
   const priorQuote = await sqlOne<any>(
     `select * from quotes
      where rfq_id = $1 and vendor_id = $2
@@ -4726,27 +4917,29 @@ async function submitQuote(req: NextRequest, body: any) {
   );
   if (priorQuote) {
     const priorLines = await sql<any>(`select * from quote_line_items where quote_id = $1`, [priorQuote.id]);
-    const dateOnly = (value: any) => {
-      if (!value) return "";
-      if (value instanceof Date) return value.toISOString().slice(0, 10);
-      return String(value).slice(0, 10);
-    };
-    const sameMoney =
-      num(priorQuote.subtotal_paise) === subtotal &&
-      num(priorQuote.tax_paise) === tax &&
-      num(priorQuote.delivery_paise) === delivery &&
-      num(priorQuote.total_paise) === total;
-    const sameTerms =
-      dateOnly(priorQuote.valid_until) === String(validUntil || "") &&
-      String(priorQuote.payment_terms || "") === String(paymentTerms || "") &&
-      String(priorQuote.delivery_timeline || "") === String(deliveryTimeline || "");
-    if (sameMoney && sameTerms && linesFingerprint(priorLines) === currentLineFingerprint) {
-      fail(
-        409,
-        `This exact quotation (${priorQuote.quote_number}) was already submitted for this RFQ. Change at least one value to submit a revision.`
-      );
+    if (isExactDuplicateOf(priorQuote, priorLines)) {
+      return respondUnchangedQuote(priorQuote, priorLines);
     }
   }
+  const submissionOutcome = priorQuote ? "revised" : "created";
+  let maxRevisionNumber = 0;
+  try {
+    const revRows = await sql<any>(
+      `select coalesce(max(revision_number), 0)::int as max_rev from quotes where rfq_id = $1 and vendor_id = $2`,
+      [rfq.id, vendor.id]
+    );
+    maxRevisionNumber = num(revRows?.[0]?.max_rev);
+  } catch {
+    maxRevisionNumber = priorQuote ? num(priorQuote.revision_number) || 1 : 0;
+  }
+  const nextRevisionNumber = Math.max(maxRevisionNumber, priorQuote ? num(priorQuote.revision_number) || 1 : 0) + 1;
+  const previousQuoteId = priorQuote?.id || null;
+  const storedSubmissionFingerprint = priorQuote
+    ? crypto
+        .createHash("sha256")
+        .update(`${submissionFingerprint}|rev:${priorQuote.id}`, "utf8")
+        .digest("hex")
+    : submissionFingerprint;
 
   const allowUninvited = authMode === "eligible_vendor";
   const expectedInvitationNonce = authMode === "signed_link" ? invitationNonceForLock : "";
@@ -4817,6 +5010,7 @@ async function submitQuote(req: NextRequest, body: any) {
              id, rfq_id, vendor_id, quote_number, status,
              subtotal_paise, tax_paise, delivery_paise, total_paise,
              valid_until, payment_terms, delivery_timeline, notes, submission_fingerprint,
+             submission_outcome, revision_number, previous_quote_id,
              created_at, updated_at
            )
            select $3, e.rfq_id, $2,
@@ -4825,7 +5019,9 @@ async function submitQuote(req: NextRequest, body: any) {
                     else lpad(s.last_value::text, 4, '0')
                   end,
                   'submitted',
-                  $5, $6, $7, $8, nullif($9, '')::date, $10, $16, $11, $17, now(), now()
+                  $5, $6, $7, $8, nullif($9, '')::date, $10, $16, $11, $17,
+                  $22, $23, nullif($24::text, ''),
+                  now(), now()
            from eligible e
            cross join seq_next s
            returning *
@@ -4835,10 +5031,13 @@ async function submitQuote(req: NextRequest, body: any) {
              id, rfq_id, vendor_id, quote_number, status,
              subtotal_paise, tax_paise, delivery_paise, total_paise,
              valid_until, payment_terms, delivery_timeline, notes, submission_fingerprint,
+             submission_outcome, revision_number, previous_quote_id,
              created_at, updated_at
            )
            select $3, e.rfq_id, $2, $4, 'submitted',
-                  $5, $6, $7, $8, nullif($9, '')::date, $10, $16, $11, $17, now(), now()
+                  $5, $6, $7, $8, nullif($9, '')::date, $10, $16, $11, $17,
+                  $22, $23, nullif($24::text, ''),
+                  now(), now()
            from eligible e
            returning *
          )`;
@@ -4865,11 +5064,14 @@ async function submitQuote(req: NextRequest, body: any) {
     }
     params.push(
       deliveryTimeline,
-      submissionFingerprint,
+      storedSubmissionFingerprint,
       allowUninvited,
       invitationIdForLock,
       expectedInvitationNonce,
-      invitationInsertNonce
+      invitationInsertNonce,
+      submissionOutcome,
+      nextRevisionNumber,
+      previousQuoteId || ""
     );
 
     return sqlOne<any>(
@@ -4956,6 +5158,7 @@ async function submitQuote(req: NextRequest, body: any) {
               q.id as quote_id,
               q.quote_number as quote_number,
               q.payment_terms as payment_terms,
+              q.submission_outcome as submission_outcome,
               (select count(*)::int from ins_lines) as inserted_lines_count
        from locked_rfq r
        left join locked_req req on true
@@ -4984,6 +5187,23 @@ async function submitQuote(req: NextRequest, body: any) {
           "submission_fingerprint",
         ])
       ) {
+        const activePrior = await sqlOne<any>(
+          `select * from quotes
+           where rfq_id = $1 and vendor_id = $2
+             and lower(coalesce(status, '')) not in ('rejected', 'cancelled', 'withdrawn')
+           order by created_at desc
+           limit 1`,
+          [rfq.id, vendor.id]
+        );
+        if (activePrior) {
+          const activePriorLines = await sql<any>(
+            `select * from quote_line_items where quote_id = $1`,
+            [activePrior.id]
+          );
+          if (isExactDuplicateOf(activePrior, activePriorLines)) {
+            return respondUnchangedQuote(activePrior, activePriorLines);
+          }
+        }
         fail(409, "This exact quotation was already submitted for this RFQ. Please refresh before retrying.");
       }
       if (
@@ -5028,61 +5248,6 @@ async function submitQuote(req: NextRequest, body: any) {
     fail(400, lockedErr || "This RFQ is closed, awarded, cancelled, or expired and cannot accept quotations.");
   }
 
-  if (isExternalVendor) {
-    const nameChanged = submitterBusinessName !== String(vendor.name || "");
-    const phoneChanged = submitterPhone !== String(vendor.phone || "");
-    const contactChanged = submitterContactName !== String(vendor.contact_person || "");
-    if (
-      (nameChanged || phoneChanged) &&
-      (Boolean(vendor.is_verified) || String(vendor.verification_status || "") === "verified")
-    ) {
-      await audit("VENDOR_IDENTITY_CHANGE_REJECTED", "vendor", vendor.id, {
-        orgId: rfq.org_id,
-        userId: authUser?.id,
-        details: {
-          source: "external_quote_submission",
-          fields: [
-            ...(nameChanged ? ["name"] : []),
-            ...(phoneChanged ? ["phone"] : []),
-          ],
-          rejected: true,
-          admin_intervention_required: true,
-        },
-      });
-      fail(
-        409,
-        "This supplier profile is verified. Name and phone changes require an administrative review and cannot be applied directly."
-      );
-    }
-    if (nameChanged || phoneChanged || contactChanged) {
-      await sql(
-        `update vendors
-            set name = $1,
-                contact_person = $2,
-                phone = $3,
-                whatsapp_opt_in = case when phone is distinct from $3 then false else whatsapp_opt_in end,
-                updated_at = now()
-          where id = $4`,
-        [submitterBusinessName, submitterContactName, submitterPhone, vendor.id],
-        { readOnly: false }
-      );
-      await audit("VENDOR_IDENTITY_UPDATED", "vendor", vendor.id, {
-        orgId: rfq.org_id,
-        userId: authUser?.id,
-        details: {
-          source: "external_quote_submission",
-          fields: [
-            ...(nameChanged ? ["name"] : []),
-            ...(phoneChanged ? ["phone"] : []),
-            ...(contactChanged ? ["contact_person"] : []),
-          ],
-          whatsapp_consent_reset: phoneChanged,
-        },
-      });
-      vendor = { ...vendor, name: submitterBusinessName, contact_person: submitterContactName, phone: submitterPhone };
-    }
-  }
-
   await audit("QUOTE_SUBMITTED", "quote", quoteResult.quote_id, {
     orgId: rfq.org_id,
     userId: authUser?.id,
@@ -5090,6 +5255,7 @@ async function submitQuote(req: NextRequest, body: any) {
       total_paise: total,
       vendor_id: vendor.id,
       auth_mode: authMode,
+      submission_outcome: quoteResult.submission_outcome || submissionOutcome,
       vendor_source: isExternalVendor ? "external" : "nanjilbuilds",
       business_name: isExternalVendor ? submitterBusinessName : vendor.name,
       contact_person: isExternalVendor ? submitterContactName : vendor.contact_person || null,
@@ -5104,6 +5270,7 @@ async function submitQuote(req: NextRequest, body: any) {
       eventType: "quote.received",
       entityType: "quote",
       entityId: quoteResult.quote_id,
+      eventId: `evt_quote_${quoteResult.quote_id}`,
       rfq,
       reqRow,
       quote: committedQuoteRow,
@@ -5115,6 +5282,9 @@ async function submitQuote(req: NextRequest, body: any) {
     id: quoteResult.quote_id,
     quote_id: quoteResult.quote_id,
     quote_number: quoteResult.quote_number,
+    submission_outcome: quoteResult.submission_outcome || submissionOutcome,
+    revision_number: nextRevisionNumber,
+    previous_quote_id: previousQuoteId,
     subtotal_paise: subtotal,
     tax_paise: tax,
     delivery_paise: delivery,
