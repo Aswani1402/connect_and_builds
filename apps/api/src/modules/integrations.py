@@ -790,8 +790,9 @@ class ReviseRfqRequest(BaseModel):
 
 
 class ExtendCollectionRequest(BaseModel):
-    extension_minutes: int
-    request_key: str  # Idempotency key for retry-safe extension
+    extension_minutes: Optional[int] = None
+    minutes: Optional[int] = None
+    request_key: Optional[str] = None  # Idempotency key for retry-safe extension
 
 
 def _resolve_project_for_org(
@@ -1532,6 +1533,81 @@ def get_rfq_digest_status(
     }
 
 
+def _collection_extended_event_id(org_id: str, rfq_id: str, generation: int, request_key: str) -> str:
+    """Deterministic, bounded event id (leaves room for per-endpoint suffix <=64 chars)."""
+    digest = hashlib.sha256(
+        f"{org_id}|{rfq_id}|{generation}|{request_key}".encode("utf-8")
+    ).hexdigest()[:24]
+    return f"evt_rfq_ext_{digest}"
+
+
+def _digest_deterministic_job_id(rfq_id: str, generation: int, stage: str) -> str:
+    return f"whj_digest_{rfq_id}_g{generation}_{stage}"
+
+
+def _stored_extension_minutes(db: Session, rfq_id: str, request_key: str, default: int) -> int:
+    """Recover the originally committed extension_minutes for stable replay payloads."""
+    try:
+        rows = (
+            db.query(AuditLog)
+            .filter(
+                AuditLog.action == "RFQ_COLLECTION_EXTENDED",
+                AuditLog.entity_type == "rfq",
+                AuditLog.entity_id == rfq_id,
+            )
+            .order_by(AuditLog.created_at.desc())
+            .limit(50)
+            .all()
+        )
+        for row in rows:
+            try:
+                details = json.loads(row.details or "{}")
+            except Exception:
+                continue
+            if details.get("request_key") == request_key:
+                minutes = details.get("extension_minutes")
+                if isinstance(minutes, int) and minutes > 0:
+                    return minutes
+    except Exception:
+        pass
+    return default
+
+
+def _cancel_superseded_digest_jobs(db: Session, rfq_id: str, current_generation: int) -> None:
+    """Cancel unfinished old-generation digest jobs (including already claimed ones)."""
+    try:
+        jobs = (
+            db.query(WebhookScheduledJob)
+            .filter(WebhookScheduledJob.rfq_id == rfq_id)
+            .all()
+        )
+        now = datetime.now(timezone.utc)
+        changed = False
+        for job in jobs:
+            jid = str(job.id or "")
+            if not jid.startswith(f"whj_digest_{rfq_id}_") and not jid.startswith("whj_digest_"):
+                continue
+            if job.status not in ("pending", "processing"):
+                continue
+            import re
+            match = re.search(r"_g(\d+)_(?:15|30|45|final)$", jid)
+            if match and int(match.group(1)) < current_generation:
+                job.status = "cancelled"
+                job.updated_at = now
+                job.claim_id = None
+                job.locked_by = None
+                job.locked_at = None
+                job.lease_expires_at = None
+                changed = True
+        if changed:
+            db.commit()
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 @router.post("/rfqs/{rfq_ref}/extend-collection")
 def extend_rfq_collection(
     rfq_ref: str,
@@ -1552,47 +1628,48 @@ def extend_rfq_collection(
     - Is safe to retry with the same request_key
     """
     _, intg, org_id = auth
-    
-    # Validate extension_minutes
-    ext_minutes = req.extension_minutes
+
+    ext_minutes = req.extension_minutes if req.extension_minutes is not None else req.minutes
+    if ext_minutes is None or isinstance(ext_minutes, bool) or not isinstance(ext_minutes, int):
+        raise HTTPException(status_code=422, detail="extension_minutes must be an integer between 1 and 1440")
     if ext_minutes < 1 or ext_minutes > 1440:
         raise HTTPException(status_code=422, detail="extension_minutes must be between 1 and 1440")
-    
-    request_key = (req.request_key or "").strip() or (request.headers.get("Idempotency-Key") or "").strip()
+
+    request_key = (request.headers.get("Idempotency-Key") or "").strip() or (req.request_key or "").strip()
     if not request_key:
         raise HTTPException(status_code=422, detail="Idempotency-Key header (or request_key) is required")
     if len(request_key) > 128:
         raise HTTPException(status_code=422, detail="request_key must be at most 128 characters")
-    
+
     # Call the PostgreSQL function via raw SQL (function is PG-only)
     # For SQLite (tests), we implement the logic in Python
     from sqlalchemy import text
-    
+
     is_pg = db.bind.dialect.name == "postgresql"
-    
+
     if is_pg:
-        # Use the atomic v2 function
+        # psycopg2 does not adapt a python dict to jsonb automatically; bind JSON text
+        # and cast explicitly so the transactional v2 function runs atomically on PG.
         result = db.execute(
-            text("SELECT nanjil_extend_collection_v2(:p)"),
-            {"p": {
+            text("SELECT nanjil_extend_collection_v2(CAST(:p AS jsonb))"),
+            {"p": json.dumps({
                 "org_id": org_id,
                 "rfq_id": rfq_ref,
                 "extension_minutes": ext_minutes,
                 "request_key": request_key,
                 "actor_user_id": "",  # API key auth, no user context
-            }}
+            })}
         ).scalar()
-        import json
         result = json.loads(result) if isinstance(result, str) else result
         # Commit the extension atomically before any best-effort side effects.
         db.commit()
     else:
         # SQLite fallback for tests - implement the logic in Python
         result = _extend_collection_sqlite(db, org_id, rfq_ref, ext_minutes, request_key)
-    
+
     outcome = result.get("outcome")
-    is_replay = result.get("replay", False)
-    
+    is_replay = bool(result.get("replay", False))
+
     if outcome == "not_found":
         raise HTTPException(status_code=404, detail="RFQ not found")
     elif outcome == "invalid_status":
@@ -1601,9 +1678,40 @@ def extend_rfq_collection(
         raise HTTPException(status_code=409, detail="Request key already used for a different RFQ or organization")
     elif outcome != "extended":
         raise HTTPException(status_code=500, detail=f"Unexpected outcome: {outcome}")
-    
+
     rfq = db.query(RFQ).filter(RFQ.org_id == org_id, or_(RFQ.id == rfq_ref, RFQ.rfq_number == rfq_ref)).first()
     req_obj = db.query(Requirement).filter(Requirement.id == rfq.requirement_id).first() if rfq else None
+    result_generation = int(result.get("generation") or (rfq.collection_generation if rfq else 1) or 1)
+    current_generation = int(getattr(rfq, "collection_generation", 1) or 1) if rfq else 1
+
+    # Replays must return the ORIGINAL outcome snapshot even if later extensions or
+    # lifecycle transitions happened after the original key was committed.
+    if rfq and is_replay:
+        history_row = (
+            db.query(RFQCollectionExtension)
+            .filter(RFQCollectionExtension.request_key == request_key)
+            .first()
+        )
+        if history_row:
+            result["previous_deadline"] = _digest_iso_dt(history_row.previous_deadline)
+            result["collection_deadline"] = _digest_iso_dt(history_row.new_deadline)
+            original_count = (
+                db.query(RFQCollectionExtension)
+                .filter(
+                    RFQCollectionExtension.rfq_id == rfq.id,
+                    RFQCollectionExtension.generation <= history_row.generation,
+                )
+                .count()
+            )
+            result["collection_extended_count"] = original_count or result.get("collection_extended_count") or 0
+
+    stored_minutes = _stored_extension_minutes(db, rfq.id, request_key, ext_minutes) if rfq else ext_minutes
+
+    # Cancel any in-flight old-generation digest jobs that survived the DB function
+    # (the PG transaction cancels pending rows; claimed/processing rows are cancelled
+    # here and the dispatcher also rejects superseded checkpoints before emission).
+    if rfq and not is_replay:
+        _cancel_superseded_digest_jobs(db, rfq.id, result_generation)
 
     # Persist/reconcile the 4 digest checkpoints + scheduled jobs for the committed generation.
     scheduled = _ensure_collection_digest_schedule(
@@ -1611,12 +1719,14 @@ def extend_rfq_collection(
         org_id=org_id,
         integration_id=getattr(intg, "id", None),
         rfq=rfq,
-        generation=int(result.get("generation") or (rfq.collection_generation if rfq else 1) or 1),
+        generation=result_generation,
         collection_deadline=result.get("collection_deadline"),
     )
 
-    # Emit rfq.collection_extended event only on first extension (not replay). Stable event id prevents duplicates.
-    if rfq and not is_replay:
+    # Emit rfq.collection_extended with a deterministic bounded event id. Runs on
+    # replay too so a crash between extension commit and outbox persistence is
+    # repaired idempotently (existing matching delivery rows are reused).
+    if rfq:
         emit_integration_event_best_effort(
             db,
             org_id=org_id,
@@ -1625,33 +1735,45 @@ def extend_rfq_collection(
             entity_id=rfq.id,
             rfq=rfq,
             req_obj=req_obj,
-            event_id=f"evt_rfq_extended_{rfq.id}_g{int(result.get('generation') or 1)}_{request_key}",
+            event_id=_collection_extended_event_id(org_id, rfq.id, result_generation, request_key),
             extra_data={
-                "extension_minutes": ext_minutes,
+                "extension_minutes": stored_minutes,
                 "request_key": request_key,
-                "generation": result.get("generation"),
+                "generation": result_generation,
+                "collection_generation": result_generation,
+                "previous_deadline": result.get("previous_deadline"),
                 "collection_deadline": result.get("collection_deadline"),
+                "new_deadline": result.get("collection_deadline"),
                 "collection_original_deadline": result.get("collection_original_deadline"),
+                "original_deadline": result.get("collection_original_deadline"),
                 "collection_extended_count": result.get("collection_extended_count"),
+                "extension_count": result.get("collection_extended_count"),
+                "rfq_reference": result.get("rfq_number") or rfq.id,
                 "replay": False,
             },
         )
-        # Schedule new comparison window for the extended deadline (legacy comparison summary job).
-        schedule_comparison_window_if_configured(db, org_id=org_id, rfq=rfq)
-    
+        if not is_replay or result_generation == current_generation:
+            schedule_comparison_window_if_configured(db, org_id=org_id, rfq=rfq)
+
     # Return the extension result
     response = {
+        "outcome": "extended",
+        "request_key": request_key,
         "rfq_id": result["rfq_id"],
         "rfq_number": result["rfq_number"],
         "status": result["status"],
+        "status_value": result["status"],
+        "previous_deadline": result.get("previous_deadline"),
         "collection_deadline": result["collection_deadline"],
         "collection_original_deadline": result["collection_original_deadline"],
         "collection_extended_count": result["collection_extended_count"],
-        "generation": result["generation"],
-        "replay": result.get("replay", False),
+        "extension_count": result["collection_extended_count"],
+        "extension_minutes": stored_minutes,
+        "generation": result_generation,
+        "replay": is_replay,
         "scheduled_checkpoints": scheduled,
     }
-    
+
     return response
 
 
@@ -1701,6 +1823,58 @@ def _ensure_collection_digest_schedule(
     """
     if rfq is None:
         return []
+    # Lock and re-read the RFQ generation so a concurrent extension cannot commit a
+    # newer generation while this worker is still scheduling stale old-generation work.
+    try:
+        db.refresh(rfq, with_for_update=True)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        rfq = db.query(RFQ).filter(RFQ.id == rfq.id).first()
+        if rfq is None:
+            return []
+    try:
+        current_generation = int(getattr(rfq, "collection_generation", 1) or 1)
+    except Exception:
+        current_generation = 1
+    generation = int(generation or current_generation)
+    if generation != current_generation:
+        # Reconcile only the current collection generation. Historical generations are
+        # terminal (superseded) and must never be resurrected by a replay/repair call.
+        rows = (
+            db.query(RFQDigestCheckpoint)
+            .filter(
+                RFQDigestCheckpoint.rfq_id == rfq.id,
+                RFQDigestCheckpoint.generation == generation,
+            )
+            .order_by(RFQDigestCheckpoint.sequence.asc())
+            .all()
+        )
+        out = []
+        for cp in rows:
+            job = (
+                db.query(WebhookScheduledJob)
+                .filter(WebhookScheduledJob.id == cp.job_id)
+                .first()
+                if cp.job_id
+                else None
+            )
+            out.append({
+                "stage": cp.stage,
+                "generation": generation,
+                "checkpoint_id": cp.id,
+                "event_id": cp.event_id,
+                "job_id": cp.job_id,
+                "scheduled_for": (
+                    job.scheduled_for.isoformat() if job and job.scheduled_for
+                    else (cp.scheduled_for.isoformat() if cp.scheduled_for else None)
+                ),
+                "status": job.status if job else cp.status,
+                "deduped": True,
+            })
+        return out
     if isinstance(collection_deadline, str):
         try:
             collection_deadline = datetime.fromisoformat(collection_deadline.replace("Z", "+00:00"))
@@ -1712,7 +1886,7 @@ def _ensure_collection_digest_schedule(
 
     for item in plan:
         stage = item["stage"]
-        job_id = f"whj_digest_{rfq.id}_g{generation}_{stage}"
+        job_id = _digest_deterministic_job_id(rfq.id, generation, stage)
         event_id = f"evt_digest_{rfq.id}_g{generation}_{stage}"
 
         cp = (
@@ -1763,16 +1937,19 @@ def _ensure_collection_digest_schedule(
             if cp.integration_id is None and integration_id:
                 cp.integration_id = integration_id
 
-        # Ensure scheduled job exists (deterministic id). Never resurrect delivered/cancelled old work.
-        job = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.id == (cp.job_id if cp else job_id)).first()
-        if job is None:
+        # Ensure scheduled job exists (deterministic id). Never resurrect delivered/cancelled/superseded work.
+        effective_job_id = cp.job_id if cp and cp.job_id else job_id
+        job = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.id == effective_job_id).first()
+        cp_status = str((cp.status if cp else None) or "scheduled").lower()
+        terminal_cp = cp_status in ("delivered", "superseded", "cancelled")
+        if job is None and not terminal_cp and cp_status in ("scheduled", "failed"):
             job = WebhookScheduledJob(
-                id=(cp.job_id if cp and cp.job_id else job_id),
+                id=effective_job_id,
                 org_id=org_id,
                 integration_id=integration_id or (cp.integration_id if cp else None) or "",
                 rfq_id=rfq.id,
                 event_type="rfq.comparison_ready",
-                scheduled_for=item["scheduled_for"],
+                scheduled_for=(cp.scheduled_for if cp and cp.scheduled_for else item["scheduled_for"]),
                 status="pending",
             )
             # integration_id is non-nullable in model; fall back to RFQ's org integration lookup not available here.
@@ -1783,21 +1960,24 @@ def _ensure_collection_digest_schedule(
                     db.flush()
                 except IntegrityError:
                     db.rollback()
-                    job = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.id == job.id).first()
+                    job = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.id == effective_job_id).first()
             else:
                 job = None
-        else:
-            # Do not touch dispatched/cancelled/delivered-history jobs; only reconcile missing schedule on pending.
+        elif job is not None:
+            # Do not touch dispatched/cancelled/failed-history jobs; only reconcile missing schedule on pending.
             if job.status == "pending" and job.scheduled_for is None:
-                job.scheduled_for = item["scheduled_for"]
+                job.scheduled_for = (cp.scheduled_for if cp and cp.scheduled_for else item["scheduled_for"])
 
         scheduled.append({
             "stage": stage,
             "generation": generation,
             "checkpoint_id": getattr(cp, "id", None),
             "event_id": getattr(cp, "event_id", event_id),
-            "job_id": getattr(cp, "job_id", job_id),
-            "scheduled_for": (job.scheduled_for.isoformat() if job and job.scheduled_for else item["scheduled_for"].isoformat()),
+            "job_id": effective_job_id,
+            "scheduled_for": (
+                job.scheduled_for.isoformat() if job and job.scheduled_for
+                else ((cp.scheduled_for.isoformat() if cp and cp.scheduled_for else item["scheduled_for"].isoformat()))
+            ),
             "status": (job.status if job else (cp.status if cp else "scheduled")),
         })
 
@@ -1842,21 +2022,26 @@ def _extend_collection_sqlite(db: Session, org_id: str, rfq_ref: str, ext_minute
     
     if not rfq:
         return {"outcome": "not_found"}
-    
-    if (rfq.status or "").lower() in ("awarded", "cancelled", "closed"):
-        return {"outcome": "invalid_status", "status": rfq.status, "rfq_id": rfq.id, "rfq_number": rfq.rfq_number}
-    
-    # Check idempotency replay
+
+    # Check idempotency replay BEFORE lifecycle status so a retry of an already
+    # committed extension still returns its original outcome after the RFQ moves on.
     existing = (
         db.query(RFQCollectionExtension)
         .filter(RFQCollectionExtension.request_key == request_key)
         .with_for_update()
         .first()
     )
-    
+
     if existing:
         if existing.org_id == org_id and existing.rfq_id == rfq.id:
-            # Same key, same org+RFQ: return the ORIGINAL persisted result
+            original_count = (
+                db.query(RFQCollectionExtension)
+                .filter(
+                    RFQCollectionExtension.rfq_id == rfq.id,
+                    RFQCollectionExtension.generation <= existing.generation,
+                )
+                .count()
+            )
             return {
                 "outcome": "extended",
                 "replay": True,
@@ -1867,12 +2052,15 @@ def _extend_collection_sqlite(db: Session, org_id: str, rfq_ref: str, ext_minute
                 "previous_deadline": existing.previous_deadline.isoformat() if existing.previous_deadline else None,
                 "collection_deadline": existing.new_deadline.isoformat() if existing.new_deadline else None,
                 "collection_original_deadline": rfq.collection_original_deadline.isoformat() if rfq.collection_original_deadline else existing.previous_deadline.isoformat() if existing.previous_deadline else None,
-                "collection_extended_count": rfq.collection_extended_count or 0,
+                "collection_extended_count": original_count,
                 "generation": existing.generation,
             }
         # Key was already used for a different RFQ/org
         return {"outcome": "request_key_conflict"}
-    
+
+    if (rfq.status or "").lower() in ("awarded", "cancelled", "closed"):
+        return {"outcome": "invalid_status", "status": rfq.status, "rfq_id": rfq.id, "rfq_number": rfq.rfq_number}
+
     now = datetime.now(timezone.utc)
     
     def _ensure_tz(dt):
@@ -1947,11 +2135,23 @@ def _extend_collection_sqlite(db: Session, org_id: str, rfq_ref: str, ext_minute
         RFQDigestCheckpoint.status.in_(["scheduled", "claimed", "processing", "failed"])
     ).update({"status": "superseded", "updated_at": now}, synchronize_session=False)
     
-    # Cancel pending scheduled jobs
-    db.query(WebhookScheduledJob).filter(
-        WebhookScheduledJob.rfq_id == rfq.id,
-        WebhookScheduledJob.status == "pending"
-    ).update({"status": "cancelled", "updated_at": now}, synchronize_session=False)
+    # Cancel pending + claimed/processing old-generation digest jobs that have not
+    # completed (delivered/dispatched history is preserved).
+    old_jobs = db.query(WebhookScheduledJob).filter(WebhookScheduledJob.rfq_id == rfq.id).all()
+    import re
+    for old_job in old_jobs:
+        jid = str(old_job.id or "")
+        if old_job.status == "pending" or (
+            old_job.status == "processing" and jid.startswith("whj_digest_")
+        ):
+            match = re.search(r"_g(\d+)_(?:15|30|45|final)$", jid)
+            if old_job.status == "pending" or (match and int(match.group(1)) < new_gen):
+                old_job.status = "cancelled"
+                old_job.updated_at = now
+                old_job.claim_id = None
+                old_job.locked_by = None
+                old_job.locked_at = None
+                old_job.lease_expires_at = None
     
     # Audit log
     audit_id = "aud_" + secrets.token_hex(12)
@@ -1978,8 +2178,44 @@ def _extend_collection_sqlite(db: Session, org_id: str, rfq_ref: str, ext_minute
     )
     db.add(audit)
     
-    db.commit()
-    
+    from sqlalchemy.exc import IntegrityError as _IntegrityError
+    try:
+        db.commit()
+    except _IntegrityError:
+        # Concurrent duplicate request_key: another transaction won the extension.
+        db.rollback()
+        existing = (
+            db.query(RFQCollectionExtension)
+            .filter(RFQCollectionExtension.request_key == request_key)
+            .first()
+        )
+        if existing and existing.org_id == org_id and existing.rfq_id == rfq.id:
+            original_count = (
+                db.query(RFQCollectionExtension)
+                .filter(
+                    RFQCollectionExtension.rfq_id == rfq.id,
+                    RFQCollectionExtension.generation <= existing.generation,
+                )
+                .count()
+            )
+            fresh_rfq = db.query(RFQ).filter(RFQ.id == rfq.id).first() or rfq
+            return {
+                "outcome": "extended",
+                "replay": True,
+                "request_key": request_key,
+                "rfq_id": fresh_rfq.id,
+                "rfq_number": fresh_rfq.rfq_number,
+                "status": fresh_rfq.status,
+                "previous_deadline": existing.previous_deadline.isoformat() if existing.previous_deadline else None,
+                "collection_deadline": existing.new_deadline.isoformat() if existing.new_deadline else None,
+                "collection_original_deadline": fresh_rfq.collection_original_deadline.isoformat() if fresh_rfq.collection_original_deadline else None,
+                "collection_extended_count": original_count,
+                "generation": existing.generation,
+            }
+        if existing:
+            return {"outcome": "request_key_conflict"}
+        raise
+
     return {
         "outcome": "extended",
         "replay": False,

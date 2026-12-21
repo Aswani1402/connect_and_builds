@@ -514,10 +514,33 @@ function normalizeUnitForComparison(unit: any) {
 const DIGEST_JOB_EVENT_PREFIX = "evt_job_whj_digest_";
 const DIGEST_JOB_ID_FROM_EVENT_PREFIX = "evt_job_";
 
+function stableDeliveryEventId(logicalEventId: string, endpointId: string): string {
+  const logical = String(logicalEventId || "");
+  const endpoint = String(endpointId || "");
+  const full = `${logical}:${endpoint}`;
+  if (full.length <= 64) return full;
+  const endpointHash = crypto.createHash("sha256").update(endpoint, "utf8").digest("hex");
+  for (const take of [12, 8, 7, 6]) {
+    const candidate = `${logical}:${endpointHash.slice(0, take)}`;
+    if (candidate.length <= 64) return candidate;
+  }
+  return `evt_${crypto.createHash("sha256").update(full, "utf8").digest("hex").slice(0, 40)}`;
+}
+
+function collectionExtendedEventId(orgId: string, rfqId: string, generation: number, requestKey: string): string {
+  const digest = crypto
+    .createHash("sha256")
+    .update(`${orgId}|${rfqId}|${generation}|${requestKey}`, "utf8")
+    .digest("hex")
+    .slice(0, 24);
+  return `evt_rfq_ext_${digest}`;
+}
+
 function parseDigestJobIdFromEventId(eventId: any): string | null {
   const id = String(eventId || "");
   if (!id.startsWith(DIGEST_JOB_EVENT_PREFIX)) return null;
-  const jobId = id.slice(DIGEST_JOB_ID_FROM_EVENT_PREFIX.length);
+  let jobId = id.slice(DIGEST_JOB_ID_FROM_EVENT_PREFIX.length);
+  jobId = jobId.split(":")[0];
   return jobId.startsWith("whj_digest_") ? jobId : null;
 }
 
@@ -871,6 +894,7 @@ export async function emitIntegrationEvent(opts: {
       `select * from integrations where org_id = $1 and is_enabled = true`,
       [opts.orgId]
     );
+    const targets: Array<{ intg: any; ep: any; deliveredEventName: string }> = [];
     for (const intg of integrations) {
       const endpoints = await sql<any>(
         `select * from webhook_endpoints where integration_id = $1 and is_enabled = true`,
@@ -890,10 +914,17 @@ export async function emitIntegrationEvent(opts: {
         if (!isTestEvent && !deliveredEventName) {
           continue;
         }
-
-        const evtId = opts.eventId || `evt_${crypto.randomBytes(12).toString("hex")}`;
+        targets.push({ intg, ep, deliveredEventName });
+      }
+    }
+    for (const { intg, ep, deliveredEventName } of targets) {
+        const evtId = opts.eventId
+          ? targets.length > 1
+            ? stableDeliveryEventId(opts.eventId, String(ep.id))
+            : opts.eventId
+          : `evt_${crypto.randomBytes(12).toString("hex")}`;
         const body: Record<string, any> = {
-          event: deliveredEventName || opts.eventType,
+          event: deliveredEventName,
           event_id: evtId,
           timestamp: new Date().toISOString(),
         };
@@ -1081,7 +1112,6 @@ export async function emitIntegrationEvent(opts: {
           await attemptDelivery(deliv, ep);
           deliveryIds.push(deliv.id);
         }
-      }
     }
   return deliveryIds;
 }
@@ -1207,6 +1237,31 @@ export async function dispatchDueComparisonJobs(
   );
   const dispatched: any[] = [];
   for (const job of jobs) {
+    if (String(job.id || "").startsWith("whj_digest_")) {
+      const cp = await sqlOne<any>(
+        `select status, generation from rfq_digest_checkpoints where job_id = $1 limit 1`,
+        [job.id]
+      );
+      const rfqGenRow = await sqlOne<any>(
+        `select collection_generation from rfqs where id = $1 limit 1`,
+        [job.rfq_id]
+      );
+      const cpStatus = String(cp?.status || "").toLowerCase();
+      const rfqGen = Math.max(1, Math.trunc(num(rfqGenRow?.collection_generation) || 1));
+      const staleDigest =
+        !cp ||
+        ["delivered", "superseded", "cancelled"].includes(cpStatus) ||
+        Math.max(1, Math.trunc(num(cp.generation) || 1)) !== rfqGen;
+      if (staleDigest) {
+        await sqlOne<any>(
+          `update webhook_scheduled_jobs
+             set status = 'cancelled', updated_at = now()
+           where id = $1 and status = 'pending' returning *`,
+          [job.id]
+        ).catch(() => null);
+        continue;
+      }
+    }
     // Claim-first: only the worker that flips pending -> dispatched emits the event.
     const claimed = await sqlOne<any>(
       `update webhook_scheduled_jobs
@@ -2480,6 +2535,34 @@ export async function scheduleCollectionDigestCheckpoints(opts: {
   const schedule = computeDigestSchedule(opts.collectionDeadline);
   const scheduled: any[] = [];
 
+  const rfqRow = await sqlOne<any>(
+    `select collection_generation from rfqs where id = $1`,
+    [opts.rfqId]
+  );
+  const currentGeneration = Math.max(1, Math.trunc(num(rfqRow?.collection_generation) || 1));
+  if (rfqRow && generation !== currentGeneration) {
+    const existingRows = await sql<any>(
+      `select id, stage, generation, status, scheduled_for, event_id, job_id from rfq_digest_checkpoints
+       where rfq_id = $1 and generation = $2 order by sequence asc`,
+      [opts.rfqId, generation]
+    );
+    for (const cp of existingRows || []) {
+      const jobId = String(cp.job_id || digestStageJobRequestId(opts.rfqId, generation, cp.stage));
+      const existingJob = await sqlOne<any>(`select * from webhook_scheduled_jobs where id = $1`, [jobId]);
+      scheduled.push({
+        stage: cp.stage,
+        generation: Number(cp.generation || generation),
+        checkpoint_id: cp.id || null,
+        event_id: String(cp.event_id || digestStageEventId(opts.rfqId, generation, cp.stage)),
+        job_id: jobId,
+        scheduled_for: iso(existingJob?.scheduled_for) || iso(cp.scheduled_for),
+        status: existingJob?.status || cp.status || "scheduled",
+        deduped: true,
+      });
+    }
+    return scheduled;
+  }
+
   for (const item of schedule) {
     const eventId = digestStageEventId(opts.rfqId, generation, item.stage);
     const jobId = digestStageJobRequestId(opts.rfqId, generation, item.stage);
@@ -2499,22 +2582,28 @@ export async function scheduleCollectionDigestCheckpoints(opts: {
     );
     const effectiveJobId = String(existingCheckpoint?.job_id || jobId);
     const effectiveEventId = String(existingCheckpoint?.event_id || eventId);
+    const cpStatus = String(existingCheckpoint?.status || "scheduled").toLowerCase();
+    const terminalCheckpoint = cpStatus === "delivered" || cpStatus === "superseded" || cpStatus === "cancelled";
 
-    const job = await sqlOne<any>(
-      `insert into webhook_scheduled_jobs
-        (id, org_id, integration_id, rfq_id, event_type, scheduled_for, status, created_at, updated_at)
-       values ($1,$2,$3,$4,'rfq.comparison_ready',$5::timestamptz,'pending',now(),now())
-       on conflict (id) do nothing
-       returning *`,
-      [effectiveJobId, opts.orgId, opts.integrationId, opts.rfqId, item.scheduledFor]
-    );
-    const existingJob = job || await sqlOne<any>(`select * from webhook_scheduled_jobs where id = $1`, [effectiveJobId]);
-
-    if (existingCheckpoint && !existingCheckpoint.job_id) {
-      await sqlOne<any>(
-        `update rfq_digest_checkpoints set job_id = $1, event_id = coalesce(event_id, $2), updated_at = now() where id = $3 returning id`,
-        [effectiveJobId, effectiveEventId, existingCheckpoint.id]
-      ).catch(() => undefined);
+    let existingJob: any = null;
+    if (!terminalCheckpoint) {
+      const job = await sqlOne<any>(
+        `insert into webhook_scheduled_jobs
+          (id, org_id, integration_id, rfq_id, event_type, scheduled_for, status, created_at, updated_at)
+         values ($1,$2,$3,$4,'rfq.comparison_ready',$5::timestamptz,'pending',now(),now())
+         on conflict (id) do nothing
+         returning *`,
+        [effectiveJobId, opts.orgId, opts.integrationId, opts.rfqId, item.scheduledFor]
+      );
+      existingJob = job || await sqlOne<any>(`select * from webhook_scheduled_jobs where id = $1`, [effectiveJobId]);
+      if (existingCheckpoint && !existingCheckpoint.job_id) {
+        await sqlOne<any>(
+          `update rfq_digest_checkpoints set job_id = $1, event_id = coalesce(event_id, $2), updated_at = now() where id = $3 returning id`,
+          [effectiveJobId, effectiveEventId, existingCheckpoint.id]
+        ).catch(() => undefined);
+      }
+    } else {
+      existingJob = await sqlOne<any>(`select * from webhook_scheduled_jobs where id = $1`, [effectiveJobId]).catch(() => null);
     }
 
     scheduled.push({
@@ -2524,7 +2613,7 @@ export async function scheduleCollectionDigestCheckpoints(opts: {
       event_id: effectiveEventId,
       job_id: effectiveJobId,
       scheduled_for: iso(existingJob?.scheduled_for) || item.scheduledFor,
-      status: existingJob?.status || (existingCheckpoint?.status ?? "scheduled"),
+      status: existingJob?.status || existingCheckpoint?.status || "scheduled",
       deduped: !checkpoint,
     });
   }
@@ -2574,69 +2663,85 @@ export async function handleExtendCollection(req: NextRequest, rfqRef: string, b
     return errResp(500, "Unexpected extension result.");
   }
 
+  if (result.replay) {
+    try {
+      const hist = await sqlOne<any>(
+        `select * from rfq_collection_extensions where request_key = $1 limit 1`,
+        [requestKey]
+      );
+      if (hist) {
+        result.previous_deadline = hist.previous_deadline;
+        result.collection_deadline = hist.new_deadline;
+        result.generation = Number(hist.generation || result.generation || 1);
+        const cnt = await sqlOne<any>(
+          `select count(*)::int as c from rfq_collection_extensions where rfq_id = $1 and generation <= $2`,
+          [String(result.rfq_id), Number(result.generation || 1)]
+        );
+        result.collection_extended_count = Number(cnt?.c ?? result.collection_extended_count ?? 0);
+      }
+    } catch {
+      // Keep the database function result if history normalization is unavailable.
+    }
+  } else {
+    try {
+      await sql(
+        `update webhook_scheduled_jobs
+            set status = 'cancelled', updated_at = now()
+          where rfq_id = $1 and status in ('pending', 'processing')
+            and id like 'whj_digest_%' and id not like $2`,
+        [String(result.rfq_id), `%_g${Number(result.generation || 1)}_%`]
+      );
+    } catch {
+      // Superseding old digest jobs is best-effort; dispatch also guards on generation.
+    }
+  }
+
+  let storedMinutes = extensionMinutes;
+  try {
+    const auditRows = await sql<any>(
+      `select details from audit_logs
+        where org_id = $1 and action = 'RFQ_COLLECTION_EXTENDED'
+          and entity_type = 'rfq' and entity_id = $2
+        order by created_at desc limit 50`,
+      [orgId, String(result.rfq_id)]
+    );
+    for (const auditRow of auditRows || []) {
+      let details: any = auditRow?.details;
+      if (typeof details === "string") {
+        try { details = JSON.parse(details); } catch { details = null; }
+      }
+      if (details && details.request_key === requestKey) {
+        const parsedMinutes = Number(details.extension_minutes);
+        if (Number.isFinite(parsedMinutes) && parsedMinutes > 0) {
+          storedMinutes = Math.trunc(parsedMinutes);
+          break;
+        }
+      }
+    }
+  } catch {
+    // Fall back to the request minutes when the audit payload is unavailable.
+  }
+
   const rfq = await sqlOne<any>(`select * from rfqs where id = $1 and org_id = $2`, [String(result.rfq_id), orgId]);
   const reqRow = rfq?.requirement_id ? await sqlOne<any>(`select * from requirements where id = $1`, [rfq.requirement_id]) : null;
 
+  const generation = Number(result.generation || 1);
   let scheduled: any[] = [];
   let scheduleWarning: string | null = null;
-  if (!result.replay) {
-    try {
-      scheduled = await scheduleCollectionDigestCheckpoints({
-        orgId,
-        integrationId,
-        rfqId: String(result.rfq_id),
-        generation: Number(result.generation || 1),
-        collectionDeadline: result.collection_deadline ? new Date(result.collection_deadline).toISOString() : null,
-      });
-    } catch {
-      scheduleWarning = "Extension persisted but checkpoint scheduling failed; retry the same request with the same Idempotency-Key.";
-    }
-
-    try {
-      await emitIntegrationEventBestEffort({
-        orgId,
-        eventType: "rfq.collection_extended",
-        entityType: "rfq",
-        entityId: String(result.rfq_id),
-        eventId: `evt_rfq_extended_${result.rfq_id}_g${result.generation}_${requestKey}`,
-        rfq: rfq || { id: result.rfq_id, rfq_number: result.rfq_number, org_id: orgId, status: result.status },
-        reqRow,
-        extraData: {
-          rfq_reference: result.rfq_number || result.rfq_id,
-          previous_deadline: result.previous_deadline ? new Date(result.previous_deadline).toISOString() : null,
-          new_deadline: result.collection_deadline ? new Date(result.collection_deadline).toISOString() : null,
-          original_deadline: result.collection_original_deadline ? new Date(result.collection_original_deadline).toISOString() : null,
-          extension_count: Number(result.collection_extended_count || 0),
-          collection_generation: Number(result.generation || 1),
-          request_key: requestKey,
-        },
-      });
-    } catch {
-      // Extension committed; event is best-effort and deduped by stable eventId.
-    }
-  } else {
-    // Replay of an already-committed extension. The v2 DB function made this an
-    // idempotent replay: no deadline extension, no new extension history row, and
-    // no rfq.collection_extended event (emission is first-extension only above).
-    // Reconcile any checkpoints/jobs lost to a partial insert/crash for the ORIGINAL
-    // committed generation. The helper is generation-scoped and idempotent: it uses
-    // ON CONFLICT DO NOTHING and never resets delivered/cancelled/superseded rows,
-    // so old-generation or already-cancelled work is never recreated.
-    try {
-      scheduled = await scheduleCollectionDigestCheckpoints({
-        orgId,
-        integrationId,
-        rfqId: String(result.rfq_id),
-        generation: Number(result.generation || 1),
-        collectionDeadline: result.collection_deadline ? new Date(result.collection_deadline).toISOString() : null,
-      });
-      scheduled = (scheduled || []).map((r: any) => ({ ...r, deduped: true }));
-    } catch {
-      // Reconciliation is best-effort on replay; fall back to whatever is persisted.
+  try {
+    scheduled = await scheduleCollectionDigestCheckpoints({
+      orgId,
+      integrationId,
+      rfqId: String(result.rfq_id),
+      generation,
+      collectionDeadline: result.collection_deadline ? new Date(result.collection_deadline).toISOString() : null,
+    });
+  } catch {
+    if (result.replay) {
       try {
         const rows = await sql<any>(
           `select stage,generation,event_id,job_id,scheduled_for,status from rfq_digest_checkpoints where rfq_id = $1 and generation = $2 order by sequence asc`,
-          [String(result.rfq_id), Number(result.generation || 1)]
+          [String(result.rfq_id), generation]
         );
         scheduled = (rows || []).map((r: any) => ({
           stage: r.stage, generation: Number(r.generation || 1), event_id: r.event_id, job_id: r.job_id,
@@ -2645,21 +2750,63 @@ export async function handleExtendCollection(req: NextRequest, rfqRef: string, b
       } catch {
         scheduled = [];
       }
+    } else {
+      scheduleWarning = "Extension persisted but checkpoint scheduling failed; retry the same request with the same Idempotency-Key.";
     }
+  }
+  if (result.replay) {
+    scheduled = (scheduled || []).map((r: any) => ({ ...r, deduped: true }));
+  }
+
+  const previousDeadlineIso = result.previous_deadline ? new Date(result.previous_deadline).toISOString() : null;
+  const collectionDeadlineIso = result.collection_deadline ? new Date(result.collection_deadline).toISOString() : null;
+  const originalDeadlineIso = result.collection_original_deadline ? new Date(result.collection_original_deadline).toISOString() : null;
+  const extendedCount = Number(result.collection_extended_count || 0);
+
+  try {
+    await emitIntegrationEventBestEffort({
+      orgId,
+      eventType: "rfq.collection_extended",
+      entityType: "rfq",
+      entityId: String(result.rfq_id),
+      eventId: collectionExtendedEventId(orgId, String(result.rfq_id), generation, requestKey),
+      rfq: rfq || { id: result.rfq_id, rfq_number: result.rfq_number, org_id: orgId, status: result.status },
+      reqRow,
+      extraData: {
+        extension_minutes: storedMinutes,
+        request_key: requestKey,
+        generation,
+        collection_generation: generation,
+        rfq_reference: result.rfq_number || result.rfq_id,
+        previous_deadline: previousDeadlineIso,
+        collection_deadline: collectionDeadlineIso,
+        new_deadline: collectionDeadlineIso,
+        collection_original_deadline: originalDeadlineIso,
+        original_deadline: originalDeadlineIso,
+        collection_extended_count: extendedCount,
+        extension_count: extendedCount,
+        replay: false,
+      },
+    });
+  } catch {
+    // Extension committed; event is best-effort and deduped by stable eventId.
   }
 
   return j({
     status: "success",
     outcome: "extended",
     replay: Boolean(result.replay),
+    request_key: requestKey,
     rfq_id: result.rfq_id,
     rfq_number: result.rfq_number,
     status_value: result.status,
-    previous_deadline: result.previous_deadline ? new Date(result.previous_deadline).toISOString() : null,
-    collection_deadline: result.collection_deadline ? new Date(result.collection_deadline).toISOString() : null,
-    collection_original_deadline: result.collection_original_deadline ? new Date(result.collection_original_deadline).toISOString() : null,
-    extension_count: Number(result.collection_extended_count || 0),
-    generation: Number(result.generation || 1),
+    previous_deadline: previousDeadlineIso,
+    collection_deadline: collectionDeadlineIso,
+    collection_original_deadline: originalDeadlineIso,
+    collection_extended_count: extendedCount,
+    extension_count: extendedCount,
+    extension_minutes: storedMinutes,
+    generation,
     scheduled_checkpoints: scheduled,
     ...(scheduleWarning ? { warning: scheduleWarning } : {}),
   });

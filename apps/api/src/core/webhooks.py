@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 import urllib.error
@@ -24,6 +25,7 @@ from packages.db.models import (
     Quote,
     QuoteLineItem,
     RFQ,
+    RFQDigestCheckpoint,
     RFQVendorInvitation,
     Requirement,
     Vendor,
@@ -644,7 +646,138 @@ def _attempt_delivery(
         delivery.lease_expires_at = None
 
     db.commit()
+    if str(getattr(delivery, "status", "") or "").lower() == "delivered":
+        try:
+            _reconcile_digest_checkpoint_from_delivery(delivery)
+        except Exception:
+            # Delivery is already confirmed/committed; checkpoint repair is retried by recovery.
+            pass
     return delivery
+
+
+def stable_delivery_event_id(logical_event_id: str, endpoint_id: str) -> str:
+    """Unique per-endpoint outbox event id that always fits event_id(String(64)).
+
+    Deterministic for retries/replays. Uses the legacy ``logical:endpoint`` form when
+    it fits, otherwise a deterministic 12-hex endpoint suffix, then a bounded digest.
+    """
+    logical_event_id = str(logical_event_id)
+    endpoint_id = str(endpoint_id)
+    full = f"{logical_event_id}:{endpoint_id}"
+    if len(full) <= 64:
+        return full
+    endpoint_hash = hashlib.sha256(endpoint_id.encode("utf-8")).hexdigest()
+    for take in (12, 8, 7, 6):
+        candidate = f"{logical_event_id}:{endpoint_hash[:take]}"
+        if len(candidate) <= 64:
+            return candidate
+    return "evt_" + hashlib.sha256(full.encode("utf-8")).hexdigest()[:40]
+
+
+def _reconcile_digest_checkpoint_from_delivery(delivery: WebhookDelivery, session=None) -> bool:
+    """Advance a digest checkpoint only after its outbox delivery is confirmed delivered."""
+    if str(getattr(delivery, "status", "") or "").lower() != "delivered":
+        return False
+    # Strip the optional per-endpoint suffix (logical[:endpoint-or-hash]).
+    logical = str(getattr(delivery, "event_id", "") or "").split(":", 1)[0]
+    if not logical.startswith("evt_job_whj_digest_"):
+        return False
+    job_id = logical[len("evt_job_"):]
+    match = re.search(r"_g(\d+)_(?:15|30|45|final)$", job_id)
+    event_generation = int(match.group(1)) if match else None
+    if event_generation is None:
+        return False
+
+    own_session = session is None
+    if own_session:
+        from packages.db.session import SessionLocal
+
+        s = SessionLocal()
+    else:
+        s = session
+    try:
+        cp = s.query(RFQDigestCheckpoint).filter(RFQDigestCheckpoint.job_id == job_id).first()
+        if cp is None:
+            return False
+        status = str(cp.status or "").lower()
+        if status in ("delivered", "superseded", "cancelled") or cp.delivered_at is not None:
+            return False
+        rfq = s.query(RFQ).filter(RFQ.id == cp.rfq_id).first()
+        if rfq is None:
+            return False
+        rfq_generation = int(getattr(rfq, "collection_generation", 1) or 1)
+        cp_generation = int(cp.generation or 0)
+        if cp_generation != event_generation or cp_generation != rfq_generation:
+            return False
+        now = datetime.now(timezone.utc)
+        updated = (
+            s.query(RFQDigestCheckpoint)
+            .filter(
+                RFQDigestCheckpoint.id == cp.id,
+                RFQDigestCheckpoint.generation == rfq_generation,
+                ~RFQDigestCheckpoint.status.in_(["delivered", "superseded", "cancelled"]),
+            )
+            .update(
+                {
+                    "status": "delivered",
+                    "delivered_at": now,
+                    "updated_at": now,
+                },
+                synchronize_session=False,
+            )
+        )
+        if updated:
+            s.commit()
+            return True
+        s.rollback()
+        return False
+    except Exception:
+        try:
+            s.rollback()
+        except Exception:
+            pass
+        return False
+    finally:
+        if own_session:
+            s.close()
+
+
+def recover_delivered_digest_checkpoints(batch_size: int = 100) -> dict:
+    """Repair delivered digest outbox rows whose checkpoint advance was interrupted."""
+    from packages.db.session import SessionLocal
+
+    limit = max(1, min(int(batch_size or 100), 200))
+    summary = {"scanned": 0, "reconciled": 0, "errors": 0}
+    s = SessionLocal()
+    try:
+        rows = (
+            s.query(WebhookDelivery)
+            .filter(
+                WebhookDelivery.status == "delivered",
+                WebhookDelivery.delivered_at.isnot(None),
+                WebhookDelivery.event_id.like("evt_job_whj_digest_%"),
+            )
+            .order_by(WebhookDelivery.delivered_at.asc())
+            .limit(limit)
+            .all()
+        )
+        for delivery in rows:
+            summary["scanned"] += 1
+            try:
+                saved_id = delivery.id
+                delivery_copy = s.query(WebhookDelivery).filter(WebhookDelivery.id == saved_id).first()
+                if delivery_copy is not None and _reconcile_digest_checkpoint_from_delivery(delivery_copy, session=s):
+                    summary["reconciled"] += 1
+            except Exception:
+                summary["errors"] += 1
+    except Exception:
+        summary["errors"] += 1
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+    return summary
 
 
 def _payload_identity(payload_json: str) -> str:
@@ -730,7 +863,11 @@ def emit_integration_event_best_effort(
                 if event_type != "webhook.test" and event_type not in subscribed:
                     continue
 
-                evt_id = f"{event_id}:{ep.id}" if event_id else f"evt_{secrets.token_hex(12)}"
+                evt_id = (
+                    stable_delivery_event_id(event_id, ep.id)
+                    if event_id
+                    else f"evt_{secrets.token_hex(12)}"
+                )
                 body: Dict[str, Any] = {
                     "event": event_type,
                     "event_id": evt_id,
@@ -841,6 +978,8 @@ def emit_integration_event_best_effort(
             db.rollback()
         except Exception:
             pass
+        if raise_on_error:
+            raise
     return delivery_ids
 
 
@@ -950,6 +1089,39 @@ def dispatch_due_comparison_jobs(
         try:
             rfq = db.query(RFQ).filter(RFQ.id == job_rfq_id).first() if job_rfq_id else None
             req_obj = db.query(Requirement).filter(Requirement.id == rfq.requirement_id).first() if rfq else None
+
+            # Digest jobs must never run for a superseded/terminal checkpoint or an
+            # old collection generation, even if they were already claimed.
+            if str(job_id).startswith("whj_digest_"):
+                cp = (
+                    db.query(RFQDigestCheckpoint)
+                    .filter(RFQDigestCheckpoint.job_id == job_id)
+                    .first()
+                )
+                rfq_generation = int(getattr(rfq, "collection_generation", 1) or 1) if rfq else 0
+                cp_status = str(cp.status or "").lower() if cp else ""
+                if (
+                    cp is None
+                    or rfq is None
+                    or cp_status in ("delivered", "superseded", "cancelled")
+                    or int(cp.generation or 0) != rfq_generation
+                ):
+                    guarded_update_scheduled_job(
+                        db,
+                        job_id,
+                        claim_id=claim_id,
+                        lease_version=lease_version,
+                        values={
+                            "status": "cancelled",
+                            "last_error": "digest_checkpoint_superseded_or_terminal",
+                            "locked_by": None,
+                            "locked_at": None,
+                            "lease_expires_at": None,
+                            "claim_id": None,
+                        },
+                    )
+                    continue
+
             deliv_ids: List[str] = []
             if rfq is not None and job_org_id:
                 deliv_ids = emit_integration_event_best_effort(
@@ -1011,4 +1183,8 @@ def dispatch_due_comparison_jobs(
                 except Exception:
                     pass
             continue
+    try:
+        recover_delivered_digest_checkpoints(batch_size=100)
+    except Exception:
+        pass
     return dispatched
