@@ -41,6 +41,17 @@ export default function BuilderIntegrationDocumentationPage() {
         </p>
       </Section>
 
+      <Section title="API key creation and management">
+        <ul className="list-disc space-y-1 pl-5">
+          <li><strong>API Key Name</strong> (required): a label you choose, for example <code>My ERP Integration</code>. It identifies the key&apos;s purpose.</li>
+          <li><strong>Generated API key</strong> (secret): returned once. The displayed prefix depends on environment configuration (for example <code>nb_test_...</code> or <code>nb_live_...</code>).</li>
+          <li>The key name and secret are different values. The name is metadata; the secret authenticates requests.</li>
+          <li>Each key shows name, masked prefix, created time, last used time, status, and Regenerate/Revoke actions.</li>
+          <li>Multiple named keys can exist for the same builder organisation; revoking one does not revoke others.</li>
+          <li>Regenerating creates a new secret and revokes the previous key immediately. Revoked keys cannot authenticate.</li>
+        </ul>
+      </Section>
+
       <Section title="Inbound endpoints">
         <ul className="space-y-1.5">
           <li><code>POST /integrations/requirements</code> — create a requirement and RFQ from your purchase requirement.</li>
@@ -64,9 +75,9 @@ Content-Type: application/json
 
 {
   "builder_reference": "ER-IND-1042",
-  "project": { "code": "PRJ-001", "name": "Vadasery Complex" },
+  "project": { "code": "PRJ-001", "name": "Site A Project" },
   "title": "Cement and steel indent",
-  "delivery_location": "Vadasery, Nagercoil",
+  "delivery_location": "Project site address",
   "required_by": "2026-12-20",
   "submission_deadline": "2026-12-18",
   "comparison_window_minutes": 30,
@@ -123,7 +134,7 @@ Content-Type: application/json
       </Section>
 
       <Section title="Outbound webhooks">
-        <p>Events: <code>rfq.created</code>, <code>quote.received</code>, <code>rfq.comparison_ready</code>, <code>rfq.completed</code>, <code>purchase_order.created</code>, <code>purchase_order.status_updated</code>, plus the on-demand <code>webhook.test</code>.</p>
+        <p>Supported events: <code>rfq.created</code>, <code>quote.received</code>, <code>quotation.submitted</code>, <code>quotation.revised</code>, <code>rfq.comparison_ready</code>, <code>rfq.comparison.ready</code>, <code>rfq.completed</code>, <code>rfq.collection_extended</code>, <code>purchase_order.created</code>, <code>purchase_order.status_updated</code>, plus on-demand <code>webhook.test</code>. Event availability depends on the workflow action; treat unknown fields as forward-compatible.</p>
         <p>Every delivery is a JSON POST with these headers:</p>
         <ul className="space-y-1">
           <li><code>X-Nanjil-Event</code> — event name</li>

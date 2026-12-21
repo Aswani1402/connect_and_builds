@@ -92,14 +92,24 @@ export default function BuilderIntegrationsPage() {
   const handleGenerateKey = async () => {
     setError(null);
     setNotice(null);
+    const name = keyLabel.trim();
+    if (!name) {
+      setError("API key name is required. Enter a name like 'My ERP Integration' so you can identify this key later.");
+      return;
+    }
+    if (name.length > 100) {
+      setError("API key name must be 100 characters or fewer.");
+      return;
+    }
     try {
       const res: any = await fetchApi("/integrations/api-keys", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ label: keyLabel }),
+        body: JSON.stringify({ label: name }),
       });
       setRevealedApiKey(res.api_key);
-      setNotice("API key generated. Copy it now — it is shown only once.");
+      setKeyLabel("");
+      setNotice(`API key "${name}" generated. Copy the secret now — it is shown only once and cannot be retrieved again.`);
       await loadConfig(token);
     } catch (err: any) {
       setError(err?.message || "Failed to generate an API key.");
@@ -109,13 +119,16 @@ export default function BuilderIntegrationsPage() {
   const handleRegenerateKey = async (keyId: string) => {
     setError(null);
     setNotice(null);
+    if (!window.confirm("Regenerate this API key? A new secret will be generated and the current key will be revoked immediately. Any systems using the old key will stop working.")) {
+      return;
+    }
     try {
       const res: any = await fetchApi(`/integrations/api-keys/${encodeURIComponent(keyId)}/regenerate`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });
       setRevealedApiKey(res.api_key);
-      setNotice("New API key generated. The previous key was revoked immediately.");
+      setNotice("New API key generated. The previous key was revoked immediately. Copy the new secret now — it is shown only once.");
       await loadConfig(token);
     } catch (err: any) {
       setError(err?.message || "Failed to regenerate the API key.");
@@ -452,21 +465,32 @@ export default function BuilderIntegrationsPage() {
           </span>
         </div>
 
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <input
-            type="text"
-            value={keyLabel}
-            onChange={(e) => setKeyLabel(e.target.value)}
-            placeholder="Key label (optional)"
-            className="flex-1 border-2 border-[#2C2624] p-2.5 text-xs font-bold"
-          />
-          <button
-            type="button"
-            onClick={handleGenerateKey}
-            className="border-2 border-[#2C2624] bg-[#B94D24] px-4 py-2.5 text-xs font-black uppercase text-white shadow-[2px_2px_0px_#2C2624]"
-          >
-            Generate API Key
-          </button>
+        <div className="space-y-2">
+          <label htmlFor="api-key-name" className="block text-[10px] font-black uppercase text-[#2C2624]/80">
+            API Key Name <span className="text-[#B94D24]">*</span>
+          </label>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              id="api-key-name"
+              type="text"
+              value={keyLabel}
+              onChange={(e) => setKeyLabel(e.target.value)}
+              placeholder="My ERP Integration"
+              maxLength={100}
+              aria-required="true"
+              className="flex-1 border-2 border-[#2C2624] p-2.5 text-xs font-bold"
+            />
+            <button
+              type="button"
+              onClick={handleGenerateKey}
+              className="border-2 border-[#2C2624] bg-[#B94D24] px-4 py-2.5 text-xs font-black uppercase text-white shadow-[2px_2px_0px_#2C2624]"
+            >
+              Generate API Key
+            </button>
+          </div>
+          <p className="text-[10px] font-bold text-[#2C2624]/60">
+            Give this key a name that identifies its purpose (for example, “My ERP Integration”). The name is stored as a label only — it is not the secret key.
+          </p>
         </div>
 
         {revealedApiKey && (
@@ -498,9 +522,9 @@ export default function BuilderIntegrationsPage() {
           {endpoints.map((k: any) => (
             <div key={k.id} className="flex flex-wrap items-center justify-between gap-2 border-2 border-[#2C2624] p-3 text-xs">
               <div className="space-y-0.5">
-                {k.label && <div className="text-[10px] font-black uppercase text-[#2C2624]">{k.label}</div>}
-                <div className="font-mono font-black">{k.key_prefix}…</div>
-                <div className="text-[10px] font-bold text-[#2C2624]/80">
+                <div className="text-[10px] font-black uppercase text-[#2C2624]">{k.label || "Unnamed key"}</div>
+                <div className="font-mono text-[11px] font-black text-[#2C2624]/80">{k.key_prefix}…</div>
+                <div className="text-[10px] font-bold text-[#2C2624]/70">
                   Created {formatTimestamp(k.created_at)} · Last used {formatTimestamp(k.last_used_at)}
                 </div>
               </div>

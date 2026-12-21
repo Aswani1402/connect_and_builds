@@ -873,12 +873,6 @@ export default function VendorPortalPage() {
           💬 WhatsApp Notifications
         </button>
 
-        <Link
-          href="/portal/builder"
-          className="ml-auto inline-flex items-center gap-1.5 px-4 py-2 font-black text-xs uppercase tracking-wider bg-[#2C2624] text-white border-2 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] hover:bg-[#2C2624] transition"
-        >
-          🏗️ Open Builder Procurement →
-        </Link>
       </div>
 
       {/* TAB 1: ACTIVE RFQS & DIRECT QUOTING */}
