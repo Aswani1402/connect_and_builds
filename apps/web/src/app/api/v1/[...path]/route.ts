@@ -6050,7 +6050,7 @@ async function ensurePoDelivery(po: any) {
     `insert into purchase_order_deliveries (
        id, purchase_order_id, org_id, vendor_id, status, expected_delivery_date,
        delivered_at, status_updated_at, created_at, updated_at
-     ) values ($1, $2, $3, $4, $5, $6::date, case when $5 = 'delivered' then now() else null end, now(), now(), now())
+     ) values ($1, $2, $3, $4, $5::text, $6::date, case when $5::text = 'delivered' then now() else null end, now(), now(), now())
      returning *`,
     [newId("pod"), po.id, po.org_id, po.vendor_id, status, iso(po.expected_delivery_date || po.delivery_date)]
   );
@@ -6093,13 +6093,13 @@ async function applyPoDeliveryStatus(
 
   const updated = await sqlOne<any>(
     `update purchase_order_deliveries
-     set status = $1,
+     set status = $1::text,
          tracking_ref = $2,
          carrier = $3,
          vehicle_notes = $4,
          expected_delivery_date = coalesce($5::date, expected_delivery_date),
-         dispatched_at = case when $1 = 'dispatched' and dispatched_at is null then now() else dispatched_at end,
-         delivered_at = case when $1 = 'delivered' then now() else delivered_at end,
+         dispatched_at = case when $1::text = 'dispatched' and dispatched_at is null then now() else dispatched_at end,
+         delivered_at = case when $1::text = 'delivered' then now() else delivered_at end,
          last_delivered_quantities_json = coalesce($6, last_delivered_quantities_json),
          updated_by = $7,
          status_updated_at = now(),
