@@ -141,6 +141,8 @@ import {
   WhatsAppError,
 } from "@/lib/whatsapp";
 
+import { getPublicBaseUrl } from "@/lib/site-url";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -415,6 +417,9 @@ async function fetchRfqInvitations(rfqId: string, vendorIdFilter?: string) {
       is_verified: Boolean(inv.is_verified),
       status: inv.revoked_at ? "revoked" : inv.status,
       invited_at: iso(inv.created_at),
+      token_expires_at: iso(inv.token_expires_at),
+      notify_status: inv.notify_status || null,
+      notify_attempts: num(inv.notify_attempts),
       first_opened_at: hasLifecycle ? iso(inv.first_opened_at) : null,
       first_responded_at: hasLifecycle ? iso(inv.first_responded_at) : null,
       updated_at: iso(inv.updated_at),
@@ -430,7 +435,7 @@ async function fetchRfqInvitations(rfqId: string, vendorIdFilter?: string) {
     }
     return sql<any>(
       `select i.id as invitation_id, i.status, i.created_at, i.updated_at,
-              i.token_nonce, i.revoked_at, i.token_expires_at${extraCols},
+              i.token_nonce, i.revoked_at, i.token_expires_at${extraCols}, i.notify_status, i.notify_attempts,
               v.id as vendor_id, v.name as vendor_name, v.town, v.phone, v.is_verified
        from rfq_vendor_invitations i
        join vendors v on v.id = i.vendor_id
@@ -2918,7 +2923,7 @@ async function listRfqs(user: SessionUser) {
        left join projects p on p.id = req.project_id
        where r.status in ('issued','active','submitted','open')
          and coalesce(inv.status, 'invited') not in ('declined', 'revoked')
-         and inv.revoked_at is null
+         and inv.revoked_at is null and (inv.token_expires_at is null or inv.token_expires_at > now())
        order by r.created_at desc`,
       [myVendorId]
     );
@@ -2943,10 +2948,10 @@ async function listRfqs(user: SessionUser) {
     for (const br of broadcastRows) {
       if (seenIds.has(br.id)) continue;
       const decInv = await sqlOne<any>(
-        `select id, status, revoked_at from rfq_vendor_invitations where rfq_id = $1 and vendor_id = $2`,
+        `select id, status, revoked_at, token_expires_at from rfq_vendor_invitations where rfq_id = $1 and vendor_id = $2`,
         [br.id, myVendorId]
       );
-      if (decInv && (decInv.revoked_at || ["declined", "revoked"].includes(String(decInv.status || "").toLowerCase()))) continue;
+      if (decInv && (decInv.revoked_at || (decInv.token_expires_at && Date.parse(decInv.token_expires_at) <= Date.now()) || ["declined", "revoked"].includes(String(decInv.status || "").toLowerCase()))) continue;
       const elig = await checkVendorEligibilityForRfq(br.id, br.eligibility_location || null, myVendor);
       if (elig.ok) {
         rows.push({ ...br, my_invitation_status: decInv?.status || "eligible" });
@@ -3188,6 +3193,7 @@ async function rfqDetail(user: SessionUser, id: string) {
     line_items: formatted,
     items: formatted,
     invited_vendors: invitations,
+    whatsapp_configured: !vendorCaller && getWhatsAppProvider().name === "meta",
     invites_count: invitations.length,
     line_items_count: formatted.length,
     quotes_count: quotesCountVal,
@@ -3622,6 +3628,49 @@ async function inviteVendorsForRfq(user: SessionUser, rfqId: string, body: any) 
     rfq_number: rfq.rfq_number,
     invited_vendors: invitedVendors,
   });
+}
+
+async function notifyInvitation(user: SessionUser, rfqId: string, invitationId: string) {
+  const rfq = await sqlOne<any>("select * from rfqs where id = $1 and org_id = $2", [rfqId, user.org_id]);
+  if (!rfq) fail(404, "RFQ not found");
+  if (getRfqSubmissionRejectionReason(rfq)) fail(409, "This RFQ is closed.");
+  const invitation = (await fetchRfqInvitations(rfq.id)).find(i => i.invitation_id === invitationId);
+  if (!invitation?.signed_path || !["invited", "viewed"].includes(invitation.status)) {
+    fail(409, "Invitation is no longer available.");
+  }
+  const provider = getWhatsAppProvider();
+  if (provider.name !== "meta") fail(409, "WhatsApp is not configured. Share the signed invitation manually.");
+  const base = getPublicBaseUrl();
+  if (!base.startsWith("https://")) fail(409, "Configure the public HTTPS address first.");
+  const claim = await sqlOne<any>(
+    `update rfq_vendor_invitations i set notify_status = 'sending', notify_attempts = notify_attempts + 1,
+       updated_at = now() from vendors v
+     where i.id = $1 and i.rfq_id = $2 and i.vendor_id = v.id and v.is_active and v.whatsapp_opt_in
+       and i.status in ('invited','viewed') and i.revoked_at is null and i.token_expires_at > now()
+       and (i.notify_status is null or i.notify_status in ('failed','skipped'))
+     returning v.phone, v.name, v.id`, [invitationId, rfqId], { readOnly: false });
+  if (!claim) fail(409, "Check opt-in, invitation expiry and previous attempts before retrying.");
+  let state = "unknown";
+  let messageId: string | null = null;
+  try {
+    const result = await sendTemplateMessage({
+      vendorId: claim.id, recipient: claim.phone, templateName: "vendor_rfq_invite",
+      requireConsent: true, purpose: "rfq_invitation",
+      parameters: { vendor_name: claim.name, builder_name: user.org_name || "Builder", rfq_title: rfq.title, quote_link: base + invitation.signed_path },
+    });
+    state = result.status === "failed" ? "failed" : result.provider === "meta" && result.provider_message_id ? "sent" : "unknown";
+    messageId = result.message_id;
+  } catch (error) {
+    // An uncertain remote outcome needs reconciliation before another send.
+    if (error instanceof WhatsAppError) state = "failed";
+  }
+  await sql(
+    `update rfq_vendor_invitations set notify_status = $2, notify_message_id = $3,
+       notified_at = case when $2 = 'sent' then now() else notified_at end, updated_at = now()
+     where id = $1 and notify_status = 'sending'`, [invitationId, state, messageId], { readOnly: false });
+  await audit("RFQ_INVITATION_NOTIFICATION", "rfq_invitation", invitationId,
+    { orgId: user.org_id, userId: user.id, details: { status: state } });
+  return json({ status: state });
 }
 
 async function revokeVendorInvitation(user: SessionUser, rfqId: string, vendorRef: string) {
@@ -9636,6 +9685,12 @@ async function whatsappWebhookPost(req: NextRequest) {
               where id = $1`,
             [row.id, statusStr]
           );
+          await sql(
+            `update rfq_vendor_invitations set notify_status = $2, updated_at = now()
+             where notify_message_id = $1 and notify_status not in ('delivered','read')
+               and (notify_status <> 'failed' or $2 in ('delivered','read'))`,
+            [row.id, statusStr]
+          );
           handled.statuses += 1;
         }
       }
@@ -9939,6 +9994,11 @@ async function dispatch(req: NextRequest, path: string[]) {
         const user = await requireUser(req);
         requireBuilder(user);
         return inviteVendorsForRfq(user, p2, await req.json().catch(() => ({})));
+      }
+      if (p2 && p3 === "invitations" && p4 && p5 === "resend" && method === "POST") {
+        const user = await requireUser(req);
+        requireBuilder(user);
+        return notifyInvitation(user, p2, p4);
       }
       if (p2 && p3 === "invitations" && p4 && p5 === "revoke" && method === "POST") {
         const user = await requireUser(req);

@@ -13,6 +13,10 @@ export default function RFQDetailPage() {
   const rfqId = params.id as string;
 
   const [rfq, setRfq] = useState<any>(null);
+  const [eligible, setEligible] = useState<any[] | null>(null);
+  const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState<boolean>(true);
 
   useEffect(() => {
@@ -23,18 +27,48 @@ export default function RFQDetailPage() {
           router.replace("/login?next=" + encodeURIComponent(window.location.pathname));
           return;
         }
-        const detail = await fetchApi(`/procurement/rfqs/${rfqId}`, {
+        const detail: any = await fetchApi(`/procurement/rfqs/${rfqId}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         setRfq(detail);
+        if (detail.eligibility_mode === "all_eligible") {
+          const result: any = await fetchApi(`/procurement/rfqs/${detail.id}/eligible-vendors`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          const denied = new Set(detail.invited_vendors.filter((i: any) =>
+            ["declined","revoked"].includes(i.status) || Date.parse(i.token_expires_at) <= Date.now()
+          ).map((i: any) => i.vendor_id));
+          setEligible(result.eligible_vendors.filter((v: any) => !denied.has(v.vendor_id)));
+        }
       } catch (err) {
-        console.error("Error loading RFQ:", err);
+        setFeedback("Could not load supplier details. Refresh to retry.");
       } finally {
         setLoading(false);
       }
     }
     loadRfq();
-  }, [rfqId]);
+  }, [rfqId, refresh]);
+
+  async function invitationAction(entry: any, action: "copy" | "resend" | "revoke") {
+    if (action !== "copy" && !window.confirm(action === "revoke"
+        ? "Revoke this invitation? The existing link will stop working."
+        : "Send this supplier a WhatsApp invitation?")) return;
+    setBusy(true);
+    try {
+      if (action === "copy") {
+        await navigator.clipboard.writeText(window.location.origin + entry.signed_path);
+        setFeedback("Private link copied. Share it only with the named supplier.");
+      } else {
+        const result: any = await fetchApi(`/procurement/rfqs/${rfq.id}/invitations/${entry.invitation_id}/${action}`, {
+          method: "POST", headers: { Authorization: `Bearer ${localStorage.getItem("nb_token")}` },
+        });
+        setFeedback(`Invitation status · ${result.status}`);
+        setRefresh(n => n + 1);
+      }
+    } catch (err: any) {
+      setFeedback(err.message || "Action failed. Check the invitation and try again.");
+    } finally { setBusy(false); }
+  }
 
   if (loading) return <div className="py-20 text-center text-sm text-[#2C2624]">Loading RFQ details...</div>;
   if (!rfq) return <div className="py-20 text-center text-sm text-[#2C2624]">RFQ not found.</div>;
@@ -54,7 +88,7 @@ export default function RFQDetailPage() {
         <div className="flex justify-between items-start">
           <div>
             <h1 className="text-2xl font-extrabold text-[#2C2624]">Procurement RFQ Summary</h1>
-            <p className="text-xs text-[#2C2624] mt-1">Dispatched to selected suppliers</p>
+            <p className="text-xs text-[#2C2624] mt-1">{rfq.rfq_number} · {rfq.eligibility_mode === "all_eligible" ? "Eligible supplier inboxes" : "Targeted invitations"}</p>
           </div>
           <span className="px-3 py-1 bg-[#FFE1C3] text-[#7D301A] text-xs font-bold rounded-full uppercase">
             {rfq.status}
@@ -79,6 +113,30 @@ export default function RFQDetailPage() {
         </div>
 
         <RfqCollectionWindow rfq={rfq} manage />
+        <section className="space-y-3 border-t-2 border-[#2C2624] pt-4 text-sm">
+          <h2 className="font-black">Supplier invitations</h2>
+          {eligible && <details>
+            <summary className="cursor-pointer font-bold">{eligible.length} eligible supplier inboxes</summary>
+            <p>Eligibility is checked when a supplier opens the RFQ. Individual invitations are tracked separately.</p>
+            {eligible.map(v => <p key={v.vendor_id}>{v.name} · {v.town}</p>)}
+          </details>}
+          {!rfq.whatsapp_configured && <p>WhatsApp is not configured. You can share a private link manually.</p>}
+          {rfq.invited_vendors?.map((i: any) => {
+            const open = ["open","issued","active","submitted"].includes(rfq.status);
+            const usable = open && i.signed_path && !["declined","revoked"].includes(i.status);
+            return <div className="space-y-2 bg-[#FEF7EC] p-3" key={i.invitation_id}>
+              <p><strong>{i.vendor_name}</strong> · {i.status}</p>
+              <p className="text-xs">WhatsApp · {i.notify_status === "sent" ? "Accepted by provider" : i.notify_status || "No dispatch recorded"} · {i.notify_attempts || 0} attempts</p>
+              {usable && <div className="flex flex-wrap gap-3 font-bold underline">
+                <button disabled={busy} onClick={() => invitationAction(i, "copy")}>Copy private link</button>
+                {rfq.whatsapp_configured && !["quoted"].includes(i.status) && (!i.notify_status || ["failed","skipped"].includes(i.notify_status)) &&
+                  <button disabled={busy} onClick={() => invitationAction(i, "resend")}>{i.notify_attempts ? "Retry WhatsApp" : "Send WhatsApp"}</button>}
+                <button disabled={busy} onClick={() => invitationAction(i, "revoke")}>Revoke link</button>
+              </div>}
+            </div>;
+          })}
+          <p role="status">{feedback}</p>
+        </section>
         <RfqDigestStatusPanel rfqId={rfq.id} rfqNumber={rfq.rfq_number} />
 
         <div className="pt-6 border-t border-[#2C2624] flex justify-between items-center">
