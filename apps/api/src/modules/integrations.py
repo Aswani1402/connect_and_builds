@@ -1224,8 +1224,8 @@ def ingest_integration_requirement(
                 db.rollback()
                 raise HTTPException(status_code=500, detail="Failed to allocate unique RFQ number.")
 
-    for rli in line_items:
-        db.add(RFQLineItem(rfq_id=new_rfq.id, requirement_line_item_id=rli.id))
+    for idx, rli in enumerate(line_items, start=1):
+        db.add(RFQLineItem(rfq_id=new_rfq.id, requirement_line_item_id=rli.id, issue_order=idx))
         db.add(ActiveRFQLineItemClaim(requirement_line_item_id=rli.id, rfq_id=new_rfq.id))
 
     # Invitations: Connect and Builds directory vendors + External builder vendors
@@ -1417,8 +1417,8 @@ def revise_integration_rfq(
     db.add(new_rfq)
     db.flush()
 
-    for rli in new_items:
-        db.add(RFQLineItem(rfq_id=new_rfq.id, requirement_line_item_id=rli.id))
+    for idx, rli in enumerate(new_items, start=1):
+        db.add(RFQLineItem(rfq_id=new_rfq.id, requirement_line_item_id=rli.id, issue_order=idx))
         db.add(ActiveRFQLineItemClaim(requirement_line_item_id=rli.id, rfq_id=new_rfq.id))
     for old_inv in old_rfq.invitations:
         if old_inv.status != "declined":

@@ -211,7 +211,13 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
     quotes = db.query(Quote).filter(Quote.rfq_id == rfq.id).all()
 
     expected_items = []
-    for ri in list(getattr(rfq, "line_items", None) or []):
+    rfq_line_items = list(getattr(rfq, "line_items", None) or [])
+    rfq_line_items.sort(key=lambda ri: (
+        getattr(ri, "issue_order", None) is None,
+        int(getattr(ri, "issue_order", 0) or 0),
+        str(getattr(ri, "id", "") or ""),
+    ))
+    for ri in rfq_line_items:
         rli = getattr(ri, "requirement_line_item", None)
         if not rli:
             continue
