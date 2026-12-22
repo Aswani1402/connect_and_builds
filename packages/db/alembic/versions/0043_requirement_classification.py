@@ -8,9 +8,17 @@ branch_labels = depends_on = None
 
 
 def upgrade():
+    # Migration 0001 builds from current ORM metadata on empty databases.
+    inspector = sa.inspect(op.get_bind())
+    existing = {col["name"] for col in inspector.get_columns("requirement_line_items")}
+    references = {(tuple(fk["constrained_columns"]), fk["referred_table"])
+                  for fk in inspector.get_foreign_keys("requirement_line_items")}
     with op.batch_alter_table("requirement_line_items") as batch:
         for column, target in (("category_id", "material_categories"), ("subcategory_id", "material_subcategories")):
-            batch.add_column(sa.Column(column, sa.String(32), nullable=True))
+            if column not in existing:
+                batch.add_column(sa.Column(column, sa.String(32), nullable=True))
+            if ((column,), target) in references:
+                continue
             batch.create_foreign_key("fk_requirement_" + column, target, [column], ["id"])
 
 

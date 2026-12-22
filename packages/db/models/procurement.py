@@ -62,8 +62,8 @@ class RequirementLineItem(Base):
     requirement_id = Column(String(32), ForeignKey("requirements.id"), nullable=False, index=True)
     material_id = Column(String(32), ForeignKey("materials.id"), nullable=True, index=True)
     service_id = Column(String(32), ForeignKey("services.id"), nullable=True, index=True)
-    category_id = Column(String(32), ForeignKey("material_categories.id"), nullable=True)
-    subcategory_id = Column(String(32), ForeignKey("material_subcategories.id"), nullable=True)
+    category_id = Column(String(32), ForeignKey("material_categories.id", name="fk_requirement_category_id"), nullable=True)
+    subcategory_id = Column(String(32), ForeignKey("material_subcategories.id", name="fk_requirement_subcategory_id"), nullable=True)
     service_category_id = Column(String(32), nullable=True, index=True)
     requirement_kind = Column(String(32), default="material", server_default="material", nullable=False) # material | service | equipment | labour
     material_name = Column(String(255), nullable=False)
