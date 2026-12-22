@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import quote as url_quote
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
@@ -761,6 +762,14 @@ def _reconcile_digest_checkpoint_from_delivery(delivery: WebhookDelivery, sessio
         if cp_generation != event_generation or cp_generation != rfq_generation:
             return False
         now = datetime.now(timezone.utc)
+        window = json.loads(delivery.payload_json or "{}").get("digest") or {}
+        changes = {}
+        if window.get("generation") == cp_generation and window.get("stage") == cp.stage:
+            changes = {k: int(window[k]) for k in ("new_count", "revised_count", "cumulative_count")}
+            cursor = window.get("cursor") or {}
+            if cursor.get("quote_id") and cursor.get("created_at"):
+                changes.update(last_quote_id=cursor["quote_id"],
+                               last_quote_created_at=datetime.fromisoformat(cursor["created_at"]))
         updated = (
             s.query(RFQDigestCheckpoint)
             .filter(
@@ -770,6 +779,7 @@ def _reconcile_digest_checkpoint_from_delivery(delivery: WebhookDelivery, sessio
             )
             .update(
                 {
+                    **changes,
                     "status": "delivered",
                     "delivered_at": now,
                     "updated_at": now,
@@ -932,6 +942,11 @@ def emit_integration_event_best_effort(
                     body["comparison_window_minutes"] = win_mins
                 elif event_type in {"rfq.completed", "rfq.comparison_ready"} and rfq is not None:
                     comp = build_rfq_comparison_data(db, rfq)
+                    digest = (extra_data or {}).get("digest")
+                    if digest:
+                        matrix = {row["quote_id"]: row for row in comp["comparison_matrix"]}
+                        delta = [matrix[i] for i in digest["quote_ids"] if i in matrix]
+                        comp = {"rfq_id": rfq.id, "quotes_count": len(delta), "comparison_matrix": delta}
                     body.update({
                         "builder_reference": req_obj.external_id if req_obj else None,
                         "nanjil_requirement_id": req_obj.requirement_code if req_obj else rfq.requirement_id,
@@ -1145,6 +1160,7 @@ def dispatch_due_comparison_jobs(
             rfq = db.query(RFQ).filter(RFQ.id == job_rfq_id).first() if job_rfq_id else None
             req_obj = db.query(Requirement).filter(Requirement.id == rfq.requirement_id).first() if rfq else None
 
+            digest = None
             # Digest jobs must never run for a superseded/terminal checkpoint or an
             # old collection generation, even if they were already claimed.
             if str(job_id).startswith("whj_digest_"):
@@ -1177,6 +1193,16 @@ def dispatch_due_comparison_jobs(
                     )
                     continue
 
+                if db.get_bind().dialect.name == "postgresql":
+                    digest = db.scalar(text("select cb_digest_window(:job)"), {"job": job_id})
+                    if not digest:
+                        guarded_update_scheduled_job(
+                            db, job_id, claim_id=claim_id, lease_version=lease_version,
+                            values={"status": "pending", "locked_by": None, "claim_id": None,
+                                    "locked_at": None, "lease_expires_at": None},
+                        )
+                        continue
+
             deliv_ids: List[str] = []
             if rfq is not None and job_org_id:
                 deliv_ids = emit_integration_event_best_effort(
@@ -1187,7 +1213,8 @@ def dispatch_due_comparison_jobs(
                     entity_id=rfq.id,
                     rfq=rfq,
                     req_obj=req_obj,
-                    extra_data={"scheduled_job_id": job_id, "scheduled_for": scheduled_for_iso},
+                    extra_data={"scheduled_job_id": job_id, "scheduled_for": scheduled_for_iso,
+                                **({"digest": digest} if digest else {})},
                     event_id=stable_scheduled_event_id(job_id),
                     worker_id=worker_id,
                     raise_on_error=True,

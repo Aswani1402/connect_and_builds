@@ -708,6 +708,7 @@ async function reconcileDigestCheckpointFromDelivery(
   let hwmId: string | null = null;
   let newCount: number | null = null;
   let cumCount: number | null = null;
+  let revisedCount: number | null = null;
   try {
     const raw = deliv?.payload_json;
     const p =
@@ -733,6 +734,7 @@ async function reconcileDigestCheckpointFromDelivery(
     };
     for (const c of containers) {
       if (newCount === null) newCount = pickNum(c?.new_count, c?.newCount, c?.counts?.newCount);
+      if (revisedCount === null) revisedCount = pickNum(c?.revised_count);
       if (cumCount === null) cumCount = pickNum(c?.cumulative_count, c?.cumulativeCount, c?.counts?.cumulativeCount);
     }
   } catch {
@@ -749,12 +751,13 @@ async function reconcileDigestCheckpointFromDelivery(
             last_quote_id = coalesce($6, last_quote_id),
             cumulative_count = coalesce($7::int, cumulative_count),
             new_count = coalesce($8::int, new_count),
+            revised_count = coalesce($9::int, revised_count),
             updated_at = now()
       where id = $1
         and status not in ('delivered', 'superseded', 'cancelled')
         and generation = $4
       returning id, status, delivered_at`,
-    [cp.id, eventId, jobId, rfqGen, hwmTs, hwmId, cumCount, newCount]
+    [cp.id, eventId, jobId, rfqGen, hwmTs, hwmId, cumCount, newCount, revisedCount]
   );
 
   return { action: updated ? "advanced_to_delivered" : "guarded_noop", jobId };
@@ -1110,7 +1113,14 @@ export async function emitIntegrationEvent(opts: {
           body.rfq_id = opts.rfq.id;
           body.revision = num(opts.rfq.revision) || 1;
           body.comparison_window_minutes = resolveComparisonWindowMinutes(intg, opts.rfq);
-          body.comparison = comp;
+          const digest = opts.extraData?.digest;
+          if (digest) {
+            const matrix = new Map(comp.comparison_matrix.map(entry => [entry.quote_id, entry]));
+            const changes = digest.quote_ids.map((id: string) => matrix.get(id)).filter(Boolean);
+            body.comparison = { rfq_id: comp.rfq_id, quotes_count: changes.length, comparison_matrix: changes };
+          } else {
+            body.comparison = comp;
+          }
         } else if (
           (opts.eventType === "purchase_order.created" || opts.eventType === "purchase_order.status_updated") &&
           opts.po
@@ -1328,6 +1338,7 @@ export async function dispatchDueComparisonJobs(
   );
   const dispatched: any[] = [];
   for (const job of jobs) {
+    let digest: any = null;
     if (String(job.id || "").startsWith("whj_digest_")) {
       const cp = await sqlOne<any>(
         `select status, generation from rfq_digest_checkpoints where job_id = $1 limit 1`,
@@ -1352,6 +1363,16 @@ export async function dispatchDueComparisonJobs(
         ).catch(() => null);
         continue;
       }
+      const window = await sqlOne<any>("select cb_digest_window($1) as digest", [job.id]);
+      if (!window?.digest) {
+        // A previous checkpoint still awaits confirmation. Release claim for later retry.
+        await sql(`update webhook_scheduled_jobs
+          set status = 'pending', dispatched_at = null, updated_at = now(),
+              scheduled_for = greatest(coalesce(scheduled_for, now()), now() + interval '1 minute')
+          where id = $1 and status = 'dispatched' and delivery_ids_json is null`, [job.id]).catch(() => null);
+        continue;
+      }
+      digest = window.digest;
     }
     // Claim-first: only the worker that flips pending -> dispatched emits the event.
     const claimed = await sqlOne<any>(
@@ -1377,10 +1398,19 @@ export async function dispatchDueComparisonJobs(
         rfq,
         reqRow,
         extraData: {
+          ...(digest ? { digest } : {}),
           scheduled_job_id: job.id,
           scheduled_for: iso(job.scheduled_for),
         },
       });
+    }
+    if (digest && !deliveryIds.length) {
+      await sql(`update webhook_scheduled_jobs
+        set status = case when attempts >= 4 then 'failed' else 'pending' end,
+            attempts = attempts + 1, last_error = 'No subscribed delivery recorded',
+            scheduled_for = now() + interval '5 minutes', updated_at = now()
+        where id = $1 and status = 'dispatched' and delivery_ids_json is null`, [job.id]);
+      continue;
     }
     const updated = await sqlOne<any>(
       `update webhook_scheduled_jobs
@@ -1407,7 +1437,8 @@ export async function retryDueWebhookDeliveries(limit = 50) {
   const max = Math.min(Math.max(1, Math.trunc(num(limit) || 50)), 200);
   const due = await sql<any>(
     `select * from webhook_deliveries
-     where status = 'retrying' and next_retry_at is not null and next_retry_at <= now()
+     where (status = 'retrying' and next_retry_at is not null and next_retry_at <= now())
+        or (status in ('pending','sending') and updated_at < now() - interval '10 minutes')
      order by next_retry_at asc limit $1`,
     [max]
   );
@@ -1424,7 +1455,9 @@ export async function retryDueWebhookDeliveries(limit = 50) {
       results.push({ id: delivery.id, status: "failed_permanent" });
       continue;
     }
-    const updated = await attemptDelivery(delivery, ep);
+    const claimed = await claimRetry(delivery);
+    if (!claimed) continue;
+    const updated = await attemptDelivery(claimed, ep);
     results.push({
       id: updated.id,
       status: updated.status,
@@ -1450,6 +1483,11 @@ export async function handleCronDispatch(req: NextRequest) {
     return errResp(401, "Invalid cron credentials.");
   }
 
+  // Re-drive interrupted claims with the same event identity. Existing outbox rows
+  // are reconciled or retried, never inserted as independent events.
+  await sql(`update webhook_scheduled_jobs set status = 'pending', updated_at = now()
+    where status = 'dispatched' and delivery_ids_json is null
+      and dispatched_at < now() - interval '10 minutes' and left(id,11) = 'whj_digest_'`);
   const jobs = await dispatchDueComparisonJobs(null, { force: false, orgId: null, limit: 200 });
   const retries = await retryDueWebhookDeliveries(100);
   // Durable, bounded, idempotent recovery for digest outbox rows that were confirmed
@@ -1881,6 +1919,19 @@ export async function testIntegrationWebhook(user: SessionUser) {
   });
 }
 
+async function claimRetry(delivery: any) {
+  return sqlOne<any>(`update webhook_deliveries set status = 'sending', updated_at = now()
+     where id = $1 and attempt_count = $2 and
+       (status in ('failed','retrying','failed_permanent') or
+        (status in ('pending','sending') and updated_at < now() - interval '10 minutes'))
+       and (left(event_id,19) <> 'evt_job_whj_digest_' or exists (
+          select 1 from rfq_digest_checkpoints c join rfqs r on r.id = c.rfq_id
+          where c.job_id = substring(split_part(webhook_deliveries.event_id, ':', 1) from 9)
+            and c.generation = r.collection_generation and c.status not in ('delivered','cancelled','superseded')
+       ))
+     returning *`, [delivery.id, delivery.attempt_count], { readOnly: false });
+}
+
 export async function retryIntegrationWebhookDelivery(user: SessionUser, deliveryId: string) {
   const org = await ensureBuilderOrg(user);
   if (!org) return errResp(403, "Builder or administrator organization required.");
@@ -1888,7 +1939,10 @@ export async function retryIntegrationWebhookDelivery(user: SessionUser, deliver
   if (!deliv) return errResp(404, "Webhook delivery record not found");
   const ep = await sqlOne<any>(`select * from webhook_endpoints where id = $1`, [deliv.webhook_endpoint_id]);
   if (!ep) return errResp(404, "Webhook endpoint no longer exists");
-  const updated = await attemptDelivery(deliv, ep);
+  if (!ep.is_enabled) return errResp(409, "Webhook endpoint disabled");
+  const claimed = await claimRetry(deliv);
+  if (!claimed) return errResp(409, "Delivery is complete, superseded or already in progress.");
+  const updated = await attemptDelivery(claimed, ep);
   await auditIntegration("WEBHOOK_DELIVERY_RETRIED", "webhook_delivery", updated.id, {
     orgId: org.id,
     userId: user.id,
@@ -3042,7 +3096,7 @@ export async function digestStatusForOrg(orgId: string, rfqRef: string) {
 
   const checkpoints = await sql<any>(
     `select stage, generation, sequence, status, scheduled_for, delivered_at, event_id, job_id,
-            cumulative_count, new_count, last_quote_created_at, last_quote_id, last_error
+            cumulative_count, new_count, revised_count, last_quote_created_at, last_quote_id, last_error
        from rfq_digest_checkpoints
       where rfq_id = $1
       order by generation asc, sequence asc, stage asc`,
@@ -3101,6 +3155,7 @@ export async function digestStatusForOrg(orgId: string, rfqRef: string) {
       job_id: c.job_id,
       cumulative_count: Number(c.cumulative_count || 0),
       new_count: Number(c.new_count || 0),
+      revised_count: c.revised_count == null ? null : Number(c.revised_count),
       last_quote_created_at: isoOr(c.last_quote_created_at),
       last_quote_id: c.last_quote_id,
       last_error: c.last_error ?? null,

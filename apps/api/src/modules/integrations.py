@@ -1527,6 +1527,7 @@ def get_rfq_digest_status(
             "job_id": c.job_id,
             "cumulative_count": int(c.cumulative_count or 0),
             "new_count": int(c.new_count or 0),
+            "revised_count": c.revised_count,
             "last_quote_created_at": _digest_iso_dt(c.last_quote_created_at),
             "last_quote_id": c.last_quote_id,
             "last_error": c.last_error,

@@ -261,12 +261,29 @@ export default function RfqDigestStatusPanel({
               value={view.collectionDeadline || "Not set"}
               sub={view.extensionCount > 0 ? `Extended ${view.extensionCount} time(s)` : null}
             />
+            <Meta label="Next scheduled update" value={view.nextScheduledDigest || "No pending digest"} />
             <Meta
               label="Last successful digest"
               value={view.lastSuccessfulDigest || "No successful delivery yet"}
               highlight={Boolean(view.lastSuccessfulDigest)}
             />
+            <Meta label="Final collection status" value={view.finalCollectionStatus} />
+            <Meta label="Previous updates" value={`${view.previousUpdates.length} delivered`} />
+            <Meta label="Extension history" value={view.extensionHistory.length > 0 ? `${view.extensionHistory.length} extension(s)` : "No extensions"} />
           </div>
+          {view.extensionHistory.length > 0 && (
+            <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3 text-[11px] text-[#2C2624]">
+              <div className="font-black uppercase">Extension history</div>
+              <ul className="mt-2 space-y-1">
+                {view.extensionHistory.map((e, i) => (
+                  <li key={`${e.generation ?? "g"}-${i}`}>
+                    Gen {e.generation ?? "—"}: {e.previousDeadline || "—"} → {e.newDeadline || "—"}
+                    {e.extendedAt ? ` (${e.extendedAt})` : ""}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {view.isEmpty ? (
             <div className="space-y-2 border-2 border-[#2C2624] bg-[#FEF7EC] p-5 text-center">
@@ -295,6 +312,7 @@ export default function RfqDigestStatusPanel({
                       <th className="border-b-2 border-[#2C2624] px-3 py-2">Stage / Schedule</th>
                       <th className="border-b-2 border-[#2C2624] px-3 py-2">Status</th>
                       <th className="border-b-2 border-[#2C2624] px-3 py-2 text-right">New</th>
+                      <th className="border-b-2 border-[#2C2624] px-3 py-2 text-right">Revised</th>
                       <th className="border-b-2 border-[#2C2624] px-3 py-2 text-right">Cumulative</th>
                       <th className="border-b-2 border-[#2C2624] px-3 py-2">Delivery / Error</th>
                     </tr>
@@ -322,6 +340,9 @@ export default function RfqDigestStatusPanel({
                         </td>
                         <td className="px-3 py-2 text-right font-mono font-black text-[#2C2624]">
                           {row.newCount === null ? "—" : row.newCount}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-black text-[#2C2624]">
+                          {row.revisedCount === null ? "—" : row.revisedCount}
                         </td>
                         <td className="px-3 py-2 text-right font-mono font-black text-[#2C2624]">
                           {row.cumulativeCount === null ? "—" : row.cumulativeCount}

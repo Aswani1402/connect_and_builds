@@ -214,6 +214,7 @@ class RFQDigestCheckpoint(Base, TimestampMixin):
     last_quote_id = Column(String(32), nullable=True)
     cumulative_count = Column(Integer, default=0, server_default="0", nullable=False)
     new_count = Column(Integer, default=0, server_default="0", nullable=False)
+    revised_count = Column(Integer, nullable=True)
     attempts = Column(Integer, default=0, server_default="0", nullable=False)
     last_error = Column(Text, nullable=True)
     delivered_at = Column(DateTime(timezone=True), nullable=True)

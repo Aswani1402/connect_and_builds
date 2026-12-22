@@ -21,6 +21,7 @@ export interface DigestCheckpointDTO {
   event_id?: string | null;
   job_id?: string | null;
   cumulative_count?: number | string | null;
+  revised_count?: number | string | null;
   new_count?: number | string | null;
   last_quote_created_at?: string | null;
   last_quote_id?: string | null;
@@ -73,6 +74,7 @@ export interface DigestRowView {
   statusLabel: string;
   scheduledAt: string | null;
   deliveredAt: string | null;
+  revisedCount: number | null;
   newCount: number | null;
   cumulativeCount: number | null;
   finalized: boolean;
@@ -97,6 +99,10 @@ export interface DigestView {
   collectionDeadline: string | null;
   extensionCount: number;
   lastSuccessfulDigest: string | null;
+  nextScheduledDigest: string | null;
+  previousUpdates: DigestRowView[];
+  extensionHistory: { generation: number | null; previousDeadline: string | null; newDeadline: string | null; extendedAt: string | null }[];
+  finalCollectionStatus: string;
   isEmpty: boolean;
   overall: DigestOverall;
   summary: DigestSummary;
@@ -245,6 +251,7 @@ function buildRow(cp: DigestCheckpointDTO, index: number): DigestRowView {
     scheduledAt: formatTimestamp(cp.scheduled_for),
     deliveredAt: formatTimestamp(cp.delivered_at),
     // Placeholder 0/0 on an undelivered, cursor-less scheduled row is not a measured count.
+    revisedCount: finalized ? toCount(cp.revised_count) : null,
     newCount: finalized ? toCount(cp.new_count) : null,
     cumulativeCount: finalized ? toCount(cp.cumulative_count) : null,
     finalized,
@@ -296,6 +303,17 @@ export function deriveDigestView(input: DigestStatusResponse | null | undefined)
   const lastSuccessfulDigest = deliveredTimes.length
     ? deliveredTimes[deliveredTimes.length - 1]
     : null;
+  const nextRow = rows.find((r) => r.phase === "pending" || r.phase === "processing");
+  const previousUpdates = rows.filter((r) => r.phase === "delivered");
+  const finalRow = [...rows].reverse().find((r) => r.stage === "final") || rows[rows.length - 1] || null;
+  const extensionHistory = Array.isArray((dto as any).extensions)
+    ? ((dto as any).extensions as any[]).map((e) => ({
+        generation: toCount((e || {}).generation),
+        previousDeadline: formatTimestamp((e || {}).previous_deadline),
+        newDeadline: formatTimestamp((e || {}).new_deadline),
+        extendedAt: formatTimestamp((e || {}).created_at),
+      }))
+    : [];
 
   return {
     rfqId: dto.rfq_id ? String(dto.rfq_id) : null,
@@ -304,6 +322,10 @@ export function deriveDigestView(input: DigestStatusResponse | null | undefined)
     collectionDeadline: formatTimestamp(dto.collection_deadline),
     extensionCount: toInt(dto.extension_count, 0),
     lastSuccessfulDigest,
+    nextScheduledDigest: nextRow ? (nextRow.scheduledAt || nextRow.statusLabel) : null,
+    previousUpdates,
+    extensionHistory,
+    finalCollectionStatus: finalRow ? finalRow.statusLabel : "No digest scheduled",
     isEmpty: rows.length === 0,
     overall: computeOverall(rows, summary),
     summary,

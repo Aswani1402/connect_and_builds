@@ -1939,10 +1939,13 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select * from webhook_deliveries where org_id = $1 order by")) {
       return state.webhook_deliveries.filter((d) => d.org_id === params[0]).slice(0, 50);
     }
-    if (q.startsWith("select * from webhook_deliveries where status = 'retrying'")) {
+    if (q.startsWith("select * from webhook_deliveries") && q.includes("status = 'retrying'") && q.includes("order by next_retry_at asc limit")) {
       return state.webhook_deliveries
-        .filter((d) => d.status === "retrying" && d.next_retry_at && String(d.next_retry_at) <= nowIso())
-        .sort((a, b) => String(a.next_retry_at).localeCompare(String(b.next_retry_at)))
+        .filter((d) => (
+          (d.status === "retrying" && d.next_retry_at && String(d.next_retry_at) <= nowIso()) ||
+          (["pending","sending"].includes(d.status) && d.updated_at && (Date.now() - new Date(d.updated_at).getTime()) > 10 * 60 * 1000)
+        ))
+        .sort((a, b) => String(a.next_retry_at || a.updated_at || "").localeCompare(String(b.next_retry_at || b.updated_at || "")))
         .slice(0, Number(params[0]) || 50);
     }
     if (q.startsWith("insert into webhook_deliveries")) {
@@ -1954,6 +1957,25 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       };
       state.webhook_deliveries.push(rec);
       return [rec];
+    }
+    if (q.startsWith("update webhook_deliveries set status = 'sending'") && q.includes("returning *")) {
+      const d = state.webhook_deliveries.find((x) => x.id === params[0] && Number(x.attempt_count || 0) === Number(params[1]));
+      if (!d) return [];
+      const staleSending = ['pending','sending'].includes(d.status) && d.updated_at && (Date.now() - new Date(d.updated_at).getTime()) > 10 * 60 * 1000;
+      const retryable = ['failed','retrying','failed_permanent'].includes(d.status) || staleSending;
+      if (!retryable) return [];
+      // Digest-event deliveries must still belong to a non-terminal current-generation checkpoint.
+      const isDigestEvent = String(d.event_id || '').startsWith('evt_job_whj_digest_');
+      if (isDigestEvent) {
+        const jobId = String(d.event_id || '').split(':')[0].slice('evt_job_'.length);
+        const cp = (state.rfq_digest_checkpoints || []).find((c) => c.job_id === jobId);
+        const rfq = (state.rfqs || []).find((r) => r.id === (cp && cp.rfq_id));
+        const rfqGen = Number((rfq && rfq.collection_generation) || 1);
+        if (!cp || !['scheduled','pending','processing','retrying','failed'].includes(cp.status) || Number(cp.generation || 0) !== rfqGen) return [];
+      }
+      d.status = 'sending';
+      d.updated_at = nowIso();
+      return [d];
     }
     if (q.startsWith("update webhook_deliveries")) {
       let d;
