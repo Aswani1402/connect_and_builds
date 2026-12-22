@@ -1,0 +1,10 @@
+[
+  {"q": "cement", "first": ["mat_000113", "mat_004888", "mat_000114", "mat_004889", "mat_000115", "mat_004890"]},
+  {"q": "construction cement", "first": ["mat_000113", "mat_004888"]},
+  {"q": "OPC cement", "first": ["mat_000113", "mat_004888"], "total": 2},
+  {"q": "PPC cement", "first": ["mat_000114", "mat_004889"], "total": 2},
+  {"q": "white cement", "first": ["mat_000117", "mat_004892"], "total": 2},
+  {"q": "cement tile", "first": ["mat_001224", "mat_002090", "mat_001376"]},
+  {"q": "Athangudi cement tile", "first": ["mat_001224", "mat_002090"], "total": 2},
+  {"q": "concrete pavement", "first": ["mat_000901", "mat_000472", "mat_000777"]}
+]

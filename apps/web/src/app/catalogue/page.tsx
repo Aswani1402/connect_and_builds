@@ -15,7 +15,8 @@ interface Category {
 interface Subcategory {
   id: string;
   name: string;
-  material_count: number;
+  material_count?: number;
+  materials_count?: number;
 }
 
 interface Material {
@@ -27,6 +28,11 @@ interface Material {
   category_name?: string | null;
   grade_variant?: string | null;
   aliases?: string[];
+  product_type?: string;
+  brand_name?: string;
+  product_name?: string;
+  variant_name?: string;
+  same_name_different_context?: boolean;
   name: string;
   spec: string | null;
   unit: string;
@@ -107,9 +113,14 @@ export default function CataloguePage() {
       setSelectedSubcat("");
       return;
     }
-    fetchApi<{ subcategories: Subcategory[] }>(`/catalogue/categories/${selectedCat}/subcategories`)
-      .then((res) => setSubcategories(res.subcategories || []))
-      .catch(() => setSubcategories([]));
+    const controller = new AbortController();
+    setSubcategories([]);
+    fetchApi<{ subcategories: Subcategory[] } | Subcategory[]>(`/catalogue/categories/${selectedCat}/subcategories`, { signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) setSubcategories(Array.isArray(res) ? res : res.subcategories || []);
+      })
+      .catch(() => { if (!controller.signal.aborted) setSubcategories([]); });
+    return () => controller.abort();
   }, [selectedCat]);
 
   useEffect(() => {
@@ -122,16 +133,28 @@ export default function CataloguePage() {
     if (selectedSubcat) params.append("subcategory_id", selectedSubcat);
     if (search) params.append("q", search);
 
-    fetchApi<{ items: Material[]; total: number }>(`/catalogue/materials?${params.toString()}`)
-      .then((res) => {
-        setMaterials(res.items);
-        setTotal(res.total);
-        setLoading(false);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetchApi<{ items: Material[]; total: number }>(`/catalogue/materials?${params.toString()}`, {
+        signal: controller.signal,
       })
-      .catch((err) => {
-        console.error("Error loading materials:", err);
-        setLoading(false);
-      });
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setMaterials(res.items);
+          setTotal(res.total);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          console.error("Error loading materials:", err);
+          setMaterials([]);
+          setTotal(0);
+        })
+        .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    }, search ? 200 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [selectedCat, selectedSubcat, search, page]);
 
   return (
@@ -148,7 +171,8 @@ export default function CataloguePage() {
         <div className="flex-1">
           <input
             type="text"
-            placeholder="Search material by name or specification (e.g. Cement, TMT 12mm, Red soil)..."
+            aria-label="Search catalogue"
+            placeholder="Search by material, product, brand or specification"
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
@@ -188,7 +212,7 @@ export default function CataloguePage() {
               <option value="">All Subcategories</option>
               {subcategories.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} ({s.material_count})
+                  {s.name} ({s.material_count ?? s.materials_count ?? 0})
                 </option>
               ))}
             </select>
@@ -212,24 +236,36 @@ export default function CataloguePage() {
             <table className="min-w-full divide-y-2 divide-[#2C2624] text-left text-sm">
               <thead className="bg-[#FFE1C3] text-[#2C2624] text-xs font-black uppercase tracking-wide">
                 <tr>
-                  <th className="px-4 py-2.5 sm:px-6">Material Name</th>
-                  <th className="px-4 py-2.5 sm:px-6">Subcategory / Category</th>
+                  <th className="px-4 py-2.5 sm:px-6">Category / Subcategory</th>
+                  <th className="px-4 py-2.5 sm:px-6">Material type / Product</th>
                   <th className="px-4 py-2.5 sm:px-6">Standard Unit</th>
                   <th className="px-4 py-2.5 text-right sm:px-6">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#2C2624]">
-                {materials.map((m: any) => (
+                {materials.map((m) => (
                   <tr key={m.id} className="hover:bg-[#FFE1C3]/50 transition">
+                    <td className="max-w-md px-4 py-3 font-medium text-[#2C2624] sm:px-6">
+                      <div className="text-xs font-bold">{m.category_name}</div>
+                      {m.subcategory_name}
+                      {m.same_name_different_context && (
+                        <div className="text-xs text-[#7D301A]">Name also used in other sections</div>
+                      )}
+                    </td>
                     <td className="px-4 py-3 font-semibold text-[#2C2624] sm:px-6">
                       <a href={`/catalogue/${m.id}`} className="hover:text-[#7D301A] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]">
                         {m.name}
                       </a>
+                      {m.product_name && (
+                        <div className="mt-1 text-xs font-normal">
+                          {[m.product_type !== m.name && m.product_type, m.brand_name, m.product_name, m.variant_name]
+                            .filter(Boolean).join(" / ")}
+                        </div>
+                      )}
                       {m.grade_variant && (
                         <span className="ml-2 text-[11px] font-mono text-[#2C2624]">({m.grade_variant})</span>
                       )}
                     </td>
-                    <td className="max-w-md truncate px-4 py-3 font-medium text-[#2C2624] sm:px-6">{m.subcategory_name || m.spec || "Commercial Grade"}</td>
                     <td className="px-4 py-3 sm:px-6">
                       <span className="inline-block border border-[#2C2624] bg-[#FEF7EC] px-2 py-1 text-xs font-bold text-[#2C2624]">
                         {m.unit}
@@ -267,7 +303,7 @@ export default function CataloguePage() {
           </button>
           <span className="text-xs text-[#2C2624]">Page {page}</span>
           <button
-            disabled={materials.length < 30}
+            disabled={loading || page * 30 >= total}
             onClick={() => setPage((p) => p + 1)}
             className="border-2 border-[#2C2624] bg-white px-3.5 py-2 text-xs font-black uppercase tracking-wide text-[#2C2624] shadow-[2px_2px_0px_#2C2624] transition hover:bg-[#FFE1C3] disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]"
           >

@@ -1,3 +1,4 @@
+import { rankMaterials } from "./catalogue-search";
 import catalogueJson from "../data/catalogue.json";
 import vendorsJson from "../data/vendors.json";
 import servicesJson from "../data/services.json";
@@ -117,20 +118,19 @@ export function fallbackMaterials(params: URLSearchParams) {
   const q = (params.get("q") || "").trim().toLowerCase();
   const categoryId = (params.get("category_id") || "").trim();
   const subcategoryId = (params.get("subcategory_id") || "").trim();
-  const page = Math.max(1, parseInt(params.get("page") || "1", 10));
-  const limit = Math.min(200, Math.max(1, parseInt(params.get("limit") || "30", 10)));
+  const page = Math.max(1, parseInt(params.get("page") || "1", 10) || 1);
+  const limit = Math.min(200, Math.max(1, parseInt(params.get("limit") || "30", 10) || 30));
 
-  const filtered = materials.filter((material) => {
-    if (categoryId && String(material.category_id) !== categoryId) return false;
-    if (subcategoryId && String(material.subcategory_id) !== subcategoryId) return false;
-    if (!q) return true;
-    const aliases = Array.isArray(material.aliases) ? material.aliases.join(" ") : "";
-    return [material.name, material.spec, material.material_code, material.grade_variant, aliases].some(
-      (value) => includesTerm(value, q)
-    );
-  });
-
-  return paginate(filtered.map(serializeMaterial), page, limit);
+  // The public snapshot has no product links. Never silently ignore a product filter.
+  const productFilter = ["brand_id", "product_id", "brand"].some(key => params.get(key)?.trim());
+  const filtered = productFilter ? [] : materials.filter(material =>
+    material.is_active !== false &&
+    (!categoryId || String(material.category_id) === categoryId) &&
+    (!subcategoryId || String(material.subcategory_id) === subcategoryId)
+  );
+  const rows = filtered.map(serializeMaterial);
+  const result = paginate(q ? rankMaterials(q, rows) : rows, page, limit);
+  return { ...result, pages: Math.ceil(result.total / limit) };
 }
 
 export function fallbackMaterialDetail(materialRef: string) {
