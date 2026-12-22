@@ -4477,6 +4477,7 @@ async function publicQuoteForm(id: string, req: NextRequest) {
     last_other_charges: num(latest?.other_charges_paise),
     last_delivery_timeline: latest?.delivery_timeline,
     last_delivery_terms: latest?.delivery_terms,
+    last_delivery_location: latest?.delivery_location,
     last_valid_until: latest?.valid_until,
     last_notes: latest?.notes,
     line_items: items.map((it) => {

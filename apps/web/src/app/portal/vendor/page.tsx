@@ -18,6 +18,8 @@ interface RFQItem {
   eligibility_mode?: string;
   eligibility_location?: string | null;
   access_type?: string;
+  collection_deadline?: string | null;
+  collection_started_at?: string | null;
   line_items_count: number;
   delivery_address: string;
   created_at: string;
@@ -61,6 +63,7 @@ export default function VendorPortalPage() {
 
   // RFQ listing & active selection
   const [rfqList, setRfqList] = useState<RFQItem[]>([]);
+  const [pendingOnly, setPendingOnly] = useState(false);
   const [myQuotes, setMyQuotes] = useState<any[]>([]);
   const [myOrders, setMyOrders] = useState<any[]>([]);
   const [procurementHistory, setProcurementHistory] = useState<any[]>([]);
@@ -376,20 +379,34 @@ export default function VendorPortalPage() {
   };
 
   // Select an RFQ to view detail and quote
+  const currentQuote = (id: string) => myQuotes
+    .filter(q => q.rfq_id === id && !["rejected", "cancelled", "withdrawn"].includes(String(q.status).toLowerCase()))
+    .sort((a, b) => Number(b.revision_number) - Number(a.revision_number))[0];
+  const pending = rfqList.filter(row => !currentQuote(row.id));
+  const visibleRequests = pendingOnly ? pending : rfqList;
+  const lastSelection = React.useRef(0);
   const selectRfqForQuoting = async (rfq: RFQItem, authToken?: string | null) => {
+    const selection = ++lastSelection.current;
     try {
       const t = authToken || token;
       const detail: any = await fetchApi(`/procurement/rfqs/${rfq.id}`, {
         headers: t ? { Authorization: `Bearer ${t}` } : {},
       });
+      const form: any = await fetchApi(`/procurement/public-form/${encodeURIComponent(rfq.id)}`, {
+        headers: t ? { Authorization: `Bearer ${t}` } : {},
+      });
+      if (selection !== lastSelection.current) return;
+      const saved = new Map<string, any>((form.line_items || []).map((item: any) => [item.requirement_line_item_id, item]));
       setSelectedRfq(detail);
+      setQuoteSubmitError(null);
       setSubmittedQuoteResult(null);
 
-      const priorQuote = myQuotes.find(
-        (q: any) =>
-          q.rfq_id === rfq.id &&
-          !["rejected", "cancelled", "withdrawn"].includes(String(q.status || "").toLowerCase())
-      );
+      const priorQuote = form.revisions?.length ? {
+        payment_terms: form.last_payment_terms, valid_until: form.last_valid_until,
+        delivery_timeline: form.last_delivery_timeline, delivery_paise: Math.round(form.last_delivery_inr * 100),
+        other_charges_paise: form.last_other_charges, delivery_location: form.last_delivery_location,
+        delivery_terms: form.last_delivery_terms, notes: form.last_notes,
+      } : currentQuote(rfq.id);
       if (priorQuote) {
         setPaymentTerms(priorQuote.payment_terms || "Immediate on delivery");
         setValidUntil(priorQuote.valid_until ? String(priorQuote.valid_until).slice(0, 10) : validUntil);
@@ -412,42 +429,40 @@ export default function VendorPortalPage() {
       // Pre-populate quotation inputs from real requirement line items without inventing prices
       if (detail && detail.items && detail.items.length > 0) {
         setQuoteItems(
-          detail.items.map((it: any) => ({
+          detail.items.map((it: any) => {
+            const line = saved.get(it.requirement_line_item_id || it.id);
+            return {
             requirement_line_item_id: it.requirement_line_item_id || it.id,
             material_name: it.material_name,
             quantity: it.quantity,
             unit: it.unit,
-            unit_price_inr: 0,
-            tax_rate_bps: 1800, // 18% Standard GST
+            unit_price_inr: line?.prefill_unit_price_inr ?? 0,
+            tax_rate_bps: line?.prefill_tax_rate_bps ?? 1800,
             material_id: it.material_id || undefined,
             category_id: it.category_id || undefined,
             subcategory_id: it.subcategory_id || undefined,
             material_code: it.material_code || undefined,
-            brand: it.brand || undefined,
+            brand: line?.prefill_brand ?? it.brand ?? undefined,
             manufacturer: it.manufacturer || undefined,
             variant: it.variant || undefined,
             sku: it.sku || undefined,
             spec_notes: it.spec_notes || undefined,
-            remarks: "",
-          }))
+            remarks: line?.prefill_remarks ?? "",
+            };
+          })
         );
       } else {
         setQuoteItems([]);
       }
     } catch (e) {
-      console.error("Failed to fetch RFQ detail:", e);
+      if (selection === lastSelection.current) setQuoteSubmitError("Unable to load quotation details. Please try again.");
     }
   };
 
-  // Calculations in Integer Paise
-  const subtotalPaise = quoteItems.reduce((acc, item) => {
-    return acc + Math.round(item.quantity * item.unit_price_inr * 100);
-  }, 0);
-
-  const taxPaise = quoteItems.reduce((acc, item) => {
-    const itemSubtotal = item.quantity * item.unit_price_inr * 100;
-    return acc + Math.round((itemSubtotal * item.tax_rate_bps) / 10000);
-  }, 0);
+  const lineBase = (item: (typeof quoteItems)[number]) => item.quantity * Math.round(item.unit_price_inr * 100);
+  const lineTax = (item: (typeof quoteItems)[number]) => Number(BigInt(lineBase(item)) * BigInt(item.tax_rate_bps) / BigInt(10000));
+  const subtotalPaise = quoteItems.reduce((acc, item) => acc + lineBase(item), 0);
+  const taxPaise = quoteItems.reduce((acc, item) => acc + lineTax(item), 0);
 
   const deliveryPaise = Math.round((deliveryINR || 0) * 100);
   const otherChargesPaise = Math.round((otherChargesINR || 0) * 100);
@@ -459,13 +474,7 @@ export default function VendorPortalPage() {
         .sort((a: any, b: any) => Number(a.revision_number || 0) - Number(b.revision_number || 0))
     : [];
 
-  const existingQuoteForSelected = selectedRfq
-    ? myQuotes.find(
-        (q: any) =>
-          q.rfq_id === selectedRfq.id &&
-          !["rejected", "cancelled", "withdrawn"].includes(String(q.status || "").toLowerCase())
-      ) || null
-    : null;
+  const existingQuoteForSelected = selectedRfq ? currentQuote(selectedRfq.id) : null;
 
   const selectedVendorId = String(storeData.id || vendorId || "");
   const selectedInvitation = Array.isArray(selectedRfq?.invited_vendors)
@@ -890,6 +899,11 @@ export default function VendorPortalPage() {
                 </span>
               </div>
 
+              <label className="mb-3 flex items-center gap-2 text-xs font-bold">
+                <input type="checkbox" checked={pendingOnly} onChange={e => setPendingOnly(e.target.checked)} />
+                Awaiting my quotation ({pending.length})
+              </label>
+              {pendingOnly && !pending.length && !isLoading && <p role="status">No pending quotations.</p>}
               {isLoading ? (
                 <div className="p-6 text-center text-xs font-black text-[#2C2624] animate-pulse">
                   Loading marketplace RFQs...
@@ -900,11 +914,19 @@ export default function VendorPortalPage() {
                 </div>
               ) : (
                 <div className="space-y-3 max-h-[600px] overflow-y-auto pr-1">
-                  {rfqList.map((rfq) => {
+                  {visibleRequests.map((rfq) => {
+                    const latest = currentQuote(rfq.id);
                     const isSelected = selectedRfq?.id === rfq.id;
                     return (
                       <div
                         key={rfq.id}
+                        role="button" tabIndex={0} aria-pressed={isSelected}
+                        onKeyDown={e => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            selectRfqForQuoting(rfq);
+                          }
+                        }}
                         onClick={() => selectRfqForQuoting(rfq)}
                         className={`p-3.5 border-2 border-[#2C2624] cursor-pointer transition ${
                           isSelected
@@ -938,6 +960,9 @@ export default function VendorPortalPage() {
                         </div>
 
                         <div className="text-[11px] font-bold text-[#2C2624] mt-2 space-y-0.5">
+                          <div>{latest ? `Submitted · Revision #${latest.revision_number || 1}` : "Awaiting quotation"}</div>
+                          {rfq.collection_deadline && Date.parse(rfq.collection_deadline) > Date.parse(rfq.collection_started_at || "") &&
+                            <div>Closes {new Date(rfq.collection_deadline).toLocaleString()}</div>}
                           <div>📍 {rfq.delivery_address || "Delivery location in RFQ"}</div>
                           {rfq.project_name && <div>🏗️ Project: {rfq.project_name}</div>}
                           {rfq.requirement_code && (
@@ -1093,6 +1118,7 @@ export default function VendorPortalPage() {
                                 required
                                 min="0"
                                 step="0.01"
+                                aria-label={`Rate for ${item.material_name}`}
                                 value={item.unit_price_inr}
                                 onChange={(e) => {
                                   const val = Number(e.target.value);
@@ -1127,7 +1153,7 @@ export default function VendorPortalPage() {
                                 Item Total (incl. GST)
                               </label>
                               <div className="px-2.5 py-1.5 bg-[#FEF7EC] border-2 border-[#2C2624] text-xs font-mono font-black text-[#2C2624]">
-                                ₹{(((item.quantity * item.unit_price_inr * 100) + ((item.quantity * item.unit_price_inr * 100 * item.tax_rate_bps) / 10000)) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                                ₹{((lineBase(item) + lineTax(item)) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                               </div>
                             </div>
                           </div>
