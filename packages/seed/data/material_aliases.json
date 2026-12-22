@@ -1,1742 +1,628 @@
 [
   {
-    "id": "mal_00001",
-    "material_id": "mat_000036",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00002",
-    "material_id": "mat_000036",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00003",
-    "material_id": "mat_000036",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00004",
-    "material_id": "mat_000037",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00005",
-    "material_id": "mat_000037",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00006",
-    "material_id": "mat_000037",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00007",
-    "material_id": "mat_000113",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00008",
-    "material_id": "mat_000113",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
     "id": "mal_00009",
     "material_id": "mat_000113",
     "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00010",
-    "material_id": "mat_000114",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Ordinary Portland cement",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0004",
+    "staging_group": "M-1FC4B964228A",
+    "source": "legacy"
   },
   {
     "id": "mal_00011",
     "material_id": "mat_000114",
     "alias_name": "PPC Cement",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Portland pozzolana cement",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0004",
+    "staging_group": "M-D66265243A2A",
+    "source": "legacy"
   },
   {
     "id": "mal_00012",
     "material_id": "mat_000114",
     "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00013",
-    "material_id": "mat_000115",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00014",
-    "material_id": "mat_000115",
-    "alias_name": "PPC Cement",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Portland pozzolana cement",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0004",
+    "staging_group": "M-D66265243A2A",
+    "source": "legacy"
   },
   {
     "id": "mal_00015",
     "material_id": "mat_000115",
     "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00016",
-    "material_id": "mat_000116",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00017",
-    "material_id": "mat_000116",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00018",
-    "material_id": "mat_000116",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00019",
-    "material_id": "mat_000117",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00020",
-    "material_id": "mat_000117",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00021",
-    "material_id": "mat_000117",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00022",
-    "material_id": "mat_000118",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00023",
-    "material_id": "mat_000118",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00024",
-    "material_id": "mat_000118",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00025",
-    "material_id": "mat_000119",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00026",
-    "material_id": "mat_000119",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00027",
-    "material_id": "mat_000119",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00028",
-    "material_id": "mat_000120",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00029",
-    "material_id": "mat_000120",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00030",
-    "material_id": "mat_000120",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00031",
-    "material_id": "mat_000121",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00032",
-    "material_id": "mat_000121",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00033",
-    "material_id": "mat_000121",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00034",
-    "material_id": "mat_000122",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00035",
-    "material_id": "mat_000122",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00036",
-    "material_id": "mat_000122",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00037",
-    "material_id": "mat_000123",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00038",
-    "material_id": "mat_000123",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00039",
-    "material_id": "mat_000123",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00040",
-    "material_id": "mat_000124",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00041",
-    "material_id": "mat_000124",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00042",
-    "material_id": "mat_000124",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00043",
-    "material_id": "mat_000125",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00044",
-    "material_id": "mat_000125",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00045",
-    "material_id": "mat_000125",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00046",
-    "material_id": "mat_000126",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00047",
-    "material_id": "mat_000126",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00048",
-    "material_id": "mat_000126",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00049",
-    "material_id": "mat_000137",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00050",
-    "material_id": "mat_000137",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00051",
-    "material_id": "mat_000137",
-    "alias_name": "Simintu",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Portland slag cement",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0004",
+    "staging_group": "M-A8EABF7EC4F6",
+    "source": "legacy"
   },
   {
     "id": "mal_00052",
     "material_id": "mat_000165",
     "alias_name": "Red Brick",
-    "locale": "ta"
+    "locale": "ta",
+    "entity_type": "material",
+    "material_name": "Red clay brick",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0005",
+    "staging_group": "M-AFBCACF0E25A",
+    "source": "legacy"
   },
   {
     "id": "mal_00053",
     "material_id": "mat_000165",
     "alias_name": "Chengaal",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00054",
-    "material_id": "mat_000165",
-    "alias_name": "Chamber Brick",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00055",
-    "material_id": "mat_000180",
-    "alias_name": "Red Brick",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00056",
-    "material_id": "mat_000180",
-    "alias_name": "Chengaal",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00057",
-    "material_id": "mat_000180",
-    "alias_name": "Chamber Brick",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00058",
-    "material_id": "mat_000198",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00059",
-    "material_id": "mat_000198",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00060",
-    "material_id": "mat_000198",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00061",
-    "material_id": "mat_000204",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00062",
-    "material_id": "mat_000204",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00063",
-    "material_id": "mat_000204",
-    "alias_name": "Simintu",
-    "locale": "en"
+    "locale": "ta",
+    "entity_type": "material",
+    "material_name": "Red clay brick",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0005",
+    "staging_group": "M-AFBCACF0E25A",
+    "source": "legacy"
   },
   {
     "id": "mal_00064",
     "material_id": "mat_000205",
     "alias_name": "Sariya",
-    "locale": "ta"
+    "locale": "ta",
+    "entity_type": "material",
+    "material_name": "TMT bar",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0006",
+    "staging_group": "M-DD7AE3037AAE",
+    "source": "legacy"
   },
   {
     "id": "mal_00065",
     "material_id": "mat_000205",
     "alias_name": "Kambi",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00066",
-    "material_id": "mat_000205",
-    "alias_name": "Rebar Steel",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00067",
-    "material_id": "mat_000260",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00068",
-    "material_id": "mat_000260",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00069",
-    "material_id": "mat_000260",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00070",
-    "material_id": "mat_000302",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00071",
-    "material_id": "mat_000302",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00072",
-    "material_id": "mat_000302",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00073",
-    "material_id": "mat_000317",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00074",
-    "material_id": "mat_000317",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00075",
-    "material_id": "mat_000317",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00076",
-    "material_id": "mat_000421",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00077",
-    "material_id": "mat_000421",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00078",
-    "material_id": "mat_000421",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00079",
-    "material_id": "mat_000462",
-    "alias_name": "Interior Wall Paint",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00080",
-    "material_id": "mat_000462",
-    "alias_name": "Plastic Paint",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00081",
-    "material_id": "mat_000472",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00082",
-    "material_id": "mat_000472",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00083",
-    "material_id": "mat_000472",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00084",
-    "material_id": "mat_000494",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00085",
-    "material_id": "mat_000494",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00086",
-    "material_id": "mat_000494",
-    "alias_name": "Simintu",
-    "locale": "en"
+    "locale": "ta",
+    "entity_type": "material",
+    "material_name": "TMT bar",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0006",
+    "staging_group": "M-DD7AE3037AAE",
+    "source": "legacy"
   },
   {
     "id": "mal_00087",
     "material_id": "mat_000519",
     "alias_name": "CPVC Plumbing Pipe",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00088",
-    "material_id": "mat_000519",
-    "alias_name": "Hot Water Pipe",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00089",
-    "material_id": "mat_000595",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00090",
-    "material_id": "mat_000595",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00091",
-    "material_id": "mat_000595",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00092",
-    "material_id": "mat_000636",
-    "alias_name": "Interior Wall Paint",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00093",
-    "material_id": "mat_000636",
-    "alias_name": "Plastic Paint",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00094",
-    "material_id": "mat_000640",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00095",
-    "material_id": "mat_000640",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00096",
-    "material_id": "mat_000640",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00097",
-    "material_id": "mat_000668",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00098",
-    "material_id": "mat_000668",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00099",
-    "material_id": "mat_000668",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00100",
-    "material_id": "mat_000735",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00101",
-    "material_id": "mat_000735",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00102",
-    "material_id": "mat_000735",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00103",
-    "material_id": "mat_000767",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00104",
-    "material_id": "mat_000767",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00105",
-    "material_id": "mat_000767",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00106",
-    "material_id": "mat_000774",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00107",
-    "material_id": "mat_000774",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00108",
-    "material_id": "mat_000774",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00109",
-    "material_id": "mat_001132",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00110",
-    "material_id": "mat_001132",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00111",
-    "material_id": "mat_001132",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00112",
-    "material_id": "mat_001224",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00113",
-    "material_id": "mat_001224",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00114",
-    "material_id": "mat_001224",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00115",
-    "material_id": "mat_001254",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00116",
-    "material_id": "mat_001254",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00117",
-    "material_id": "mat_001254",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00118",
-    "material_id": "mat_001289",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00119",
-    "material_id": "mat_001289",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00120",
-    "material_id": "mat_001289",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00121",
-    "material_id": "mat_001294",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00122",
-    "material_id": "mat_001294",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00123",
-    "material_id": "mat_001294",
-    "alias_name": "Simintu",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "CPVC pipe",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0012",
+    "staging_group": "M-6C80606D7CBB",
+    "source": "legacy"
   },
   {
     "id": "mal_00124",
     "material_id": "mat_001298",
     "alias_name": "Interior Wall Paint",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Acrylic emulsion paint",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0039",
+    "staging_group": "M-705F2017777E",
+    "source": "legacy"
   },
   {
     "id": "mal_00125",
     "material_id": "mat_001298",
     "alias_name": "Plastic Paint",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00126",
-    "material_id": "mat_001327",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00127",
-    "material_id": "mat_001327",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00128",
-    "material_id": "mat_001327",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00129",
-    "material_id": "mat_001375",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00130",
-    "material_id": "mat_001375",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00131",
-    "material_id": "mat_001375",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00132",
-    "material_id": "mat_001376",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00133",
-    "material_id": "mat_001376",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00134",
-    "material_id": "mat_001376",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00135",
-    "material_id": "mat_001377",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00136",
-    "material_id": "mat_001377",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00137",
-    "material_id": "mat_001377",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00138",
-    "material_id": "mat_001396",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00139",
-    "material_id": "mat_001396",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00140",
-    "material_id": "mat_001396",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00141",
-    "material_id": "mat_001397",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00142",
-    "material_id": "mat_001397",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00143",
-    "material_id": "mat_001397",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00144",
-    "material_id": "mat_001398",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00145",
-    "material_id": "mat_001398",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00146",
-    "material_id": "mat_001398",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00147",
-    "material_id": "mat_001434",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00148",
-    "material_id": "mat_001434",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00149",
-    "material_id": "mat_001434",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00150",
-    "material_id": "mat_001435",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00151",
-    "material_id": "mat_001435",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00152",
-    "material_id": "mat_001435",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00153",
-    "material_id": "mat_001436",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00154",
-    "material_id": "mat_001436",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00155",
-    "material_id": "mat_001436",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00156",
-    "material_id": "mat_001439",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00157",
-    "material_id": "mat_001439",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00158",
-    "material_id": "mat_001439",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00159",
-    "material_id": "mat_001467",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00160",
-    "material_id": "mat_001467",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00161",
-    "material_id": "mat_001467",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00162",
-    "material_id": "mat_001564",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00163",
-    "material_id": "mat_001564",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00164",
-    "material_id": "mat_001564",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00165",
-    "material_id": "mat_002090",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00166",
-    "material_id": "mat_002090",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00167",
-    "material_id": "mat_002090",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00168",
-    "material_id": "mat_002172",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00169",
-    "material_id": "mat_002172",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00170",
-    "material_id": "mat_002172",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00171",
-    "material_id": "mat_002235",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00172",
-    "material_id": "mat_002235",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00173",
-    "material_id": "mat_002235",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00174",
-    "material_id": "mat_002781",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00175",
-    "material_id": "mat_002781",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00176",
-    "material_id": "mat_002781",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00177",
-    "material_id": "mat_002784",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00178",
-    "material_id": "mat_002784",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00179",
-    "material_id": "mat_002784",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00180",
-    "material_id": "mat_002823",
-    "alias_name": "Interior Wall Paint",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00181",
-    "material_id": "mat_002823",
-    "alias_name": "Plastic Paint",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00182",
-    "material_id": "mat_002962",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00183",
-    "material_id": "mat_002962",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00184",
-    "material_id": "mat_002962",
-    "alias_name": "Simintu",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Acrylic emulsion paint",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0039",
+    "staging_group": "M-705F2017777E",
+    "source": "legacy"
   },
   {
     "id": "mal_00185",
     "material_id": "mat_003813",
     "alias_name": "CPVC Plumbing Pipe",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00186",
-    "material_id": "mat_003813",
-    "alias_name": "Hot Water Pipe",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00187",
-    "material_id": "mat_004607",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00188",
-    "material_id": "mat_004607",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00189",
-    "material_id": "mat_004607",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00190",
-    "material_id": "mat_004888",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00191",
-    "material_id": "mat_004888",
-    "alias_name": "PPC Cement",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "CPVC pipe",
+    "category_id": "cat_004",
+    "subcategory_id": "sub_0106",
+    "staging_group": "M-6C80606D7CBB",
+    "source": "legacy"
   },
   {
     "id": "mal_00192",
     "material_id": "mat_004888",
     "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00193",
-    "material_id": "mat_004889",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Ordinary Portland cement",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0144",
+    "staging_group": "M-1FC4B964228A",
+    "source": "legacy"
   },
   {
     "id": "mal_00194",
     "material_id": "mat_004889",
     "alias_name": "PPC Cement",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Portland pozzolana cement",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0144",
+    "staging_group": "M-D66265243A2A",
+    "source": "legacy"
   },
   {
     "id": "mal_00195",
     "material_id": "mat_004889",
     "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00196",
-    "material_id": "mat_004890",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00197",
-    "material_id": "mat_004890",
-    "alias_name": "PPC Cement",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Portland pozzolana cement",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0144",
+    "staging_group": "M-D66265243A2A",
+    "source": "legacy"
   },
   {
     "id": "mal_00198",
     "material_id": "mat_004890",
     "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00199",
-    "material_id": "mat_004891",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00200",
-    "material_id": "mat_004891",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00201",
-    "material_id": "mat_004891",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00202",
-    "material_id": "mat_004892",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00203",
-    "material_id": "mat_004892",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00204",
-    "material_id": "mat_004892",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00205",
-    "material_id": "mat_004893",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00206",
-    "material_id": "mat_004893",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00207",
-    "material_id": "mat_004893",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00208",
-    "material_id": "mat_004894",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00209",
-    "material_id": "mat_004894",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00210",
-    "material_id": "mat_004894",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00211",
-    "material_id": "mat_004895",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00212",
-    "material_id": "mat_004895",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00213",
-    "material_id": "mat_004895",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00214",
-    "material_id": "mat_004896",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00215",
-    "material_id": "mat_004896",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00216",
-    "material_id": "mat_004896",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00217",
-    "material_id": "mat_004897",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00218",
-    "material_id": "mat_004897",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00219",
-    "material_id": "mat_004897",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00220",
-    "material_id": "mat_004898",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00221",
-    "material_id": "mat_004898",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00222",
-    "material_id": "mat_004898",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00223",
-    "material_id": "mat_004899",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00224",
-    "material_id": "mat_004899",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00225",
-    "material_id": "mat_004899",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00226",
-    "material_id": "mat_004900",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00227",
-    "material_id": "mat_004900",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00228",
-    "material_id": "mat_004900",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00229",
-    "material_id": "mat_004908",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00230",
-    "material_id": "mat_004908",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00231",
-    "material_id": "mat_004908",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00232",
-    "material_id": "mat_004916",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00233",
-    "material_id": "mat_004916",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00234",
-    "material_id": "mat_004916",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00235",
-    "material_id": "mat_004947",
-    "alias_name": "Red Brick",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00236",
-    "material_id": "mat_004947",
-    "alias_name": "Chengaal",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00237",
-    "material_id": "mat_004947",
-    "alias_name": "Chamber Brick",
-    "locale": "ta"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Portland slag cement",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0144",
+    "staging_group": "M-A8EABF7EC4F6",
+    "source": "legacy"
   },
   {
     "id": "mal_00238",
     "material_id": "mat_004958",
     "alias_name": "Hollow Block",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00239",
-    "material_id": "mat_004958",
-    "alias_name": "Hollow Brick",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Hollow concrete block",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0145",
+    "staging_group": "M-466131974286",
+    "source": "legacy"
   },
   {
     "id": "mal_00240",
     "material_id": "mat_004959",
     "alias_name": "Solid Block",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00241",
-    "material_id": "mat_004959",
-    "alias_name": "Cement Block",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00242",
-    "material_id": "mat_004972",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00243",
-    "material_id": "mat_004972",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00244",
-    "material_id": "mat_004972",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00245",
-    "material_id": "mat_004977",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00246",
-    "material_id": "mat_004977",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00247",
-    "material_id": "mat_004977",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00248",
-    "material_id": "mat_005055",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00249",
-    "material_id": "mat_005055",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00250",
-    "material_id": "mat_005055",
-    "alias_name": "Simintu",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Solid concrete block",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0145",
+    "staging_group": "M-77ED3860A830",
+    "source": "legacy"
   },
   {
     "id": "mal_00251",
     "material_id": "mat_005072",
     "alias_name": "CPVC Plumbing Pipe",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00252",
-    "material_id": "mat_005072",
-    "alias_name": "Hot Water Pipe",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00253",
-    "material_id": "mat_005127",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00254",
-    "material_id": "mat_005127",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00255",
-    "material_id": "mat_005127",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00256",
-    "material_id": "mat_005177",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00257",
-    "material_id": "mat_005177",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00258",
-    "material_id": "mat_005177",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00259",
-    "material_id": "mat_005178",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00260",
-    "material_id": "mat_005178",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00261",
-    "material_id": "mat_005178",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00262",
-    "material_id": "mat_005248",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00263",
-    "material_id": "mat_005248",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00264",
-    "material_id": "mat_005248",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00265",
-    "material_id": "mat_005258",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00266",
-    "material_id": "mat_005258",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00267",
-    "material_id": "mat_005258",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00268",
-    "material_id": "mat_005294",
-    "alias_name": "Interior Wall Paint",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "CPVC pipe",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0148",
+    "staging_group": "M-6C80606D7CBB",
+    "source": "legacy"
   },
   {
     "id": "mal_00269",
     "material_id": "mat_005294",
     "alias_name": "Plastic Paint",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Acrylic emulsion paint",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0155",
+    "staging_group": "M-705F2017777E",
+    "source": "legacy"
   },
   {
-    "id": "mal_00270",
-    "material_id": "mat_005295",
+    "id": "mal_955e9dc8f75afb1d83d5a97f",
+    "material_id": "mat_001373",
+    "alias_name": "athangudi cement tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi handmade tile",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0041",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-687A95A953D5"
+  },
+  {
+    "id": "mal_41cb354759e639f447e1c25a",
+    "material_id": "mat_002060",
+    "alias_name": "athangudi cement tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi tile",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0054",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-687A95A953D5"
+  },
+  {
+    "id": "mal_57c9950268a24a568e68a381",
+    "material_id": "mat_002167",
+    "alias_name": "athangudi cement tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi tile flooring",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0057",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-687A95A953D5"
+  },
+  {
+    "id": "mal_ef9041382b06cd6f7e9d660f",
+    "material_id": "mat_001224",
+    "alias_name": "Athangudi handmade tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi cement tile",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0037",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-C8C9E6AB7DEA"
+  },
+  {
+    "id": "mal_05f99528dc9fa04d6cb033d7",
+    "material_id": "mat_002060",
+    "alias_name": "Athangudi handmade tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi tile",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0054",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-C8C9E6AB7DEA"
+  },
+  {
+    "id": "mal_98cd33bfa111fc9b695833ff",
+    "material_id": "mat_002090",
+    "alias_name": "Athangudi handmade tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi cement tile",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0054",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-C8C9E6AB7DEA"
+  },
+  {
+    "id": "mal_b5f79d13a41506efd3123e83",
+    "material_id": "mat_002167",
+    "alias_name": "Athangudi handmade tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi tile flooring",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0057",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-C8C9E6AB7DEA"
+  },
+  {
+    "id": "mal_97ed281b0c2ab4b8d830a73e",
+    "material_id": "mat_001224",
+    "alias_name": "Athangudi tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi cement tile",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0037",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-A750B4507D95"
+  },
+  {
+    "id": "mal_b6d7432da8aba80353b113b3",
+    "material_id": "mat_001373",
+    "alias_name": "Athangudi tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi handmade tile",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0041",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-A750B4507D95"
+  },
+  {
+    "id": "mal_cbb1e285b33a709d9fd1c63f",
+    "material_id": "mat_002090",
+    "alias_name": "Athangudi tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi cement tile",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0054",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-A750B4507D95"
+  },
+  {
+    "id": "mal_f7ed5e6f264915f6221e5025",
+    "material_id": "mat_002167",
+    "alias_name": "Athangudi tile",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi tile flooring",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0057",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-A750B4507D95"
+  },
+  {
+    "id": "mal_0e22c67b93a9326c3e68837f",
+    "material_id": "mat_001224",
+    "alias_name": "Athangudi tile flooring",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi cement tile",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0037",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-2AA76DB8F4F4"
+  },
+  {
+    "id": "mal_43d04bc23b1c67fe46d6307f",
+    "material_id": "mat_001373",
+    "alias_name": "Athangudi tile flooring",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi handmade tile",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0041",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-2AA76DB8F4F4"
+  },
+  {
+    "id": "mal_30e6fe4613306a964601ca2f",
+    "material_id": "mat_002060",
+    "alias_name": "Athangudi tile flooring",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi tile",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0054",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-2AA76DB8F4F4"
+  },
+  {
+    "id": "mal_35834643ab4e287391c25500",
+    "material_id": "mat_002090",
+    "alias_name": "Athangudi tile flooring",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Athangudi cement tile",
+    "category_id": "cat_002",
+    "subcategory_id": "sub_0054",
+    "staging_group": "M-38A2AF5B67E2",
+    "source": "A-2AA76DB8F4F4"
+  },
+  {
+    "id": "mal_0fb436ecc915265c00e02c7c",
+    "material_id": "mat_000113",
+    "alias_name": "OPC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Ordinary Portland cement",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0004",
+    "staging_group": "M-1FC4B964228A",
+    "source": "A-62AEE8E73DA6"
+  },
+  {
+    "id": "mal_af8a65ac1ab9a845d4b927b3",
+    "material_id": "mat_004888",
+    "alias_name": "OPC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Ordinary Portland cement",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0144",
+    "staging_group": "M-1FC4B964228A",
+    "source": "A-62AEE8E73DA6"
+  },
+  {
+    "id": "mal_3459aca019fec540038a9b1d",
+    "material_id": "mat_000114",
+    "alias_name": "PPC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Portland pozzolana cement",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0004",
+    "staging_group": "M-D66265243A2A",
+    "source": "A-CB6ED357F7E6"
+  },
+  {
+    "id": "mal_c44dc38bae96908b97c8eac7",
+    "material_id": "mat_004889",
+    "alias_name": "PPC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Portland pozzolana cement",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0144",
+    "staging_group": "M-D66265243A2A",
+    "source": "A-CB6ED357F7E6"
+  },
+  {
+    "id": "mal_a9181f6e0cfd1820f15dd72d",
+    "material_id": "mat_000115",
+    "alias_name": "PSC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Portland slag cement",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0004",
+    "staging_group": "M-A8EABF7EC4F6",
+    "source": "A-504D5F205AD9"
+  },
+  {
+    "id": "mal_49d33139a72db76d17671b9c",
+    "material_id": "mat_004890",
+    "alias_name": "PSC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Portland slag cement",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0144",
+    "staging_group": "M-A8EABF7EC4F6",
+    "source": "A-504D5F205AD9"
+  },
+  {
+    "id": "mal_bd215743f7503bda19062c60",
+    "material_id": "mat_000205",
+    "alias_name": "TMT",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "TMT bar",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0006",
+    "staging_group": "M-DD7AE3037AAE",
+    "source": "A-E95649FD6CE5"
+  },
+  {
+    "id": "mal_336de2df903007a389499a3a",
+    "material_id": "mat_000519",
+    "alias_name": "CPVC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "CPVC pipe",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0012",
+    "staging_group": "M-6C80606D7CBB",
+    "source": "A-B32B5415E926"
+  },
+  {
+    "id": "mal_45cd7f0d4e16525df297df9e",
+    "material_id": "mat_003813",
+    "alias_name": "CPVC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "CPVC pipe",
+    "category_id": "cat_004",
+    "subcategory_id": "sub_0106",
+    "staging_group": "M-6C80606D7CBB",
+    "source": "A-B32B5415E926"
+  },
+  {
+    "id": "mal_d0fbece7b1e2c69f1b812176",
+    "material_id": "mat_005072",
+    "alias_name": "CPVC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "CPVC pipe",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0148",
+    "staging_group": "M-6C80606D7CBB",
+    "source": "A-B32B5415E926"
+  },
+  {
+    "id": "mal_d124856d6df42008a14003fe",
+    "material_id": "mat_003912",
+    "alias_name": "MCB",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Miniature circuit breaker",
+    "category_id": "cat_004",
+    "subcategory_id": "sub_0107",
+    "staging_group": "M-ED6D0691F390",
+    "source": "A-08AE32E8DD72"
+  },
+  {
+    "id": "mal_f32e782178c8f6bb57480494",
+    "material_id": "mat_000127",
+    "alias_name": "RMC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Ready-mix concrete",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0004",
+    "staging_group": "M-56103E030AC6",
+    "source": "A-FA39052FD2DD"
+  },
+  {
+    "id": "mal_f0c0ce6c74b779026a4e3d5d",
+    "material_id": "mat_004917",
+    "alias_name": "RMC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Ready-mix concrete",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0144",
+    "staging_group": "M-56103E030AC6",
+    "source": "A-FA39052FD2DD"
+  },
+  {
+    "id": "mal_2fe629018f2d51405e3214ce",
+    "material_id": "mat_000171",
+    "alias_name": "AAC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "AAC block",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0005",
+    "staging_group": "M-1B54C7CFFECC",
+    "source": "A-5A54725A83F6"
+  },
+  {
+    "id": "mal_3b8c17b0516759ba7a4ed3fb",
+    "material_id": "mat_004956",
+    "alias_name": "AAC",
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "AAC block",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0145",
+    "staging_group": "M-1B54C7CFFECC",
+    "source": "A-5A54725A83F6"
+  },
+  {
+    "id": "mal_00007",
+    "material_id": "mat_000113",
     "alias_name": "OPC 53 Cement",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Ordinary Portland cement",
+    "category_id": "cat_001",
+    "subcategory_id": "sub_0004",
+    "staging_group": "M-1FC4B964228A",
+    "source": "legacy",
+    "scope": "OPC parent lookup only. Grade 53 documented in Variants rows 6 and 8."
   },
   {
-    "id": "mal_00271",
-    "material_id": "mat_005295",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00272",
-    "material_id": "mat_005295",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00273",
-    "material_id": "mat_005498",
+    "id": "mal_00190",
+    "material_id": "mat_004888",
     "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00274",
-    "material_id": "mat_005498",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00275",
-    "material_id": "mat_005498",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00276",
-    "material_id": "mat_005531",
-    "alias_name": "Red Brick",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00277",
-    "material_id": "mat_005531",
-    "alias_name": "Chengaal",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00278",
-    "material_id": "mat_005531",
-    "alias_name": "Chamber Brick",
-    "locale": "ta"
-  },
-  {
-    "id": "mal_00279",
-    "material_id": "mat_005538",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00280",
-    "material_id": "mat_005538",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00281",
-    "material_id": "mat_005538",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00282",
-    "material_id": "mat_005627",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00283",
-    "material_id": "mat_005627",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00284",
-    "material_id": "mat_005627",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00285",
-    "material_id": "mat_006239",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00286",
-    "material_id": "mat_006239",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00287",
-    "material_id": "mat_006239",
-    "alias_name": "Simintu",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00288",
-    "material_id": "mat_006301",
-    "alias_name": "OPC 53 Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00289",
-    "material_id": "mat_006301",
-    "alias_name": "PPC Cement",
-    "locale": "en"
-  },
-  {
-    "id": "mal_00290",
-    "material_id": "mat_006301",
-    "alias_name": "Simintu",
-    "locale": "en"
+    "locale": "en",
+    "entity_type": "material",
+    "material_name": "Ordinary Portland cement",
+    "category_id": "cat_006",
+    "subcategory_id": "sub_0144",
+    "staging_group": "M-1FC4B964228A",
+    "source": "legacy",
+    "scope": "OPC parent lookup only. Grade 53 documented in Variants rows 6 and 8."
   }
 ]

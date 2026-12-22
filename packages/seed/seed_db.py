@@ -12,8 +12,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 import json
 import hashlib
 from packages.db.session import SessionLocal, init_db
+from packages.seed.material_aliases import seed_material_aliases
 from packages.db.models import (
-    Organization, User, Category, Subcategory, Material, MaterialAlias,
+    Organization, User, Category, Subcategory, Material,
     ServiceCategory, Service,
     Vendor, VendorAlias, VendorCategoryMapping, VendorMaterialMapping, VendorServiceMapping,
     Project
@@ -225,28 +226,8 @@ def seed_database():
                 db.commit()
 
         # 5b. Seed Material Aliases
-        mat_alias_file = os.path.join(data_dir, "material_aliases.json")
-        if os.path.exists(mat_alias_file):
-            with open(mat_alias_file, encoding="utf-8") as f:
-                mat_aliases_data = json.load(f)
-            existing_ma = {
-                (r[0], r[1].lower())
-                for r in db.query(MaterialAlias.material_id, MaterialAlias.alias_name).all()
-            }
-            existing_mat_ids = {r[0] for r in db.query(Material.id).all()}
-            ma_to_add = []
-            for ma in mat_aliases_data:
-                if ma["material_id"] in existing_mat_ids and (ma["material_id"], ma["alias_name"].lower()) not in existing_ma:
-                    ma_to_add.append(MaterialAlias(
-                        id=ma["id"],
-                        material_id=ma["material_id"],
-                        alias_name=ma["alias_name"],
-                        locale=ma.get("locale") or "en",
-                    ))
-                    existing_ma.add((ma["material_id"], ma["alias_name"].lower()))
-            if ma_to_add:
-                db.bulk_save_objects(ma_to_add)
-                db.commit()
+        if seed_material_aliases(db):
+            db.commit()
 
         # 5c. Seed Service Categories & Services
         scat_file = os.path.join(data_dir, "service_categories.json")
