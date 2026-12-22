@@ -543,7 +543,7 @@ def regenerate_api_key(
     cred = (
         db.query(IntegrationCredential)
         .filter(IntegrationCredential.id == key_id, IntegrationCredential.org_id == org.id)
-        .first()
+        .with_for_update().first()
     )
     if not cred:
         raise HTTPException(status_code=404, detail="API key not found")
@@ -561,6 +561,7 @@ def regenerate_api_key(
     new_hash = _hash_api_key(raw_key)
     previous_prefix = cred.key_prefix or cred.client_id
 
+    cred.api_key_encrypted = None
     cred.api_key_hash = new_hash
     cred.key_prefix = new_prefix
     cred.is_active = True
@@ -583,6 +584,7 @@ def regenerate_api_key(
         "key_prefix": new_prefix,
         "api_key": raw_key,  # Displayed ONCE only; never stored or logged in plaintext.
         "regenerated": True,
+        "label": cred.key_label,
         "is_active": bool(cred.is_active) and cred.revoked_at is None,
         "created_at": cred.created_at.isoformat() if cred.created_at else None,
         "warning": "Copy this new API key now. It cannot be retrieved again. The previous key is immediately invalid.",

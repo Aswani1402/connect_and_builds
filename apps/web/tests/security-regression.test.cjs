@@ -1840,7 +1840,14 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select * from integration_credentials where org_id = $1 order by")) {
       return state.integration_credentials.filter((c) => c.org_id === params[0]);
     }
-    if (q.startsWith("insert into integration_credentials")) {
+    if (q.startsWith("insert into integration_credentials") || q.startsWith("with revoked as ( update integration_credentials")) {
+      if (q.startsWith("with revoked")) {
+        const old = state.integration_credentials.find(c => c.id === params[10] && c.org_id === params[1]
+          && c.integration_id === params[2] && c.is_active && !c.revoked_at);
+        if (!old) return [];
+        old.is_active = false;
+        old.revoked_at = nowIso();
+      }
       const rec = {
         id: params[0], org_id: params[1], integration_id: params[2], integration_name: params[3],
         client_id: params[4], secret_key: "[bearer_hashed_only]", key_prefix: params[5],
@@ -2635,6 +2642,10 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     assert.notEqual(rotated.body.api_key, created.api_key);
     assert.equal(rotated.body.replaced_key_id, created.id);
     assert.equal(rotated.body.replaced_key_revoked, true);
+    assert.equal(rotated.body.label, created.label);
+    const replay = await callRoute("POST", `/api/v1/integrations/api-keys/${created.id}/regenerate`, { token });
+    assert.equal(replay.status, 409);
+    assert.equal(activeMockDb.state.integration_credentials.filter(c => c.is_active).length, 1);
 
     const oldKey = await callRoute("GET", "/api/v1/integrations/requirements/ER-X", { apiKey: created.api_key });
     assert.equal(oldKey.status, 401);

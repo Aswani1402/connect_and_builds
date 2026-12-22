@@ -885,7 +885,7 @@ async function attemptDelivery(delivery: any, endpoint: any) {
       }
       return deliveredRow;
     }
-    errText = `HTTP ${statusCode}: ${String(res.body || "").slice(0, 300)}`;
+    errText = `Receiver returned HTTP ${statusCode}`;
   } catch (err: any) {
     if (err instanceof OutboundUrlError) {
       errText = "Webhook endpoint URL is not permitted.";
@@ -1667,7 +1667,7 @@ export async function updateIntegrationConfig(user: SessionUser, body: any) {
   });
 }
 
-async function issueIntegrationApiKey(org: any, intg: any, userId: string, label?: string) {
+async function issueIntegrationApiKey(org: any, intg: any, userId: string, label: string, replaceId?: string) {
   const keyMode = (process.env.INTEGRATION_KEY_MODE || process.env.NANJIL_INTEGRATION_KEY_MODE || '').trim().toLowerCase();
   const isLiveKeyMode = keyMode === 'live' || process.env.VERCEL_ENV === 'production';
   const keyPrefixEnv = isLiveKeyMode ? 'nb_live_' : 'nb_test_';
@@ -1676,13 +1676,20 @@ async function issueIntegrationApiKey(org: any, intg: any, userId: string, label
   const keyHash = hashApiKey(rawKey);
   const keyLabel = label ? String(label).trim().slice(0, 100) || null : null;
 
+  const params = [newId("icr"), org.id, intg.id, intg.provider, `key_${crypto.randomBytes(8).toString("hex")}`,
+    keyPrefix, keyHash, null, keyLabel, userId];
+  const rotation = replaceId ? `with revoked as (
+    update integration_credentials set is_active=false, revoked_at=now(), api_key_encrypted=null, updated_at=now()
+    where id=$11 and org_id=$2 and integration_id=$3 and is_active and revoked_at is null returning id
+  )` : "";
+  if (replaceId) params.push(replaceId);
   const cred = await sqlOne<any>(
-    `insert into integration_credentials
+    `${rotation} insert into integration_credentials
       (id, org_id, integration_id, integration_name, client_id, secret_key, key_prefix, api_key_hash, api_key_encrypted, key_label, created_by, is_active, created_at, updated_at)
-     values ($1, $2, $3, $4, $5, '[bearer_hashed_only]', $6, $7, $8, $9, $10, true, now(), now())
-     returning *`,
-    [newId("icr"), org.id, intg.id, intg.provider, `key_${crypto.randomBytes(8).toString("hex")}`, keyPrefix, keyHash, null, keyLabel, userId]
+     select $1, $2, $3, $4, $5, '[bearer_hashed_only]', $6, $7, $8, $9, $10, true, now(), now()
+     ${replaceId ? "from revoked" : ""} returning *`, params, {readOnly:false}
   );
+  if (!cred) return null;
 
   await auditIntegration("INTEGRATION_KEY_CREATED", "integration_credential", cred.id, {
     orgId: org.id,
@@ -1698,7 +1705,7 @@ export async function createIntegrationApiKey(user: SessionUser, body: any) {
   if (!org) return errResp(403, "Builder or administrator organization required.");
   const intg = await getOrCreateOrgIntegration(org);
 
-  const label = String(body?.label ?? "").trim();
+  const label = typeof body?.label === "string" ? body.label.trim() : "";
   if (!label) return errResp(422, "API key name is required.");
   if (label.length > 100) return errResp(422, "API key name must be 100 characters or fewer.");
 
@@ -1725,14 +1732,10 @@ export async function regenerateIntegrationApiKey(user: SessionUser, keyId: stri
   );
   if (!existing) return errResp(404, "API key not found");
 
-  const revoked = await sqlOne<any>(
-    `update integration_credentials
-     set is_active = false, revoked_at = now(), api_key_encrypted = null, updated_at = now()
-     where id = $1 and org_id = $2 and is_active = true
-     returning *`,
-    [keyId, org.id]
-  );
-  const { cred, rawKey, keyPrefix } = await issueIntegrationApiKey(org, intg, user.id, `Rotated ${existing.key_prefix || existing.client_id}`);
+  const label = existing.key_label || "Rotated key";
+  const replacement = await issueIntegrationApiKey(org, intg, user.id, label, keyId);
+  if (!replacement) return errResp(409, "Cannot regenerate a revoked key.");
+  const { cred, rawKey, keyPrefix } = replacement;
 
   await auditIntegration("INTEGRATION_KEY_REGENERATED", "integration_credential", cred.id, {
     orgId: org.id,
@@ -1740,7 +1743,7 @@ export async function regenerateIntegrationApiKey(user: SessionUser, keyId: stri
     details: {
       previous_key_id: keyId,
       previous_key_prefix: existing.key_prefix || existing.client_id,
-      previous_key_revoked: Boolean(revoked),
+      previous_key_revoked: true,
     },
   });
 
@@ -1750,7 +1753,8 @@ export async function regenerateIntegrationApiKey(user: SessionUser, keyId: stri
     api_key: rawKey,
     created_at: iso(cred.created_at),
     replaced_key_id: keyId,
-    replaced_key_revoked: Boolean(revoked),
+    replaced_key_revoked: true,
+    label,
     warning: "Copy this key now and store it securely. It is shown only once; the previous key has been revoked.",
   });
 }

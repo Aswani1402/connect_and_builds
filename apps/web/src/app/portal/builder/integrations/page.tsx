@@ -6,6 +6,7 @@ import { fetchApi } from "@/lib/api";
 
 const ALL_EVENTS = [
   "rfq.created",
+  "rfq.collection_extended",
   "quote.received",
   "rfq.comparison_ready",
   "rfq.completed",
@@ -136,6 +137,7 @@ export default function BuilderIntegrationsPage() {
   };
 
   const handleRevokeKey = async (keyId: string) => {
+    if (!window.confirm("Revoke this API key? Applications using it will lose access immediately.")) return;
     setError(null);
     setNotice(null);
     try {
@@ -143,6 +145,7 @@ export default function BuilderIntegrationsPage() {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });
+      setRevealedApiKey(null);
       setNotice("API key revoked. Requests using it will now be rejected.");
       await loadConfig(token);
     } catch (err: any) {
@@ -153,6 +156,8 @@ export default function BuilderIntegrationsPage() {
   const handleSaveWebhook = async (rotateSecret = false) => {
     setError(null);
     setNotice(null);
+    if (rotateSecret && !window.confirm("Rotate the signing secret? Update the receiver before the next delivery.")) return;
+    setTestResult(null);
     if (webhookEvents.length === 0) {
       setError("Select at least one event for the webhook to receive.");
       return;
@@ -478,7 +483,7 @@ export default function BuilderIntegrationsPage() {
               placeholder="My ERP Integration"
               maxLength={100}
               aria-required="true"
-              className="flex-1 border-2 border-[#2C2624] p-2.5 text-xs font-bold"
+              className="min-w-0 flex-1 border-2 border-[#2C2624] p-2.5 text-xs font-bold"
             />
             <button
               type="button"
@@ -500,9 +505,10 @@ export default function BuilderIntegrationsPage() {
               <input
                 type="text"
                 readOnly
+                aria-label="New API key"
                 value={revealedApiKey}
                 onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="flex-1 border-2 border-[#2C2624] bg-white p-2 font-mono text-xs font-bold"
+                className="min-w-0 flex-1 border-2 border-[#2C2624] bg-white p-2 font-mono text-xs font-bold"
               />
               <button
                 type="button"
@@ -534,7 +540,7 @@ export default function BuilderIntegrationsPage() {
                     k.is_active ? "bg-[#15803D] text-white" : "bg-[#E5E0D8] text-[#2C2624]/70"
                   }`}
                 >
-                  {k.is_active ? "Active" : "Inactive"}
+                  {k.is_active ? "Active" : k.revoked_at ? "Revoked" : "Inactive"}
                 </span>
                 {k.is_active && (
                   <>
@@ -588,7 +594,7 @@ export default function BuilderIntegrationsPage() {
                 readOnly
                 value={apiBaseUrl}
                 onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="flex-1 border-2 border-[#2C2624] bg-[#FEF7EC] p-2.5 font-mono text-xs font-bold"
+                className="min-w-0 flex-1 border-2 border-[#2C2624] bg-[#FEF7EC] p-2.5 font-mono text-xs font-bold"
               />
               <button
                 type="button"
@@ -697,7 +703,7 @@ export default function BuilderIntegrationsPage() {
                 readOnly
                 value={revealedWebhookSecret}
                 onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="flex-1 border-2 border-[#2C2624] bg-white p-2 font-mono text-xs font-bold"
+                className="min-w-0 flex-1 border-2 border-[#2C2624] bg-white p-2 font-mono text-xs font-bold"
               />
               <button
                 type="button"
@@ -731,7 +737,7 @@ export default function BuilderIntegrationsPage() {
           <button
             type="button"
             onClick={handleTestEvent}
-            disabled={testing || !webhookUrl}
+            disabled={testing || !webhookEnabled || !data?.webhooks?.[0]?.is_enabled || webhookUrl.trim() !== data.webhooks[0].url}
             className="border-2 border-[#2C2624] bg-[#FFE1C3] px-4 py-2 text-xs font-black uppercase shadow-[2px_2px_0px_#2C2624] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {testing ? "Sending…" : "Send Test Event"}

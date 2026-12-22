@@ -313,6 +313,12 @@ describe("TASK 28E integration API key authorization (Next)", () => {
       }
       if (/select \* from integrations where id = \$1/i.test(query)) return state.integrations[params[0]] || null;
       if (/insert into integration_credentials/i.test(query)) {
+        if (/with revoked/i.test(query)) {
+          const old = state.creds.find((c) => c.id === params[10] && c.org_id === params[1] &&
+            c.integration_id === params[2] && c.is_active && !c.revoked_at);
+          if (!old) return null;
+          Object.assign(old, { is_active: false, revoked_at: new Date(), api_key_encrypted: null });
+        }
         const row = {
           id: params[0],
           org_id: params[1],
