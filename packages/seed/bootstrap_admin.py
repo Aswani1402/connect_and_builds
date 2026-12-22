@@ -1,5 +1,5 @@
 """
-NanjilBuilds — Safe Admin Bootstrap (disposable / local test databases only)
+Connect and Builds — Safe Admin Bootstrap (disposable / local test databases only)
 
 Purpose
 -------
@@ -181,7 +181,7 @@ def main() -> None:
             from packages.db.models.base import generate_ulid
             org = Organization(
                 id=generate_ulid("org"),
-                name="NanjilBuilds Platform Admin",
+                name="Connect and Builds Platform Admin",
                 slug="nanjilbuilds-platform",
                 org_type="admin",
                 is_active=True,

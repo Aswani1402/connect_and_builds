@@ -2,7 +2,7 @@
 
 ## 1. High-Level Architecture
 
-NanjilBuilds is designed as a **Modular Monolith** with clear bounded contexts, supported by an asynchronous worker queue and relational PostgreSQL database.
+Connect and Builds is designed as a **Modular Monolith** with clear bounded contexts, supported by an asynchronous worker queue and relational PostgreSQL database.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐

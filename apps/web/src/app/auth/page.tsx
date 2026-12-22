@@ -3,7 +3,7 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import NanjilBuildsLogo from '@/components/brand/NanjilBuildsLogo';
+import ConnectAndBuildsLogo from '@/components/brand/ConnectAndBuildsLogo';
 
 type UserRole = 'builder' | 'vendor';
 type AuthMode = 'login' | 'register';
@@ -461,7 +461,7 @@ function AuthContent() {
             aria-label="Connect and Builds home"
             className="inline-flex border-4 border-[#2C2624] bg-white px-4 py-2 shadow-[4px_4px_0px_#2C2624]"
           >
-            <NanjilBuildsLogo size="lg" variant="onLight" showTagline={false} />
+            <ConnectAndBuildsLogo size="lg" variant="onLight" showTagline={false} />
           </Link>
           <p className="mt-4 text-xs font-black uppercase tracking-wider text-[#2C2624] sm:text-sm">
             B2B Construction Procurement &amp; Materials Platform &bull; India
@@ -1146,8 +1146,8 @@ function safeAuthNextPath(raw: string | null): string {
   if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '';
   if (value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) return '';
   try {
-    const parsed = new URL(value, 'https://nanjilbuilds.invalid');
-    if (parsed.origin !== 'https://nanjilbuilds.invalid') return '';
+    const parsed = new URL(value, 'https://connectandbuilds.invalid');
+    if (parsed.origin !== 'https://connectandbuilds.invalid') return '';
     return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   } catch {
     return '';

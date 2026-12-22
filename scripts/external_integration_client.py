@@ -1,5 +1,5 @@
 ﻿#!/usr/bin/env python3
-"""Independent NanjilBuilds external integration client.
+"""Independent Connect and Builds external integration client.
 
 Uses only API URL + API key. Read-only by default.
 Demo writes (requirement creation) require --demo-write.
@@ -86,10 +86,10 @@ def is_iso_date(value: Any) -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Independent NanjilBuilds integration client (API URL + API key only)")
+    ap = argparse.ArgumentParser(description="Independent Connect and Builds integration client (API URL + API key only)")
     ap.add_argument("--base-url", required=True, help="Base URL, e.g. http://127.0.0.1:8010")
     ap.add_argument("--api-key", help="API key (prefer --api-key-env or secure prompt)")
-    ap.add_argument("--api-key-env", default="NANJIL_API_KEY", help="Env var name for API key (default: NANJIL_API_KEY)")
+    ap.add_argument("--api-key-env", help="Env var name for API key (default: CONNECTANDBUILDS_API_KEY; legacy NANJIL_API_KEY also supported)")
     ap.add_argument("--demo-write", action="store_true", help="Explicitly allow write demo (creates requirement/RFQ). Default is read-only.")
     ap.add_argument("--vendor-token-file", help="Path to file containing vendor response token (never printed). Optional.")
     ap.add_argument("--rfq-ref", help="RFQ id/number to inspect (read-only)")
@@ -98,7 +98,7 @@ def main() -> int:
     args = ap.parse_args()
 
     base = args.base_url.rstrip("/")
-    key = args.api_key or os.environ.get(args.api_key_env)
+    key = args.api_key or (os.environ.get(args.api_key_env) if args.api_key_env else (os.environ.get("CONNECTANDBUILDS_API_KEY") or os.environ.get("NANJIL_API_KEY")))
     if not key:
         key = getpass.getpass("Integration API key: ")
     need(bool(key and key.strip()), "API key is required")

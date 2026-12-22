@@ -1,6 +1,6 @@
 import Link from "next/link";
 import React from "react";
-import { NanjilBuildsMark } from "@/components/brand/NanjilBuildsLogo";
+import { ConnectAndBuildsMark } from "@/components/brand/ConnectAndBuildsLogo";
 import { getHomepageStatsData } from "@/lib/homepage-data";
 
 export const dynamic = "force-dynamic";
@@ -31,7 +31,7 @@ export default async function HomePage() {
         <div className="grid grid-cols-1 items-center gap-8 border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624] sm:p-10 lg:grid-cols-12 lg:p-12">
           <div className="space-y-6 lg:col-span-7">
             <div className="inline-flex items-center gap-2 border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-1.5 text-[11px] font-black uppercase tracking-wider text-[#2C2624]">
-              <NanjilBuildsMark size={18} />
+              <ConnectAndBuildsMark size={18} />
               <span>Nationwide B2B Construction Procurement</span>
             </div>
 

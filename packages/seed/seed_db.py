@@ -1,5 +1,5 @@
 """
-NanjilBuilds Database Seeder
+Connect and Builds Database Seeder
 Seeds 10 categories, 184 subcategories, 6,319 materials, and 272 vendors idempotently.
 Also provisions default system organizations, roles, and initial demo project.
 """
@@ -37,7 +37,7 @@ def seed_database():
         if not admin_org:
             admin_org = Organization(
                 id="org_admin_001",
-                name="NanjilBuilds Platform Admin",
+                name="Connect and Builds Platform Admin",
                 slug="nanjilbuilds-platform",
                 org_type="admin"
             )

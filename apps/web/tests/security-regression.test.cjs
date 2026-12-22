@@ -2857,6 +2857,9 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
       Buffer.from(firstCall.raw, "utf8")
     );
     assert.equal(firstCall.headers["X-Nanjil-Signature"], expectedSig);
+    for (const suffix of ["Signature", "Timestamp", "Event", "Event-Id"]) {
+      assert.equal(firstCall.headers[`X-ConnectAndBuilds-${suffix}`], firstCall.headers[`X-Nanjil-${suffix}`]);
+    }
 
     // Receiver rejects: delivery parks in retrying with an idempotent event id.
     integrationsLib.setWebhookPostTransport(async () => ({ status: 500, body: "receiver down" }));

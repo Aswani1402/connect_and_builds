@@ -41,7 +41,7 @@ A selected order may still require approval. Handle invalid state (400 or 409), 
 
 ## Receive events
 
-Save the signing secret separately. Verify `X-Nanjil-Signature` as `sha256=` followed by the hex HMAC-SHA256 of the ASCII `X-Nanjil-Timestamp`, a period and the exact raw body, using the UTF-8 secret and a constant-time comparison. Reject timestamps outside five minutes and deduplicate by `X-Nanjil-Event-Id`. Return 2xx after persisting the event. Use the settings test to check the recorded response.
+Save the signing secret separately. Verify `X-ConnectAndBuilds-Signature` as `sha256=` followed by the hex HMAC-SHA256 of the ASCII `X-ConnectAndBuilds-Timestamp`, a period and the exact raw body, using the UTF-8 secret and a constant-time comparison. Reject timestamps outside five minutes and deduplicate by `X-ConnectAndBuilds-Event-Id`. Legacy X-Nanjil-* headers remain available and carry identical values. Return 2xx after persisting the event. Use the settings test to check the recorded response.
 
 ## Local contract exercise
 

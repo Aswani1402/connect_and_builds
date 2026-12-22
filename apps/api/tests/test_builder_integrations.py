@@ -107,6 +107,8 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
     assert len(captured_posts) == 1
     sig_hdr = captured_posts[-1]["headers"]["X-Nanjil-Signature"]
     ts_hdr = captured_posts[-1]["headers"]["X-Nanjil-Timestamp"]
+    for suffix in ("Signature", "Timestamp", "Event", "Event-Id"):
+        assert captured_posts[-1]["headers"][f"X-ConnectAndBuilds-{suffix}"] == captured_posts[-1]["headers"][f"X-Nanjil-{suffix}"]
     expected_sig = "sha256=" + hmac.new(
         wh_secret.encode("utf-8"),
         f"{ts_hdr}.".encode("utf-8") + captured_posts[-1]["raw_body"],

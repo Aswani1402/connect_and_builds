@@ -91,7 +91,7 @@ Content-Type: application/json
 }`}
         </pre>
         <p>
-          The response contains <code>nanjil_requirement_id</code>, <code>nanjil_rfq_id</code>, and the created status.
+          The response uses legacy integration field names for backward compatibility: <code>nanjil_requirement_id</code>, <code>nanjil_rfq_id</code>, and the created status.
           Validation errors return HTTP 422 with a specific item-level message; duplicate builder references or
           idempotency replays return the existing record rather than creating a second RFQ.
         </p>
@@ -135,12 +135,12 @@ Content-Type: application/json
 
       <Section title="Outbound webhooks">
         <p>Supported events: <code>rfq.created</code>, <code>quote.received</code>, <code>quotation.submitted</code>, <code>quotation.revised</code>, <code>rfq.comparison_ready</code>, <code>rfq.comparison.ready</code>, <code>rfq.completed</code>, <code>rfq.collection_extended</code>, <code>purchase_order.created</code>, <code>purchase_order.status_updated</code>, plus on-demand <code>webhook.test</code>. Event availability depends on the workflow action; treat unknown fields as forward-compatible.</p>
-        <p>Every delivery is a JSON POST with these headers:</p>
+        <p>Every delivery is a JSON POST with the Connect and Builds headers below. The legacy X-Nanjil headers are still sent with identical values to support existing clients.</p>
         <ul className="space-y-1">
-          <li><code>X-Nanjil-Event</code> — event name</li>
-          <li><code>X-Nanjil-Event-Id</code> — stable event id (deduplicate on this)</li>
-          <li><code>X-Nanjil-Timestamp</code> — Unix seconds</li>
-          <li><code>X-Nanjil-Signature: sha256=…</code> — HMAC-SHA256 of <code>&#123;timestamp&#125;.&#123;raw body&#125;</code></li>
+          <li><code>X-ConnectAndBuilds-Event</code> — event name</li>
+          <li><code>X-ConnectAndBuilds-Event-Id</code> — stable event id (deduplicate on this)</li>
+          <li><code>X-ConnectAndBuilds-Timestamp</code> — Unix seconds</li>
+          <li><code>X-ConnectAndBuilds-Signature: sha256=…</code> — HMAC-SHA256 of <code>&#123;timestamp&#125;.&#123;raw body&#125;</code></li>
         </ul>
         <p>
           Compute the expected signature with your signing secret, compare it in constant time, and reject timestamps

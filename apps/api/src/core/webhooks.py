@@ -623,6 +623,12 @@ def _attempt_delivery(
         sig = sign_webhook_payload(secret, ts, body_bytes)
         headers = {
             "Content-Type": "application/json",
+            "User-Agent": "ConnectAndBuilds-Webhooks/1.0",
+            "X-ConnectAndBuilds-Timestamp": str(ts),
+            "X-ConnectAndBuilds-Signature": sig,
+            "X-ConnectAndBuilds-Event": delivery.event_type,
+            "X-ConnectAndBuilds-Event-Id": delivery.event_id,
+            # Legacy aliases remain identical for existing ERP integrations.
             "X-Nanjil-Timestamp": str(ts),
             "X-Nanjil-Signature": sig,
             "X-Nanjil-Event": delivery.event_type,

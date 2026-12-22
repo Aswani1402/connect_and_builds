@@ -118,8 +118,8 @@ export function sanitizeGoogleNextPath(raw: unknown): string {
   if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return "";
   if (value.includes("\\") || /[\u0000-\u001f\u007f]/.test(value)) return "";
   try {
-    const parsed = new URL(value, "https://nanjilbuilds.invalid");
-    if (parsed.origin !== "https://nanjilbuilds.invalid") return "";
+    const parsed = new URL(value, "https://connectandbuilds.invalid");
+    if (parsed.origin !== "https://connectandbuilds.invalid") return "";
     return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   } catch {
     return "";

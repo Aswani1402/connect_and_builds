@@ -170,7 +170,7 @@ leaking other organizations' data.
 `rfq.collection_extended`, `purchase_order.created`,
 `purchase_order.status_updated`.
 
-Webhook payloads are signed with `X-Nanjil-Signature: sha256=<hmac>` over
+Webhook payloads are signed with `X-ConnectAndBuilds-Signature: sha256=<hmac>` (the legacy `X-Nanjil-Signature` alias is also sent) over
 `"{timestamp}.{raw_body}"`. Destinations must be public HTTPS URLs; private
 networks, loopback, link-local addresses and redirects to prohibited
 destinations are rejected (SSRF protection).

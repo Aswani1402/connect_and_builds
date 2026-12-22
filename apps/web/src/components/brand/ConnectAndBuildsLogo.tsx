@@ -9,7 +9,7 @@ interface LogoProps {
 
 type MarkVariant = "onDark" | "onLight";
 
-export function NanjilBuildsMark({
+export function ConnectAndBuildsMark({
   size = 40,
   variant = "onLight",
 }: {
@@ -44,7 +44,7 @@ export function NanjilBuildsMark({
   );
 }
 
-export default function NanjilBuildsLogo({
+export default function ConnectAndBuildsLogo({
   showTagline = true,
   size = "md",
   variant = "onLight",
@@ -75,7 +75,7 @@ export default function NanjilBuildsLogo({
 
   return (
     <span className="inline-flex min-w-0 items-center gap-2.5 select-none">
-      <NanjilBuildsMark size={iconSize} variant={variant} />
+      <ConnectAndBuildsMark size={iconSize} variant={variant} />
       <span className="flex min-w-0 flex-col leading-none">
         <span className={`${titleClass} ${wordColor} whitespace-nowrap uppercase`}>
           Connect <span className={accentColor}>and Builds</span>

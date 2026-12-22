@@ -1,4 +1,4 @@
-# NanjilBuilds.in
+# Connect and Builds
 
 > B2B Construction Materials Directory & Procurement SaaS Platform for Kanyakumari District & Nagercoil.
 
@@ -6,7 +6,7 @@
 
 ## 🏗️ Overview
 
-NanjilBuilds.in transforms the regional construction material supply chain across Kanyakumari District by bridging builders, contractors, quarry operators, ready-mix yards, and material vendors into a single deterministic procurement platform.
+Connect and Builds transforms the regional construction material supply chain across Kanyakumari District by bridging builders, contractors, quarry operators, ready-mix yards, and material vendors into a single deterministic procurement platform.
 
 - **Verified Regional Catalogue:** 6,319 construction materials across 10 canonical categories and 184 subcategories.
 - **Local Vendor Directory:** 272 building material suppliers across Nagercoil, Thuckalay, Marthandam, Colachel, and neighboring taluks, preserving all 70 original vendor cross-reference aliases (180 mapping entries).
@@ -44,7 +44,7 @@ npm run dev
 - Vendor Directory: `http://localhost:3000/vendors`
 - Builder Procurement Portal: `http://localhost:3000/portal/builder`
 - Supplier Portal: `http://localhost:3000/portal/vendor`
-- Admin Console: `http://localhost:3000/portal/admin`
+- Admin Sign In: `http://localhost:3000/login/admin`
 
 ### 3. Automated Test Suite
 
@@ -57,7 +57,7 @@ pytest apps/api/tests -v
 ## 🏛️ Monorepo Architecture
 
 ```
-NanjilBuilds/
+connect_and_builds/
 ├── apps/
 │   ├── api/                     # FastAPI Modular Monolith Backend
 │   │   ├── src/

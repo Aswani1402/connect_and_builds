@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import LocationModal from "@/components/location/LocationModal";
 import SignInSelectionModal from "@/components/auth/SignInSelectionModal";
-import NanjilBuildsLogo from "@/components/brand/NanjilBuildsLogo";
+import ConnectAndBuildsLogo from "@/components/brand/ConnectAndBuildsLogo";
 
 interface AuthUser {
   user_id: string;
@@ -179,7 +179,7 @@ export default function TopNav() {
           {/* Left: logo + primary navigation in the same horizontal bar */}
           <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 xl:gap-x-6">
             <Link href={isAuthorizedBuilder ? "/portal/builder" : isVendorUser ? "/portal/vendor" : "/"} aria-label="Connect and Builds home" className={`shrink-0 ${focusRing}`}>
-              <NanjilBuildsLogo size="md" variant="onDark" />
+              <ConnectAndBuildsLogo size="md" variant="onDark" />
             </Link>
 
             <nav aria-label="Primary navigation" className="flex flex-wrap items-center gap-0.5 xl:gap-1">

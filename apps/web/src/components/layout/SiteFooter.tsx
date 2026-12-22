@@ -1,5 +1,5 @@
 import Link from "next/link";
-import NanjilBuildsLogo from "@/components/brand/NanjilBuildsLogo";
+import ConnectAndBuildsLogo from "@/components/brand/ConnectAndBuildsLogo";
 
 const instagramUrl =
   process.env.NEXT_PUBLIC_INSTAGRAM_URL ||
@@ -33,7 +33,7 @@ export default function SiteFooter() {
   return (
     <footer className="border-t-4 border-[#2C2624] bg-[#7D301A] text-[#FEF7EC]">
       <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-5 sm:px-6 lg:px-8">
-        <NanjilBuildsLogo size="sm" variant="onDark" showTagline={false} />
+        <ConnectAndBuildsLogo size="sm" variant="onDark" showTagline={false} />
 
         <div className="flex flex-wrap items-center gap-3 sm:gap-5">
           {instagramUrl.startsWith("http") ? (

@@ -719,7 +719,7 @@ export default function BuilderIntegrationsPage() {
               </button>
             </div>
             <p className="text-[10px] font-bold text-[#2C2624]/70">
-              Verify <code>X-Nanjil-Signature</code> over the raw body before parsing each event.
+              Verify <code>X-ConnectAndBuilds-Signature</code> over the raw body before parsing each event.
             </p>
           </div>
         )}

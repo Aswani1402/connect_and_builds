@@ -856,7 +856,12 @@ async function attemptDelivery(delivery: any, endpoint: any) {
   const sig = signWebhookPayload(secret, ts, rawBody);
   const headers = {
     "Content-Type": "application/json",
-    "User-Agent": "NanjilBuilds-Webhooks/1.0",
+    "User-Agent": "ConnectAndBuilds-Webhooks/1.0",
+    "X-ConnectAndBuilds-Event": String(delivery.event_type),
+    "X-ConnectAndBuilds-Event-Id": String(delivery.event_id),
+    "X-ConnectAndBuilds-Timestamp": String(ts),
+    "X-ConnectAndBuilds-Signature": sig,
+    // Legacy aliases remain identical for existing ERP integrations.
     "X-Nanjil-Event": String(delivery.event_type),
     "X-Nanjil-Event-Id": String(delivery.event_id),
     "X-Nanjil-Timestamp": String(ts),
@@ -1645,7 +1650,7 @@ export async function getIntegrationConfig(user: SessionUser) {
     documentation: {
       base_path: "/api/v1/integrations",
       auth_header: "Authorization: Bearer <API_KEY>",
-      webhook_signature_header: "X-Nanjil-Signature: sha256=<hmac_sha256(secret, '{timestamp}.{raw_body}')>",
+      webhook_signature_header: "X-ConnectAndBuilds-Signature: sha256=<hmac_sha256(secret, '{timestamp}.{raw_body}')>",
       events: ALL_WEBHOOK_EVENTS,
     },
   });
