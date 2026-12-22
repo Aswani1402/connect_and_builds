@@ -1442,7 +1442,7 @@ export default function VendorPortalPage() {
                   ? "Verified Supplier"
                   : storeData.verification_status === "rejected"
                   ? "Verification Rejected"
-                  : "Pending Verification"}
+                  : storeData.verification_status === "correction_requested" ? "Correction Requested" : "Pending Verification"}
               </span>
             </div>
 
@@ -1691,7 +1691,7 @@ export default function VendorPortalPage() {
                   ? "Approved"
                   : storeData.verification_status === "rejected"
                   ? "Rejected"
-                  : "Pending Review"}
+                  : storeData.verification_status === "correction_requested" ? "Correction Requested" : "Pending Review"}
               </span>
             </div>
 
@@ -1706,6 +1706,7 @@ export default function VendorPortalPage() {
                     Submitted: {String(storeData.latest_verification.created_at).slice(0, 10)}
                   </div>
                 )}
+                {storeData.latest_verification.status === "correction_requested" && <div role="alert" className="text-[#7D301A] font-black">Please submit corrected evidence using the form below.</div>}
                 {storeData.latest_verification.reviewer_notes && (
                   <div>Reviewer notes: {storeData.latest_verification.reviewer_notes}</div>
                 )}

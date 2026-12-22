@@ -1,10 +1,10 @@
 from datetime import datetime, timezone
 import json
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func, case
+from sqlalchemy import func, case, and_, or_
 
 from packages.db.session import get_db
 from packages.db.models import (
@@ -15,12 +15,12 @@ from packages.db.models import (
     Integration, IntegrationCredential, WebhookEndpoint, WebhookDelivery,
     WebhookScheduledJob, NotificationLog,
 )
-from apps.api.src.core.security import require_roles, log_audit_event
+from apps.api.src.core.security import require_roles, log_audit_event, role_allowed_for_org
 
 router = APIRouter(prefix="/admin", tags=["Platform Administration & Metrics"])
 
 class VerificationReviewRequest(BaseModel):
-    decision: str # approve, reject
+    decision: str # approve, reject, request_correction
     notes: Optional[str] = None
     reason: Optional[str] = None
 
@@ -85,6 +85,39 @@ class CatalogueReviewActionRequest(BaseModel):
     action: str # approve, reject, request_verification
     reason: Optional[str] = None
 
+def _admin_open_rfqs():
+    return func.lower(RFQ.status).in_(["open", "issued", "active", "submitted"])
+
+
+def _admin_overdue_rfqs():
+    return or_(RFQ.collection_deadline < func.now(),
+               and_(RFQ.collection_deadline.is_(None), RFQ.submission_deadline < func.current_date()))
+
+
+@router.get("/rfqs")
+def admin_list_rfqs(status: str = Query("all"), q: str = Query(""), limit: int = Query(50, ge=1, le=200),
+                    offset: int = Query(0, ge=0), user=Depends(require_roles("admin")), db: Session = Depends(get_db)):
+    """Admin-only read-only RFQ monitor including unawarded RFQs."""
+    rows = db.query(RFQ, Organization.name, Requirement.requirement_code, Requirement.title).outerjoin(
+        Organization, Organization.id == RFQ.org_id).outerjoin(Requirement, Requirement.id == RFQ.requirement_id)
+    status = status.strip().lower()
+    if status in ("active", "overdue"):
+        rows = rows.filter(_admin_open_rfqs())
+        if status == "overdue": rows = rows.filter(_admin_overdue_rfqs())
+    elif status != "all": rows = rows.filter(func.lower(RFQ.status) == status)
+    term = q.strip().lower()[:200]
+    if term: rows = rows.filter(or_(*[func.lower(col).contains(term, autoescape=True) for col in (RFQ.rfq_number, RFQ.title, Organization.name, Requirement.requirement_code)]))
+    total = rows.count()
+    now = datetime.now(timezone.utc)
+    records = []
+    for rfq, name, code, title in rows.order_by(RFQ.created_at.desc(), RFQ.id.desc()).offset(offset).limit(limit):
+        deadline = rfq.collection_deadline
+        if deadline and deadline.tzinfo is None: deadline = deadline.replace(tzinfo=timezone.utc)
+        overdue = rfq.status.lower() in ("open", "issued", "active", "submitted") and (deadline < now if deadline else bool(rfq.submission_deadline and rfq.submission_deadline < now.date()))
+        records.append({"id": rfq.id, "rfq_number": rfq.rfq_number, "title": rfq.title or title, "status": rfq.status, "org_id": rfq.org_id, "builder_name": name, "requirement_code": code, "created_at": rfq.created_at, "submission_deadline": rfq.submission_deadline, "collection_deadline": deadline, "overdue": overdue, "quotes_count": db.query(Quote).filter(Quote.rfq_id == rfq.id).count(), "purchase_orders_count": db.query(PurchaseOrder).filter(PurchaseOrder.rfq_id == rfq.id).count()})
+    return {"rfqs": records, "total": total, "limit": limit, "offset": offset}
+
+
 @router.get("/overview")
 def get_admin_overview(user = Depends(require_roles("admin")), db: Session = Depends(get_db)):
     """System-wide operational metrics and launch stats"""
@@ -104,6 +137,15 @@ def get_admin_overview(user = Depends(require_roles("admin")), db: Session = Dep
     total_pos = db.query(PurchaseOrder).count()
 
     return {
+        "accounts": {
+            "users": db.query(User).count(), "active_users": db.query(User).filter(User.is_active == True).count(),
+            "organizations": db.query(Organization).count(), "active_organizations": db.query(Organization).filter(Organization.is_active == True).count(),
+        },
+        "integrations": {
+            "enabled": db.query(Integration).filter(Integration.is_enabled == True).count(),
+            "retrying_deliveries": db.query(WebhookDelivery).filter(WebhookDelivery.status == "retrying").count(),
+            "failed_deliveries": db.query(WebhookDelivery).filter(WebhookDelivery.status.in_(["failed", "failed_permanent", "dead_letter"])).count(),
+        },
         "catalogue": {
             "categories": total_categories,
             "subcategories": total_subcategories,
@@ -120,6 +162,10 @@ def get_admin_overview(user = Depends(require_roles("admin")), db: Session = Dep
             "duplicate_review_flagged": duplicate_flagged_vendors,
         },
         "procurement": {
+            "requirements": db.query(Requirement).count(),
+            "active_rfqs": db.query(RFQ).filter(_admin_open_rfqs()).count(),
+            "overdue_rfqs": db.query(RFQ).filter(_admin_open_rfqs(), _admin_overdue_rfqs()).count(),
+            "pending_purchase_orders": db.query(PurchaseOrder).filter(PurchaseOrder.status == "pending_approval").count(),
             "rfqs": total_rfqs,
             "quotes": total_quotes,
             "purchase_orders": total_pos
@@ -307,12 +353,12 @@ def transition_catalogue_review(
 
 @router.get("/verifications")
 def list_pending_verifications(
-    status: Optional[str] = Query(None, description="Filter by status: pending, approved, rejected"),
+    status: Optional[str] = Query(None, description="Filter by status: pending, approved, rejected, correction_requested"),
     user = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     q = db.query(VendorVerification)
-    if status and status in {"pending", "approved", "rejected"}:
+    if status and status in {"pending", "approved", "rejected", "correction_requested"}:
         q = q.filter(VendorVerification.status == status)
     verifs = q.order_by(VendorVerification.created_at.desc()).all()
     results = []
@@ -346,38 +392,37 @@ def review_verification(
     user = Depends(require_roles("admin")),
     db: Session = Depends(get_db)
 ):
-    v = db.query(VendorVerification).filter(VendorVerification.id == verification_id).first()
+    v = db.query(VendorVerification).filter(VendorVerification.id == verification_id).with_for_update().first()
     if not v:
         raise HTTPException(status_code=404, detail="Verification request not found")
-
-    vendor = db.query(Vendor).filter(Vendor.id == v.vendor_id).first()
-    now_utc = datetime.now(timezone.utc)
+    if v.status != "pending":
+        raise HTTPException(status_code=409, detail="Verification request has already been reviewed")
+    vendor = db.query(Vendor).filter(Vendor.id == v.vendor_id).with_for_update().first()
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Vendor not found")
     decision = (req.decision or "").strip().lower()
     reason_text = (req.reason or req.notes or "").strip() or None
-
-    if decision == "approve":
-        v.status = "approved"
-        v.reviewed_by = user.id
-        v.reviewed_at = now_utc
-        v.reviewer_notes = reason_text or req.notes
-        v.rejection_reason = None
-        if vendor:
-            vendor.is_verified = True
-            vendor.verification_status = "verified"
-            vendor.is_public_directory = True
-    elif decision == "reject":
-        if not reason_text:
-            raise HTTPException(status_code=400, detail="A rejection reason or reviewer note is required when rejecting.")
-        v.status = "rejected"
-        v.reviewed_by = user.id
-        v.reviewed_at = now_utc
-        v.reviewer_notes = reason_text
-        v.rejection_reason = reason_text
-        if vendor:
-            vendor.is_verified = False
-            vendor.verification_status = "rejected"
+    if decision not in {"approve", "reject", "request_correction"}:
+        raise HTTPException(status_code=400, detail="Decision must be approve, reject or request_correction")
+    if decision != "approve" and not reason_text:
+        raise HTTPException(status_code=400, detail="A reviewer reason is required for rejection or correction")
+    if reason_text and len(reason_text) > 2000:
+        raise HTTPException(status_code=400, detail="Review reason is too long")
+    approved = decision == "approve"
+    next_status = "approved" if approved else ("rejected" if decision == "reject" else "correction_requested")
+    v.status = next_status
+    v.reviewed_by = user.id
+    v.reviewed_at = datetime.now(timezone.utc)
+    v.reviewer_notes = reason_text
+    v.rejection_reason = reason_text if decision == "reject" else None
+    vendor.is_verified = approved
+    vendor.verification_status = "verified" if approved else next_status
+    if approved:
+        if not vendor.trust_level or vendor.trust_level == "unverified":
+            vendor.trust_level = "basic"
+        vendor.is_public_directory = True
     else:
-        raise HTTPException(status_code=400, detail="Decision must be 'approve' or 'reject'")
+        vendor.trust_level = "unverified"
 
     db.commit()
     db.refresh(v)
@@ -398,6 +443,7 @@ def review_verification(
         "reviewed_by": v.reviewed_by,
         "reviewed_at": v.reviewed_at.isoformat() if v.reviewed_at else None,
         "rejection_reason": v.rejection_reason,
+        "reviewer_notes": v.reviewer_notes,
     }
 
 @router.get("/audit-logs")
@@ -424,7 +470,7 @@ def list_audit_logs(
 class AddMaterialRequest(BaseModel):
     name: str
     category_id: str
-    subcategory_id: Optional[str] = None
+    subcategory_id: str
     unit: str = "Unit"
     spec: Optional[str] = None
 
@@ -476,10 +522,43 @@ def toggle_vendor_verification(
     if not vendor:
         raise HTTPException(status_code=404, detail="Vendor not found")
     vendor.is_verified = not vendor.is_verified
-    vendor.verification_status = "verified" if vendor.is_verified else "pending"
+    vendor.verification_status = "verified" if vendor.is_verified else "unverified"
+    if vendor.is_verified and (not vendor.trust_level or vendor.trust_level == "unverified"):
+        vendor.trust_level = "basic"
+    elif not vendor.is_verified:
+        vendor.trust_level = "unverified"
     db.commit()
     log_audit_event(db, "VENDOR_STATUS_TOGGLED", "vendor", vendor.id, user=user, details={"is_verified": vendor.is_verified})
     return {"id": vendor.id, "name": vendor.name, "is_verified": vendor.is_verified, "verification_status": vendor.verification_status}
+
+class VendorVerificationDecision(BaseModel):
+    is_verified: StrictBool
+    reason: str
+
+
+@router.post("/vendors/{vendor_id}/verification")
+def set_vendor_verification(vendor_id: str, req: VendorVerificationDecision, user=Depends(require_roles("admin")), db: Session=Depends(get_db)):
+    reason = req.reason.strip()
+    if not reason or len(reason) > 2000:
+        raise HTTPException(status_code=400, detail="A verification decision reason is required (maximum 2,000 characters)")
+    vendor = db.query(Vendor).filter(Vendor.id == vendor_id).with_for_update().first()
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Vendor not found")
+    previous = bool(vendor.is_verified)
+    if previous != req.is_verified:
+        vendor.is_verified = req.is_verified
+        vendor.verification_status = "verified" if req.is_verified else "unverified"
+        if req.is_verified:
+            if not vendor.trust_level or vendor.trust_level == "unverified":
+                vendor.trust_level = "basic"
+        else:
+            vendor.trust_level = "unverified"
+        db.commit()
+        log_audit_event(db, "VENDOR_VERIFICATION_TOGGLED", "vendor", vendor.id, user=user,
+                        details={"previous_is_verified": previous, "is_verified": req.is_verified, "reason": reason})
+    return {"id": vendor.id, "is_verified": bool(vendor.is_verified),
+            "verification_status": vendor.verification_status, "trust_level": vendor.trust_level}
+
 
 @router.post("/materials")
 def add_admin_material(
@@ -487,30 +566,31 @@ def add_admin_material(
     user = Depends(require_roles("admin")),
     db: Session = Depends(get_db)
 ):
-    cat = db.query(Category).filter(Category.id == req.category_id).first()
-    if not cat:
-        raise HTTPException(status_code=400, detail="Invalid Category ID")
-    
-    subcat_id = req.subcategory_id
-    if not subcat_id:
-        subcat = db.query(Subcategory).filter(Subcategory.category_id == cat.id).first()
-        subcat_id = subcat.id if subcat else None
-    
-    if not subcat_id:
-        raise HTTPException(status_code=400, detail="Category has no subcategories. Please create a subcategory first.")
-
-    mat = Material(
-        category_id=cat.id,
-        subcategory_id=subcat_id,
-        name=req.name.strip(),
-        spec=req.spec.strip() if req.spec else None,
-        unit=req.unit.strip() or "Unit"
-    )
+    name = req.name.strip()
+    unit = req.unit.strip() or "Unit"
+    spec = req.spec.strip() if req.spec else None
+    if not name or len(name) > 255 or len(unit) > 50:
+        raise HTTPException(status_code=400, detail="Invalid material name or unit")
+    subcat = db.query(Subcategory).filter(
+        Subcategory.id == req.subcategory_id, Subcategory.category_id == req.category_id
+    ).first()
+    if not subcat:
+        raise HTTPException(status_code=400, detail="Subcategory does not belong to the selected category")
+    existing = db.query(Material).filter(
+        Material.subcategory_id == subcat.id,
+        func.lower(func.trim(Material.name)) == name.lower(),
+        func.lower(func.trim(func.coalesce(Material.spec, ""))) == (spec or "").lower(),
+        func.lower(func.trim(Material.unit)) == unit.lower(),
+    ).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="An identical material already exists in this subcategory")
+    mat = Material(category_id=req.category_id, subcategory_id=subcat.id, name=name, spec=spec, unit=unit)
     db.add(mat)
     db.commit()
     db.refresh(mat)
-    log_audit_event(db, "MATERIAL_CREATED", "material", mat.id, user=user)
+    log_audit_event(db, "MATERIAL_CREATED", "material", mat.id, user=user, details={"category_id": mat.category_id, "subcategory_id": mat.subcategory_id})
     return {"id": mat.id, "name": mat.name, "category_id": mat.category_id, "subcategory_id": mat.subcategory_id, "unit": mat.unit}
+
 
 @router.get("/builders")
 def list_admin_builders(
@@ -932,7 +1012,7 @@ def set_vendor_trust_level(
 
 class UserAdminUpdateRequest(BaseModel):
     role: Optional[str] = None
-    is_active: Optional[bool] = None
+    is_active: Optional[StrictBool] = None
     full_name: Optional[str] = None
     phone: Optional[str] = None
 
@@ -943,7 +1023,7 @@ class OrganizationUpdateRequest(BaseModel):
     second_approval_above_paise: Optional[int] = None
 
 
-ALLOWED_USER_ROLES = {"admin", "buyer", "approver", "vendor", "vendor_admin", "viewer", "platform_admin"}
+ALLOWED_USER_ROLES = {"admin", "buyer", "approver", "builder", "vendor", "vendor_admin", "viewer"}
 
 
 @router.get("/users")
@@ -990,39 +1070,26 @@ def update_admin_user(
     db: Session = Depends(get_db),
 ):
     """Update role, active status, name or phone for a user. Guards the last active admin."""
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
-
-    if req.role is not None:
-        role = req.role.strip().lower()
-        if role not in ALLOWED_USER_ROLES:
-            raise HTTPException(status_code=400, detail=f"role must be one of {sorted(ALLOWED_USER_ROLES)}")
-        if target.role == "admin" and role != "admin":
-            remaining = (
-                db.query(User)
-                .filter(User.role == "admin", User.is_active == True, User.id != target.id)
-                .count()
-            )
-            if remaining == 0:
-                raise HTTPException(status_code=400, detail="Cannot demote the last active administrator")
-        target.role = role
-
-    if req.is_active is not None:
-        if not req.is_active and target.id == caller.id:
-            raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
-        if not req.is_active and target.role == "admin":
-            remaining = (
-                db.query(User)
-                .filter(User.role == "admin", User.is_active == True, User.id != target.id)
-                .count()
-            )
-            if remaining == 0:
-                raise HTTPException(status_code=400, detail="Cannot deactivate the last active administrator")
-        target.is_active = bool(req.is_active)
-        if not target.is_active:
-            # Revoke all existing JWTs for the deactivated account.
-            target.token_version = int(target.token_version or 0) + 1
+    org = db.query(Organization).filter(Organization.id == target.org_id).first()
+    if not org:
+        raise HTTPException(status_code=400, detail="Organisation missing")
+    previous_role, previous_active = target.role, target.is_active
+    role = req.role.strip().lower() if req.role is not None else target.role
+    active = req.is_active if req.is_active is not None else bool(target.is_active)
+    if req.role is not None and (role not in ALLOWED_USER_ROLES or not role_allowed_for_org(role, org.org_type)):
+        raise HTTPException(status_code=400, detail="Role is not permitted for this organisation type")
+    if target.role == "admin" and (role != "admin" or not active):
+        raise HTTPException(status_code=400, detail="Platform administrators cannot be deactivated or demoted through general user management")
+    if role == "admin" and target.role != "admin":
+        raise HTTPException(status_code=400, detail="Use secure administrator provisioning for administrator access")
+    if req.is_active is True and not org.is_active:
+        raise HTTPException(status_code=400, detail="Activate the organisation before activating its users")
+    if role != previous_role or active != bool(previous_active):
+        target.token_version = int(target.token_version or 0) + 1
+    target.role, target.is_active = role, active
 
     if req.full_name is not None:
         name = req.full_name.strip()
@@ -1040,7 +1107,7 @@ def update_admin_user(
         "user",
         target.id,
         user=caller,
-        details={"role": target.role, "is_active": target.is_active},
+        details={"role": target.role, "is_active": target.is_active, "previous_role": previous_role, "previous_active": previous_active},
     )
     return {
         "id": target.id,
@@ -1090,18 +1157,29 @@ def list_admin_organizations(
     }
 
 
+class OrganizationStatusRequest(BaseModel):
+    is_active: Optional[StrictBool] = None
+
+
 @router.post("/organizations/{org_id}/toggle-active")
 def toggle_admin_organization(
     org_id: str,
+    req: Optional[OrganizationStatusRequest] = None,
     caller=Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    org = db.query(Organization).filter(Organization.id == org_id).first()
+    org = db.query(Organization).filter(Organization.id == org_id).with_for_update().first()
     if not org:
         raise HTTPException(status_code=404, detail="Organisation not found")
-    if org.id == caller.org_id:
-        raise HTTPException(status_code=400, detail="You cannot deactivate your own organisation")
-    org.is_active = not org.is_active
+    next_active = req.is_active if req and req.is_active is not None else not org.is_active
+    if not next_active and (org.id == caller.org_id or org.org_type == "admin"):
+        raise HTTPException(status_code=400, detail="Platform administrator organisations cannot be deactivated here")
+    if bool(org.is_active) == next_active:
+        return {"id": org.id, "is_active": org.is_active}
+    org.is_active = next_active
+    if not next_active:
+        db.query(User).filter(User.org_id == org.id).update(
+            {User.token_version: func.coalesce(User.token_version, 0) + 1}, synchronize_session=False)
     db.commit()
     log_audit_event(
         db,

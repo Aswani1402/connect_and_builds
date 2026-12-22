@@ -571,6 +571,21 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
 
   async function sql(rawQuery, params = []) {
     const q = rawQuery.replace(/\s+/g, " ").trim().toLowerCase();
+    if (q.includes("from rfqs r left join requirements req") && q.includes("left join organizations o") && (q.startsWith("select count(*)::int c") || q.startsWith("select r.id, r.rfq_number, coalesce(r.title"))) {
+      let rows = state.rfqs.map((r) => {
+        const req = state.requirements.find((x) => x.id === r.requirement_id);
+        const org = state.organizations.find((x) => x.id === r.org_id);
+        const open = ["open", "issued", "active", "submitted"].includes(r.status);
+        const overdue = open && (r.collection_deadline ? Date.parse(r.collection_deadline) < Date.now() : Boolean(r.submission_deadline && r.submission_deadline < new Date().toISOString().slice(0, 10)));
+        return { ...r, title: r.title || req?.title, requirement_code: req?.requirement_code, builder_name: org?.name, overdue, quotes_count: state.quotes.filter((x) => x.rfq_id === r.id).length, purchase_orders_count: state.purchase_orders.filter((x) => x.rfq_id === r.id).length };
+      });
+      let i = 0;
+      if (q.includes("where lower(r.status) in")) { rows = rows.filter((r) => ["open", "issued", "active", "submitted"].includes(r.status)); if (q.split("where lower(r.status) in")[1]?.includes("and (r.collection_deadline < now()")) rows = rows.filter((r) => r.overdue); }
+      else if (q.includes("where lower(r.status) =")) rows = rows.filter((r) => r.status === params[i]).map((r) => r), i++;
+      if (q.includes("strpos(lower(concat_ws")) { const term = params[i++]; rows = rows.filter((r) => [r.rfq_number, r.title, r.requirement_code, r.builder_name].join(" ").toLowerCase().includes(term)); }
+      if (q.startsWith("select count")) return [{ c: rows.length }];
+      return rows.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || String(b.id).localeCompare(String(a.id))).slice(params[i + 1], params[i + 1] + params[i]);
+    }
 
     if (q.includes("information_schema.columns") && q.includes("rfq_vendor_invitations")) {
       return [{ c: state.lifecycleColumnsPresent ? 2 : 0 }];
@@ -668,7 +683,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select name from organizations where id = $1") || q.startsWith("select * from organizations where id = $1")) {
       return state.organizations.filter((o) => o.id === params[0]);
     }
-    if (q.startsWith("select * from vendors where id = $1") || q.startsWith("select id from vendors where id = $1") || q.startsWith("select id, org_id from vendors where id = $1") || q.startsWith("select id, is_verified from vendors where id = $1")) {
+    if (q.startsWith("select * from vendors where id = $1") || q.startsWith("select id from vendors where id = $1") || q.startsWith("select id, org_id from vendors where id = $1") || q.startsWith("select id, is_verified from vendors where id = $1") || q.startsWith("select id, is_verified, verification_status, trust_level from vendors where id = $1")) {
       return state.vendors.filter((v) => v.id === params[0]);
     }
     if (q.startsWith("select * from vendors where org_id = $1")) {
@@ -796,15 +811,40 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select * from vendor_verifications where id = $1")) {
       return state.vendor_verifications.filter((x) => x.id === params[0]);
     }
-    if (q.startsWith("update vendor_verifications set status = $1")) {
-      const rec = state.vendor_verifications.find((x) => x.id === params[4]);
+    if (q.startsWith("with reviewed_verification as ( update vendor_verifications")) {
+      const rec = state.vendor_verifications.find((x) => x.id === params[4] && x.status === "pending");
       if (!rec) return [];
+      const vendor = state.vendors.find((v) => v.id === rec.vendor_id);
+      if (!vendor) return [];
       rec.status = params[0];
       rec.reviewed_by = params[1];
       rec.reviewed_at = nextIso();
       rec.reviewer_notes = params[2];
       rec.rejection_reason = params[3];
+      vendor.is_verified = params[5];
+      vendor.verification_status = params[6];
+      vendor.trust_level = params[5] ? (vendor.trust_level === "unverified" || !vendor.trust_level ? "basic" : vendor.trust_level) : "unverified";
       return [rec];
+    }
+    if (q.startsWith("update vendors set verification_status = 'pending'")) {
+      const vendor = state.vendors.find((v) => v.id === params[0]);
+      if (vendor) vendor.verification_status = "pending";
+      return [];
+    }
+    if (q.startsWith("select id, status, document_type, reviewer_notes, created_at from vendor_verifications where id = $1")) {
+      return state.vendor_verifications.filter((v) => v.id === params[0]);
+    }
+    if (q.startsWith("select count(*)::int total from vendors") || /^select \* from vendors (where .* )?order by name, id limit/.test(q)) {
+      let rows = [...state.vendors];
+      let index = 0;
+      if (q.includes("name ilike")) {
+        const term = String(params[index++]).replace(/^%|%$/g, "").toLowerCase();
+        rows = rows.filter((v) => [v.name, v.town, v.phone].some((field) => String(field || "").toLowerCase().includes(term)));
+      }
+      if (q.includes("verification_status = $")) rows = rows.filter((v) => v.verification_status === params[index++]);
+      if (q.startsWith("select count")) return [{ total: rows.length }];
+      rows.sort((a,b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+      return rows.slice(params[index + 1], params[index + 1] + params[index]);
     }
     if (q.startsWith("select id, trust_level from vendors where id = $1")) {
       return state.vendors
@@ -824,8 +864,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       if (v) {
         v.is_verified = params[0];
         v.verification_status = params[1];
+        if (q.includes("trust_level = case")) v.trust_level = params[0] ? (v.trust_level === "unverified" || !v.trust_level ? "basic" : v.trust_level) : "unverified";
       }
-      return [];
+      return q.includes("returning id, is_verified") && v ? [v] : [];
     }
     if (q.startsWith("select rli.material_id, rli.service_id from rfq_line_items")) {
       return state.rfq_line_items
@@ -3663,8 +3704,30 @@ describe("Next.js signing secrets & security regression suite", () => {
     assert.equal(queue.body.length, 1);
     const verifId = queue.body[0].id;
 
+    // Request correction requires a reason, records it, and closes that request.
+    assert.equal((await callRoute("POST", `/api/v1/admin/verifications/${verifId}/review`, {
+      token: adminTok, body: { decision: "request_correction" }
+    })).status, 400);
+    const corrected = await callRoute("POST", `/api/v1/admin/verifications/${verifId}/review`, {
+      token: adminTok, body: { decision: "request_correction", reason: "Provide corrected GST proof" }
+    });
+    assert.equal(corrected.status, 200);
+    assert.equal(corrected.body.new_status, "correction_requested");
+    assert.equal(corrected.body.reviewer_notes, "Provide corrected GST proof");
+    assert.equal(activeMockDb.state.vendors.find((v) => v.id === "vnd_unclaimed").is_verified, false);
+    assert.equal((await callRoute("POST", `/api/v1/admin/verifications/${verifId}/review`, {
+      token: adminTok, body: { decision: "approve" }
+    })).status, 409);
+    const filtered = await callRoute("GET", "/api/v1/admin/verifications?status=correction_requested", { token: adminTok });
+    assert.equal(filtered.body.length, 1);
+
+    const resubmitted = await callRoute("POST", "/api/v1/vendors/vnd_unclaimed/verification", {
+      token: claimantTok, body: { document_type: "gst_cert", document_url: "https://example.test/corrected.pdf" },
+    });
+    assert.equal(resubmitted.status, 200);
+    const revisedVerificationId = resubmitted.body.verification_id;
     // Admin approve updates vendor and records reviewer + timestamp
-    const approved = await callRoute("POST", `/api/v1/admin/verifications/${verifId}/review`, {
+    const approved = await callRoute("POST", `/api/v1/admin/verifications/${revisedVerificationId}/review`, {
       token: adminTok,
       body: { decision: "approve", notes: "Verified KYC documents" },
     });
@@ -3673,6 +3736,32 @@ describe("Next.js signing secrets & security regression suite", () => {
     assert.equal(approved.body.reviewed_by, "usr_admin");
     assert.ok(approved.body.reviewed_at);
     assert.equal(activeMockDb.state.vendors.find((v) => v.id === "vnd_unclaimed").is_verified, true);
+    assert.equal((await callRoute("POST", `/api/v1/admin/verifications/${revisedVerificationId}/review`, {
+      token: adminTok, body: { decision: "reject", reason: "Stale action" },
+    })).status, 409);
+    assert.equal((await callRoute("POST", "/api/v1/admin/vendors/vnd_unclaimed/verification", {
+      token: adminTok, body: { is_verified: false },
+    })).status, 400);
+    assert.equal((await callRoute("POST", "/api/v1/admin/vendors/vnd_unclaimed/verification", {
+      token: claimantTok, body: { is_verified: false, reason: "Unapproved action" },
+    })).status, 403);
+    for (let i = 0; i < 2; i++) {
+      const revoked = await callRoute("POST", "/api/v1/admin/vendors/vnd_unclaimed/verification", {
+        token: adminTok, body: { is_verified: false, reason: "Verification expired" },
+      });
+      assert.equal(revoked.status, 200);
+      assert.equal(revoked.body.is_verified, false);
+    }
+    const audit = activeMockDb.state.audit_logs.filter((row) => row.action === "VENDOR_VERIFICATION_TOGGLED");
+    assert.equal(audit.length, 1);
+    assert.equal(audit[0].user_id, "usr_admin");
+    const page = await callRoute("GET", "/api/v1/admin/vendors?limit=1&page=2", { token: adminTok });
+    assert.equal(page.status, 200);
+    assert.equal(page.body.vendors.length, 1);
+    assert.equal(page.body.page, 2);
+    assert.equal(page.body.total, activeMockDb.state.vendors.length);
+    const empty = await callRoute("GET", "/api/v1/admin/vendors?q=no-supplier-with-this-name", { token: adminTok });
+    assert.equal(empty.body.total, 0);
   });
 
   it("Batch 2: enforces vendor product listing ownership, review gating, deactivation, and builder separation", async () => {
@@ -4209,6 +4298,8 @@ describe("Next.js signing secrets & security regression suite", () => {
     );
     assert.equal((await callRoute("POST", "/api/v1/admin/integrations/intg_s9_a/disable", { body: {} })).status, 401);
     assert.equal((await callRoute("GET", "/api/v1/admin/integrations?status=nope", { token: adminTok })).status, 400);
+    assert.equal((await callRoute("GET", "/api/v1/admin/rfqs")).status, 401);
+    assert.equal((await callRoute("GET", "/api/v1/admin/rfqs", { token: buyerTok })).status, 403);
 
     const overview = await callRoute("GET", "/api/v1/admin/integrations", { token: adminTok });
     assert.equal(overview.status, 200, JSON.stringify(overview.body));
@@ -4333,6 +4424,22 @@ describe("Next.js signing secrets & security regression suite", () => {
     ]) {
       assert.ok(auditActions.includes(expected), `missing audit action ${expected}`);
     }
+  });
+
+  it("Admin RFQ monitor shows unawarded overdue records, searches and paginates read-only", async () => {
+    activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
+    const state = activeMockDb.state;
+    state.rfqs[0].collection_deadline = "2000-01-01T00:00:00Z";
+    state.rfqs[1].collection_deadline = "2099-01-01T00:00:00Z";
+    const tok = serverAuth.signToken({ sub: "usr_admin" });
+    const open = await callRoute("GET", "/api/v1/admin/rfqs?status=active&limit=1&offset=1", { token: tok });
+    assert.equal(open.status, 200, JSON.stringify(open.body));
+    assert.equal(open.body.total, 2); assert.equal(open.body.rfqs.length, 1);
+    const overdue = await callRoute("GET", "/api/v1/admin/rfqs?status=overdue&q=rfq%201", { token: tok });
+    assert.equal(overdue.status, 200, JSON.stringify(overdue.body));
+    assert.equal(overdue.body.total, 1); assert.equal(overdue.body.rfqs[0].id, "rfq_1");
+    assert.equal(overdue.body.rfqs[0].overdue, true); assert.equal(overdue.body.rfqs[0].purchase_orders_count, 0);
+    assert.equal(state.purchase_orders.length, 0); assert.equal(state.quotes.length, 0);
   });
 
   it("TASK 28D: public quotation GET is read-only and unsigned preview exposes no sensitive data", async () => {

@@ -102,6 +102,8 @@ Module._load = function patchedLoad(request, parent, isMain) {
       sqlOne: async (query, params) => {
         const q = String(query).toLowerCase();
         if (q.includes("update users set token_version")) {
+          if (!state.user || !state.user.is_active || state.user.id !== params[0] ||
+              state.tokenVersion !== params[1] || state.user.role !== params[2] || state.user.org_id !== params[3]) return null;
           state.tokenVersion = Number(state.tokenVersion || 0) + 1;
           return { id: params[0], token_version: state.tokenVersion };
         }
@@ -235,6 +237,14 @@ describe("POST /api/v1/auth/logout", () => {
     assert.equal(after.status, 401);
   });
 
+  it("rejects replayed logout tokens without revoking newly issued sessions", async () => {
+    const old = signToken({ sub: "usr_001", tv: 0, role: "buyer" });
+    assert.equal((await call("POST", old)).status, 200);
+    const fresh = signToken({ sub: "usr_001", tv: 1, role: "buyer" });
+    assert.equal((await call("POST", old)).status, 401);
+    assert.equal(state.tokenVersion, 1);
+    assert.equal((await call("GET", fresh)).status, 200);
+  });
   it("requires a token", async () => {
     const res = await call("POST", "");
     assert.equal(res.status, 401);

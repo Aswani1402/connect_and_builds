@@ -16,11 +16,18 @@ function formatAdminDate(value: any): string {
 export default function AdminConsolePage() {
   const [activeTab, setActiveTab] = useState<AdminTab>("overview");
   const [overview, setOverview] = useState<any>(null);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [verifications, setVerifications] = useState<any[]>([]);
   const [productListings, setProductListings] = useState<any[]>([]);
-  const [verifFilter, setVerifFilter] = useState<"all" | "pending" | "approved" | "rejected">("all");
+  const [verifFilter, setVerifFilter] = useState<"all" | "pending" | "approved" | "rejected" | "correction_requested">("all");
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [vendorsList, setVendorsList] = useState<any[]>([]);
+  const [vendorPage, setVendorPage] = useState(1);
+  const [vendorTotal, setVendorTotal] = useState(0);
+  const [vendorSearch, setVendorSearch] = useState("");
+  const [vendorStatus, setVendorStatus] = useState("");
+  const [vendorLoading, setVendorLoading] = useState(false);
+  const [vendorError, setVendorError] = useState<string | null>(null);
   const [mappingsList, setMappingsList] = useState<any[]>([]);
   const [catalogueReview, setCatalogueReview] = useState<any>(null);
   const [catalogueReviewBusy, setCatalogueReviewBusy] = useState(false);
@@ -69,6 +76,8 @@ export default function AdminConsolePage() {
   // Add Material Form State
   const [newMatName, setNewMatName] = useState("");
   const [newMatCatId, setNewMatCatId] = useState("");
+  const [newMatSubId, setNewMatSubId] = useState("");
+  const [newMatSubcategories, setNewMatSubcategories] = useState<any[]>([]);
   const [newMatUnit, setNewMatUnit] = useState("Unit");
   const [newMatSpec, setNewMatSpec] = useState("");
   const [addMatSuccess, setAddMatSuccess] = useState<string | null>(null);
@@ -82,16 +91,22 @@ export default function AdminConsolePage() {
   const [procurementStatus, setProcurementStatus] = useState("");
   const [procurementError, setProcurementError] = useState<string | null>(null);
   const [expandedProcurementPoId, setExpandedProcurementPoId] = useState<string | null>(null);
+  const [adminRfqs, setAdminRfqs] = useState<any>(null);
+  const [rfqStatus, setRfqStatus] = useState("active");
+  const [rfqOffset, setRfqOffset] = useState(0);
+  const [rfqRefresh, setRfqRefresh] = useState(0);
+  const [rfqLoading, setRfqLoading] = useState(false);
+  const [rfqError, setRfqError] = useState<string | null>(null);
 
   const loadAdminData = async (token: string) => {
     try {
       const authHeaders = { Authorization: `Bearer ${token}` };
       const [ov, verifs, pListings, logs, vends, maps, dups, blds, cats, waProv, waTpl, waMsgs, usrs, orgs, intgs] = await Promise.all([
-        fetchApi<any>("/admin/overview", { headers: authHeaders }).catch(() => null),
+        fetchApi<any>("/admin/overview", { headers: authHeaders }).then((d) => { setOverviewError(null); return d; }).catch((e) => { setOverviewError(e?.message || "Unable to load overview"); return null; }),
         fetchApi<any>("/admin/verifications", { headers: authHeaders }).catch(() => []),
         fetchApi<any>("/admin/listings?status=pending_review&limit=100", { headers: authHeaders }).catch(() => ({ listings: [] })),
         fetchApi<any>("/admin/audit-logs", { headers: authHeaders }).catch(() => []),
-        fetchApi<any>("/admin/vendors?limit=100", { headers: authHeaders }).catch(() => ({ vendors: [] })),
+        fetchApi<any>("/admin/vendors?limit=50&page=1", { headers: authHeaders }).catch(() => ({ vendors: [] })),
         fetchApi<any>("/admin/mappings?mapping_status=candidate&limit=100", { headers: authHeaders }).catch(() => ({ mappings: [] })),
         fetchApi<any>("/admin/duplicate-reviews", { headers: authHeaders }).catch(() => ({ vendors: [] })),
         fetchApi<any>("/admin/builders", { headers: authHeaders }).catch(() => []),
@@ -101,7 +116,7 @@ export default function AdminConsolePage() {
         fetchApi<any>("/notifications/whatsapp/messages?limit=100", { headers: authHeaders }).catch(() => []),
         fetchApi<any>("/admin/users", { headers: authHeaders }).catch(() => ({ users: [] })),
         fetchApi<any>("/admin/organizations", { headers: authHeaders }).catch(() => ({ organizations: [] })),
-        fetchApi<any>("/admin/integrations", { headers: authHeaders }).catch(() => ({ integrations: [] })),
+        fetchApi<any>("/admin/integrations", { headers: authHeaders }).then((d) => { setIntegrationError(null); return d; }).catch((e) => { setIntegrationError(e?.message || "Unable to load integrations"); return null; }),
       ]);
 
       setOverview(ov);
@@ -109,6 +124,7 @@ export default function AdminConsolePage() {
       setProductListings(pListings?.listings || []);
       setAuditLogs(logs || []);
       setVendorsList(vends?.vendors || []);
+      setVendorTotal(Number(vends?.total ?? vends?.vendors?.length ?? 0));
       setMappingsList(maps?.mappings || []);
       setDuplicatesList(dups?.vendors || []);
       setBuildersList(blds || []);
@@ -192,6 +208,36 @@ export default function AdminConsolePage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, adminToken, procurementQuery, procurementStatus]);
+
+  useEffect(() => {
+    if (activeTab !== "procurement" || !adminToken) return;
+    let cancelled = false;
+    setRfqLoading(true); setRfqError(null);
+    const params = new URLSearchParams({ status: rfqStatus, limit: "50", offset: String(rfqOffset) });
+    if (procurementQuery.trim()) params.set("q", procurementQuery.trim());
+    fetchApi<any>("/admin/rfqs?" + params.toString(), { headers: { Authorization: "Bearer " + adminToken } })
+      .then((data) => { if (!cancelled) setAdminRfqs(data); })
+      .catch((e) => { if (!cancelled) { setAdminRfqs(null); setRfqError(e?.message || "Unable to load RFQs"); } })
+      .finally(() => { if (!cancelled) setRfqLoading(false); });
+    return () => { cancelled = true; };
+  }, [activeTab, adminToken, rfqStatus, rfqOffset, rfqRefresh, procurementQuery]);
+
+  useEffect(() => {
+    if (activeTab !== "vendors" || !adminToken) return;
+    let cancelled = false;
+    setVendorLoading(true);
+    setVendorError(null);
+    const params = new URLSearchParams({ page: String(vendorPage), limit: "50", q: vendorSearch, verification_status: vendorStatus });
+    fetchApi<any>(`/admin/vendors?${params.toString()}`, { headers: { Authorization: `Bearer ${adminToken}` } })
+      .then((data) => {
+        if (cancelled) return;
+        setVendorsList(data?.vendors || []);
+        setVendorTotal(Number(data?.total ?? 0));
+      })
+      .catch((err: any) => { if (!cancelled) setVendorError(err?.message || "Could not load suppliers"); })
+      .finally(() => { if (!cancelled) setVendorLoading(false); });
+    return () => { cancelled = true; };
+  }, [activeTab, adminToken, vendorPage, vendorSearch, vendorStatus]);
 
   const handleAdminLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -285,17 +331,24 @@ export default function AdminConsolePage() {
     }
   };
 
-  const handleToggleVerifyVendor = async (vendorId: string) => {
+  const handleToggleVerifyVendor = async (vendorId: string, verified: boolean) => {
+    const reason = window.prompt(verified ? "Enter a reason for granting verification:" : "Enter a reason for revoking verification:");
+    if (!reason?.trim()) return;
+    setAdminBusy(true);
+    setVendorError(null);
     try {
-      const res: any = await fetchApi(`/admin/vendors/${vendorId}/toggle-verify`, {
+      const res: any = await fetchApi(`/admin/vendors/${vendorId}/verification`, {
         method: "POST",
         headers: { Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ is_verified: verified, reason: reason.trim() }),
       });
       setVendorsList((prev) =>
-        prev.map((v) => (v.id === vendorId ? { ...v, is_verified: res.is_verified, verification_status: res.verification_status } : v))
+        prev.map((v) => (v.id === vendorId ? { ...v, ...res } : v))
       );
     } catch (err: any) {
-      alert(`Error toggling vendor verification: ${err.message}`);
+      setVendorError(err?.message || "Could not change verification");
+    } finally {
+      setAdminBusy(false);
     }
   };
 
@@ -340,12 +393,16 @@ export default function AdminConsolePage() {
   };
 
   const handleToggleOrganization = async (orgId: string) => {
+    const target = orgsList.find((o) => o.id === orgId);
+    if (!target || target.org_type === "admin") return;
+    if (!window.confirm(target.is_active ? "Suspend this organisation and revoke all member sessions?" : "Reactivate this organisation?")) return;
     setAdminBusy(true);
     setAdminError(null);
     try {
       const res: any = await fetchApi(`/admin/organizations/${orgId}/toggle-active`, {
         method: "POST",
         headers: { Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ is_active: !target.is_active }),
       });
       setOrgsList((prev) => prev.map((o) => (o.id === orgId ? { ...o, is_active: res.is_active } : o)));
     } catch (err: any) {
@@ -375,12 +432,27 @@ export default function AdminConsolePage() {
     }
   };
 
+  useEffect(() => {
+    let cancelled = false;
+    setNewMatSubId("");
+    setNewMatSubcategories([]);
+    if (activeTab !== "materials" || !newMatCatId) return;
+    fetchApi<any>(`/catalogue/categories/${encodeURIComponent(newMatCatId)}/subcategories`)
+      .then((result) => { if (!cancelled) setNewMatSubcategories(Array.isArray(result) ? result : result?.items || result?.subcategories || []); })
+      .catch(() => { if (!cancelled) setAddMatError("Unable to load subcategories. Refresh and try again."); });
+    return () => { cancelled = true; };
+  }, [activeTab, newMatCatId]);
+
   const handleAddMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddMatSuccess(null);
     setAddMatError(null);
     if (!newMatName.trim()) {
       setAddMatError("Material name is required");
+      return;
+    }
+    if (!newMatCatId || !newMatSubId) {
+      setAddMatError("Choose the correct category and subcategory");
       return;
     }
     setIsAddingMat(true);
@@ -391,6 +463,7 @@ export default function AdminConsolePage() {
         body: JSON.stringify({
           name: newMatName.trim(),
           category_id: newMatCatId,
+          subcategory_id: newMatSubId,
           unit: newMatUnit.trim() || "Unit",
           spec: newMatSpec.trim() || null,
         }),
@@ -461,24 +534,25 @@ export default function AdminConsolePage() {
     }
   };
 
-  const handleReviewVerification = async (verificationId: string, decision: "approve" | "reject") => {
-    let reason = "";
-    if (decision === "reject") {
-      const promptRes = window.prompt("Enter reason for rejecting this verification request:");
-      if (!promptRes || !promptRes.trim()) return;
-      reason = promptRes.trim();
-    } else {
-      reason = "Approved via Admin Verification Console";
-    }
+  const handleReviewVerification = async (verificationId: string, decision: "approve" | "reject" | "request_correction") => {
+    const promptText = decision === "approve" ? "Enter verification approval notes:" :
+      decision === "reject" ? "Enter the reason for rejection:" : "Describe the evidence corrections required:";
+    const reason = window.prompt(promptText);
+    if (!reason?.trim()) return;
+    setAdminBusy(true);
+    setAdminError(null);
     try {
       await fetchApi(`/admin/verifications/${verificationId}/review`, {
         method: "POST",
         headers: { Authorization: `Bearer ${adminToken}` },
-        body: JSON.stringify({ decision, reason, notes: reason }),
+        body: JSON.stringify({ decision, reason: reason.trim(), notes: reason.trim() }),
       });
       await loadAdminData(adminToken);
+      setVendorPage(1);
     } catch (err: any) {
-      alert(`Verification review failed: ${err.message}`);
+      setAdminError(err?.message || "Verification review failed");
+    } finally {
+      setAdminBusy(false);
     }
   };
 
@@ -735,6 +809,9 @@ export default function AdminConsolePage() {
             <span>🚛</span>
             <span>Open Supplier Portal &rarr;</span>
           </Link>
+          <Link href="/portal/admin/security" className="px-3.5 py-2 text-xs font-black uppercase bg-white text-[#2C2624] border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624]">
+            Account Security
+          </Link>
           <button
             onClick={handleAdminSignOut}
             className="px-3.5 py-2 text-xs font-black uppercase bg-white hover:bg-[#B94D24] text-[#7D301A] border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624]"
@@ -751,7 +828,7 @@ export default function AdminConsolePage() {
           { id: "verifications", label: `🛡️ Verifications (${verifications.filter((v) => v.status === "pending").length})` },
           { id: "listings", label: `📦 Product Listings (${productListings.length})` },
           { id: "catalogue_submissions", label: `📤 Catalogue Submissions (${catalogueSubmissions.filter((s) => ["pending_approval", "correction_requested", "approved", "partially_approved"].includes(s.status)).length})` },
-          { id: "vendors", label: `🚛 Vendors Directory (${vendorsList.length})` },
+          { id: "vendors", label: `🚛 Vendors Directory (${vendorTotal})` },
           { id: "mappings", label: `🔗 Mapping Queue (${mappingsList.length})` },
           { id: "catalogue_review", label: `🔎 Catalogue Review (${catalogueReview?.counts?.review_queue_total ?? 0})` },
           { id: "duplicates", label: `⚠️ Duplicate Review (${duplicatesList.length})` },
@@ -779,6 +856,7 @@ export default function AdminConsolePage() {
       </div>
 
       {/* TAB 1: OVERVIEW */}
+      {activeTab === "overview" && overviewError && <div role="alert" className="border-2 border-[#B94D24] p-3 text-xs">{overviewError} <button type="button" className="underline" onClick={() => loadAdminData(adminToken)}>Retry</button></div>}
       {activeTab === "overview" && overview && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
@@ -807,17 +885,26 @@ export default function AdminConsolePage() {
             </div>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {[
+              ["Registered Users", "accounts", "users", "users"], ["Active Users", "accounts", "active_users", "users"],
+              ["Organisations", "accounts", "organizations", "orgs"], ["Active Organisations", "accounts", "active_organizations", "orgs"],
+              ["Requirements", "procurement", "requirements", "procurement"], ["Open RFQs", "procurement", "active_rfqs", "procurement"],
+              ["Overdue Open RFQs", "procurement", "overdue_rfqs", "procurement"], ["POs Pending Approval", "procurement", "pending_purchase_orders", "procurement"],
+              ["Enabled Integrations", "integrations", "enabled", "integrations"], ["Webhook Deliveries Retrying", "integrations", "retrying_deliveries", "integrations"], ["Failed Webhook Deliveries", "integrations", "failed_deliveries", "integrations"],
+            ].map(([label, group, key, tab]) => <button key={key} type="button" onClick={() => setActiveTab(tab as AdminTab)} className="text-left bg-white p-4 border-2 border-[#2C2624]"><span className="block text-[10px] font-bold uppercase">{label}</span><span className="text-2xl font-black">{overview[group]?.[key] ?? "—"}</span></button>)}
+          </div>
           <div className="bg-[#FFE1C3] p-6 border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624]">
             <h3 className="text-sm font-black uppercase text-[#2C2624] mb-2">⚡ Quick Administrative Actions</h3>
             <p className="text-xs text-[#2C2624] font-bold mb-4">
-              As Super Administrator, you have unrestricted access to inspect both the Builder and Vendor portals in real-time, test requisition flows, verify local merchants, and expand the materials catalogue.
+              Review procurement activity, verify suppliers and manage catalogue records. Live procurement actions remain with authorised builder and vendor users.
             </p>
             <div className="flex flex-wrap gap-3">
               <Link href="/portal/builder" className="px-4 py-2 bg-[#2C2624] text-white text-xs font-black uppercase border-2 border-[#2C2624] hover:bg-[#2C2624]">
-                🏗️ Test Post Requirement &amp; Projects &rarr;
+                🏗️ View Builder Portal &rarr;
               </Link>
               <Link href="/portal/vendor" className="px-4 py-2 bg-[#B94D24] text-white text-xs font-black uppercase border-2 border-[#2C2624] hover:opacity-90">
-                🚛 Test Supplier Quotation Submission &rarr;
+                🚛 View Vendor Portal &rarr;
               </Link>
               <button onClick={() => setActiveTab("materials")} className="px-4 py-2 bg-white text-[#2C2624] text-xs font-black uppercase border-2 border-[#2C2624] hover:bg-[#FEF7EC]">
                 ➕ Add New Material to Catalogue &rarr;
@@ -861,7 +948,7 @@ export default function AdminConsolePage() {
                 <input
                   type="text"
                   value={procurementQuery}
-                  onChange={(e) => setProcurementQuery(e.target.value)}
+                  onChange={(e) => { setProcurementQuery(e.target.value); setRfqOffset(0); }}
                   placeholder="PO, RFQ, quote, vendor, builder, material, SKU..."
                   className="p-2 border-2 border-[#2C2624] text-xs font-bold bg-[#FEF7EC] min-w-[260px]"
                 />
@@ -896,6 +983,7 @@ export default function AdminConsolePage() {
                   onClick={() => {
                     setProcurementQuery("");
                     setProcurementStatus("");
+                    setRfqOffset(0);
                   }}
                   className="px-3 py-2 bg-white text-[#2C2624] text-xs font-black uppercase border-2 border-[#2C2624]"
                 >
@@ -904,7 +992,7 @@ export default function AdminConsolePage() {
               )}
               <div className="text-[10px] font-bold uppercase text-[#2C2624]/70 pb-1">
                 {procurementHistory
-                  ? `${procurementHistory.total ?? procurementHistory.count ?? 0} record(s) • Pending approval: ${
+                  ? `${procurementHistory.total ?? procurementHistory.count ?? 0} matching PO record(s) • Visible page pending approval: ${
                       (procurementHistory.records || []).filter((r: any) => String(r.status).toLowerCase() === "pending_approval").length
                     } • In transit/dispatch: ${
                       (procurementHistory.records || []).filter((r: any) =>
@@ -924,6 +1012,25 @@ export default function AdminConsolePage() {
             )}
           </div>
 
+          <section className="bg-white border-4 border-[#2C2624] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div><h3 className="font-black uppercase text-sm">RFQ Monitor (including unawarded RFQs)</h3><p className="text-xs">Search using the filters above. Procurement is read-only. Quotes and POs are counts for each RFQ.</p></div>
+              <label className="text-xs font-bold">RFQ status <select value={rfqStatus} onChange={(e) => { setRfqStatus(e.target.value); setRfqOffset(0); }} className="border-2 p-1">
+                <option value="active">Open status</option><option value="overdue">Overdue</option><option value="all">All</option><option value="awarded">Awarded</option><option value="closed">Closed</option><option value="cancelled">Cancelled</option>
+              </select></label>
+              <button type="button" className="border-2 p-2 text-xs font-bold" onClick={() => setRfqRefresh((n) => n + 1)}>Refresh RFQs</button>
+            </div>
+            {rfqLoading && <p role="status" className="text-xs">Loading RFQs…</p>}
+            {rfqError && <p role="alert" className="text-xs font-bold text-[#7D301A]">{rfqError}</p>}
+            {!rfqLoading && !rfqError && adminRfqs && <>
+              <div className="text-xs font-bold">{adminRfqs.total} matching RFQs</div>
+              {adminRfqs.rfqs.length === 0 ? <p className="text-xs">No RFQs match.</p> : <div className="overflow-x-auto"><table className="min-w-full text-left text-xs">
+                <thead><tr className="bg-[#FEF7EC] uppercase"><th className="p-2">RFQ</th><th className="p-2">Builder</th><th className="p-2">Status</th><th className="p-2">Deadline</th><th className="p-2">Quotes</th><th className="p-2">POs</th></tr></thead>
+                <tbody>{adminRfqs.rfqs.map((r: any) => <tr key={r.id} className="border-t"><td className="p-2 font-bold">{r.rfq_number || r.id}<br />{r.title}</td><td className="p-2">{r.builder_name || "—"}</td><td className="p-2">{r.status} {r.overdue && <span className="text-[#B94D24] font-black">OVERDUE</span>}</td><td className="p-2">{formatAdminDate(r.collection_deadline || r.submission_deadline)}</td><td className="p-2">{r.quotes_count}</td><td className="p-2">{r.purchase_orders_count}</td></tr>)}</tbody>
+              </table></div>}
+              <div className="flex gap-2"><button type="button" disabled={rfqOffset === 0} className="border-2 p-1 text-xs disabled:opacity-40" onClick={() => setRfqOffset(Math.max(0, rfqOffset - 50))}>Previous</button><button type="button" disabled={rfqOffset + 50 >= adminRfqs.total} className="border-2 p-1 text-xs disabled:opacity-40" onClick={() => setRfqOffset(rfqOffset + 50)}>Next</button></div>
+            </>}
+          </section>
           {procurementLoading && (
             <div className="p-6 text-center text-xs font-black uppercase">Loading procurement oversight data...</div>
           )}
@@ -1031,7 +1138,7 @@ export default function AdminConsolePage() {
               </p>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {(["all", "pending", "approved", "rejected"] as const).map((st) => (
+              {(["all", "pending", "approved", "rejected", "correction_requested"] as const).map((st) => (
                 <button
                   key={st}
                   onClick={() => setVerifFilter(st)}
@@ -1039,12 +1146,13 @@ export default function AdminConsolePage() {
                     verifFilter === st ? "bg-[#2C2624] text-white" : "bg-white text-[#2C2624] hover:bg-[#FEF7EC]"
                   }`}
                 >
-                  {st} ({st === "all" ? verifications.length : verifications.filter((v) => v.status === st).length})
+                  {st.replace(/_/g, " ")} ({st === "all" ? verifications.length : verifications.filter((v) => v.status === st).length})
                 </button>
               ))}
             </div>
           </div>
 
+          {adminError && <div role="alert" className="border-2 border-[#B94D24] p-3 text-xs font-black">{adminError}</div>}
           {verifications.filter((v) => verifFilter === "all" || v.status === verifFilter).length === 0 ? (
             <div className="p-8 text-center text-xs font-black uppercase text-[#2C2624]">
               No verification requests match this filter.
@@ -1073,6 +1181,9 @@ export default function AdminConsolePage() {
                         </td>
                         <td className="px-4 py-2.5 border-r border-[#2C2624] font-mono text-[11px]">
                           {v.document_type || "onboarding"}
+                          {typeof v.document_url === "string" && /^https:\/\//i.test(v.document_url) && (
+                            <a href={v.document_url} target="_blank" rel="noopener noreferrer" className="block mt-1 underline">View evidence</a>
+                          )}
                         </td>
                         <td className="px-4 py-2.5 border-r border-[#2C2624] uppercase">
                           <span
@@ -1084,7 +1195,7 @@ export default function AdminConsolePage() {
                                 : "bg-[#FFE1C3] text-[#2C2624]"
                             }`}
                           >
-                            {v.status}
+                            {String(v.status || "").replace(/_/g, " ")}
                           </span>
                         </td>
                         <td className="px-4 py-2.5 border-r border-[#2C2624] text-[11px] text-[#2C2624]">
@@ -1095,18 +1206,13 @@ export default function AdminConsolePage() {
                           {v.rejection_reason || v.reviewer_notes || "—"}
                         </td>
                         <td className="px-4 py-2.5 text-right space-x-2">
-                          <button
-                            onClick={() => handleReviewVerification(v.id, "approve")}
-                            className="px-2.5 py-1 bg-[#FFE1C3] text-[#2C2624] font-black uppercase text-[10px] border border-[#2C2624]"
-                          >
-                            Approve
-                          </button>
-                          <button
-                            onClick={() => handleReviewVerification(v.id, "reject")}
-                            className="px-2.5 py-1 bg-[#FFE1C3] text-[#7D301A] font-black uppercase text-[10px] border border-[#2C2624]"
-                          >
-                            Reject
-                          </button>
+                          {v.status === "pending" ? (
+                            <>
+                              <button disabled={adminBusy} onClick={() => handleReviewVerification(v.id, "approve")} className="px-2.5 py-1 bg-[#FFE1C3] text-[#2C2624] font-black uppercase text-[10px] border border-[#2C2624]">Approve</button>
+                              <button disabled={adminBusy} onClick={() => handleReviewVerification(v.id, "request_correction")} className="px-2.5 py-1 bg-white text-[#2C2624] font-black uppercase text-[10px] border border-[#2C2624]">Request correction</button>
+                              <button disabled={adminBusy} onClick={() => handleReviewVerification(v.id, "reject")} className="px-2.5 py-1 bg-[#FFE1C3] text-[#7D301A] font-black uppercase text-[10px] border border-[#2C2624]">Reject</button>
+                            </>
+                          ) : <span className="text-[10px] text-[#2C2624]/70">Reviewed</span>}
                         </td>
                       </tr>
                     ))}
@@ -1794,10 +1900,22 @@ export default function AdminConsolePage() {
               <p className="text-xs text-[#2C2624] font-bold">Manage vendor verification status across listed towns and cities</p>
             </div>
             <span className="text-xs font-black bg-[#B94D24] text-white px-2.5 py-1 border-2 border-[#2C2624]">
-              Total: {vendorsList.length}
+              Total: {vendorTotal}
             </span>
           </div>
 
+          <div className="flex flex-wrap gap-2 items-center">
+            <input aria-label="Search suppliers" value={vendorSearch} onChange={(e) => { setVendorSearch(e.target.value); setVendorPage(1); }} placeholder="Search name, town or phone" className="border-2 border-[#2C2624] p-2 text-xs font-bold" />
+            <select aria-label="Verification status" value={vendorStatus} onChange={(e) => {setVendorStatus(e.target.value); setVendorPage(1);}} className="border-2 border-[#2C2624] p-2 text-xs font-bold">
+              <option value="">All statuses</option><option value="verified">Verified</option><option value="unverified">Unverified</option><option value="pending">Pending</option><option value="rejected">Rejected</option><option value="correction_requested">Correction requested</option>
+            </select>
+            <button disabled={vendorLoading || vendorPage <= 1} onClick={() => setVendorPage((page) => page - 1)} className="border-2 border-[#2C2624] p-2 text-xs font-bold disabled:opacity-50">Previous</button>
+            <span className="text-xs font-bold">Page {vendorPage} of {Math.max(1, Math.ceil(vendorTotal / 50))}</span>
+            <button disabled={vendorLoading || vendorPage * 50 >= vendorTotal} onClick={() => setVendorPage((page) => page + 1)} className="border-2 border-[#2C2624] p-2 text-xs font-bold disabled:opacity-50">Next</button>
+          </div>
+          {vendorLoading && <div role="status" className="text-xs font-bold">Loading suppliers…</div>}
+          {vendorError && <div role="alert" className="text-xs font-bold text-[#7D301A]">{vendorError}</div>}
+          {!vendorLoading && !vendorError && vendorsList.length === 0 && <div className="text-xs font-bold">No suppliers match the search.</div>}
           <div className="overflow-x-auto max-h-[500px]">
             <table className="min-w-full divide-y-2 divide-black text-left text-xs">
               <thead className="bg-[#FEF7EC] text-[#2C2624] font-black uppercase tracking-wider sticky top-0">
@@ -1820,7 +1938,7 @@ export default function AdminConsolePage() {
                       <span className={`px-2 py-0.5 border text-[11px] font-black ${
                         v.is_verified ? "bg-[#FFE1C3] text-[#7D301A] border-[#2C2624]" : "bg-[#FFE1C3] text-[#7D301A] border-[#2C2624]"
                       }`}>
-                        {v.is_verified ? "✓ Verified" : "⏳ Pending"}
+                        {v.is_verified ? "✓ Verified" : String(v.verification_status || "unverified").replace(/_/g, " ")}
                       </span>
                     </td>
                     <td className="px-4 py-3 border-r border-[#2C2624]">
@@ -1838,7 +1956,8 @@ export default function AdminConsolePage() {
                     </td>
                     <td className="px-4 py-3 text-right">
                       <button
-                        onClick={() => handleToggleVerifyVendor(v.id)}
+                        disabled={adminBusy || vendorLoading}
+                        onClick={() => handleToggleVerifyVendor(v.id, !v.is_verified)}
                         className={`px-3 py-1 text-xs font-black uppercase border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] transition ${
                           v.is_verified ? "bg-[#FFE1C3] hover:bg-[#FFE1C3] text-[#7D301A]" : "bg-[#FFE1C3] hover:bg-[#FFE1C3] text-[#2C2624]"
                         }`}
@@ -1945,12 +2064,13 @@ export default function AdminConsolePage() {
             <div>
               <h3 className="text-base font-black uppercase text-[#2C2624]">Builder API Integrations</h3>
               <p className="text-xs text-[#2C2624] font-bold">
-                Health, webhook delivery, scheduled jobs and credential lifecycle for builder integrations. API keys and webhook signing secrets are never shown here.
+                Health and counts reflect recent platform samples (up to 1,000 deliveries/jobs and 500 notifications); see overview for global failure counts. API keys and webhook signing secrets are never shown here.
               </p>
             </div>
             <span className="text-xs font-black bg-[#2C2624] text-white px-2.5 py-1 border-2 border-[#2C2624]">
               Showing: {integrationsList.length}
             </span>
+            <button type="button" onClick={() => loadIntegrations()} className="border-2 p-2 text-xs font-bold">Refresh Integrations</button>
           </div>
 
           <form
@@ -2026,7 +2146,7 @@ export default function AdminConsolePage() {
 
           {integrationsList.length === 0 ? (
             <p className="text-xs font-bold text-[#2C2624]/80 border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
-              No builder integrations match these filters.
+              {integrationError ? "Integration data unavailable. Refresh to try again." : "No builder integrations match these filters."}
             </p>
           ) : (
             <div className="space-y-3">
@@ -2203,7 +2323,7 @@ export default function AdminConsolePage() {
                         </div>
 
                         <div className="space-y-2">
-                          <div className="font-black uppercase text-[10px]">Recent Deliveries ({intg.deliveries?.total_count ?? 0})</div>
+                          <div className="font-black uppercase text-[10px]">Recent Deliveries (sample count: {intg.deliveries?.total_count ?? 0})</div>
                           <div className="text-[10px] text-[#2C2624]/70">
                             Status counts: {Object.entries(intg.deliveries?.status_counts || {}).map(([k, v]) => `${k}: ${v}`).join(", ") || "none"}
                           </div>
@@ -2220,7 +2340,7 @@ export default function AdminConsolePage() {
                             ))
                           )}
 
-                          <div className="font-black uppercase text-[10px] pt-2">Scheduled Digests ({intg.scheduled_jobs?.total_count ?? 0})</div>
+                          <div className="font-black uppercase text-[10px] pt-2">Scheduled Digests (sample count: {intg.scheduled_jobs?.total_count ?? 0})</div>
                           <div className="text-[10px] text-[#2C2624]/70">
                             Pending: {intg.scheduled_jobs?.pending_count ?? 0} • Processing: {intg.scheduled_jobs?.processing_count ?? 0} • Dispatched: {intg.scheduled_jobs?.dispatched_count ?? 0} • Failed: {intg.scheduled_jobs?.failed_count ?? 0} • Retry attempts: {intg.scheduled_jobs?.retry_attempts_total ?? 0}
                           </div>
@@ -2317,6 +2437,16 @@ export default function AdminConsolePage() {
 
               <div>
                 <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">
+                  Target Subcategory <span className="text-[#B94D24]">*</span>
+                </label>
+                <select required value={newMatSubId} onChange={(e) => setNewMatSubId(e.target.value)}
+                  className="w-full bg-white border-2 border-[#2C2624] p-2.5 font-bold text-xs text-[#2C2624]">
+                  <option value="">Choose subcategory</option>
+                  {newMatSubcategories.map((sub) => <option key={sub.id} value={sub.id}>{sub.name}</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">
                   Standard Unit
                 </label>
                 <input
@@ -2344,7 +2474,7 @@ export default function AdminConsolePage() {
 
             <button
               type="submit"
-              disabled={isAddingMat}
+              disabled={isAddingMat || !newMatSubId}
               className="px-6 py-2.5 bg-[#B94D24] hover:bg-[#7D301A] text-white font-black text-xs uppercase border-2 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] active:translate-x-[1px] active:translate-y-[1px] transition"
             >
               {isAddingMat ? "Publishing Material..." : "+ Add Material to Catalogue →"}
@@ -2628,7 +2758,7 @@ export default function AdminConsolePage() {
             <div>
               <h3 className="text-base font-black uppercase text-[#2C2624]">User &amp; Role Administration</h3>
               <p className="text-xs text-[#2C2624] font-bold">
-                Change roles and deactivate accounts. The last active administrator cannot be removed.
+                Change organisation-compatible roles and suspend accounts. Administrator access is managed through secure provisioning.
               </p>
             </div>
             <span className="text-xs font-black bg-[#2C2624] text-white px-2.5 py-1">{usersList.length} users</span>
@@ -2658,11 +2788,11 @@ export default function AdminConsolePage() {
                     <td className="p-2">
                       <select
                         value={u.role}
-                        disabled={adminBusy}
+                        disabled={adminBusy || u.org_type === "admin" || u.role === "admin"}
                         onChange={(e) => handleUpdateUser(u.id, { role: e.target.value })}
                         className="p-1 border-2 border-[#2C2624] text-[11px] font-black bg-white uppercase"
                       >
-                        {["admin", "buyer", "approver", "vendor", "vendor_admin", "viewer"].map((r) => (
+                        {Array.from(new Set([u.role, ...(u.org_type === "builder" ? ["buyer", "approver", "builder", "viewer"] : u.org_type === "vendor" ? ["vendor", "vendor_admin"] : ["admin"])] )).map((r) => (
                           <option key={r} value={r}>{r}</option>
                         ))}
                       </select>
@@ -2670,8 +2800,8 @@ export default function AdminConsolePage() {
                     <td className="p-2">
                       <button
                         type="button"
-                        disabled={adminBusy}
-                        onClick={() => handleUpdateUser(u.id, { is_active: !u.is_active })}
+                        disabled={adminBusy || u.org_type === "admin" || u.role === "admin"}
+                        onClick={() => window.confirm(u.is_active ? "Suspend this user and revoke their sessions?" : "Reactivate this user?") && handleUpdateUser(u.id, { is_active: !u.is_active })}
                         className={`px-2 py-1 border-2 border-[#2C2624] text-[10px] font-black uppercase ${
                           u.is_active ? "bg-[#FFE1C3]" : "bg-[#FFE1C3]"
                         }`}
@@ -2881,7 +3011,7 @@ function OrgPolicyRow({
       </button>
       <button
         type="button"
-        disabled={busy}
+        disabled={busy || org.org_type === "admin"}
         onClick={onToggle}
         className={`px-3 py-2 text-[10px] font-black uppercase border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] disabled:opacity-50 ${
           org.is_active ? "bg-[#FFE1C3]" : "bg-[#FFE1C3]"

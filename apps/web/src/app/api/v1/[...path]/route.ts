@@ -14,7 +14,7 @@ import {
   todayCode,
   yearPrefix,
 } from "@/lib/neon";
-import { getAuthUser, isBuilder, isVendor, SigningConfigError, signVendorInviteToken, verifyVendorInviteToken, type SessionUser, isPlatformAdmin } from "@/lib/server-auth";
+import { getAuthUser, isBuilder, isVendor, SigningConfigError, signVendorInviteToken, verifyVendorInviteToken, type SessionUser, isPlatformAdmin, roleMatchesOrgType } from "@/lib/server-auth";
 import { buildPurchaseOrderPdf } from "@/lib/po-pdf";
 import {
   allocateSequential,
@@ -8286,8 +8286,45 @@ async function amalIndent(user: SessionUser, body: any) {
 
 /* ------------------------------- Admin ----------------------------- */
 
+const ADMIN_OPEN_RFQ_SQL = "('open', 'issued', 'active', 'submitted')";
+const ADMIN_OVERDUE_RFQ_SQL = "(r.collection_deadline < now() or (r.collection_deadline is null and r.submission_deadline < current_date))";
+
+async function adminRfqs(req: NextRequest) {
+  const sp = new URL(req.url).searchParams;
+  const status = (sp.get("status") || "all").trim().toLowerCase();
+  const q = (sp.get("q") || "").trim().toLowerCase().slice(0, 200);
+  const limit = Math.min(200, Math.max(1, Number.parseInt(sp.get("limit") || "50", 10) || 50));
+  const offset = Math.max(0, Number.parseInt(sp.get("offset") || "0", 10) || 0);
+  const params: any[] = [];
+  const where: string[] = [];
+  if (status === "active" || status === "overdue") {
+    where.push("lower(r.status) in " + ADMIN_OPEN_RFQ_SQL);
+    if (status === "overdue") where.push(ADMIN_OVERDUE_RFQ_SQL);
+  } else if (status !== "all") {
+    params.push(status); where.push("lower(r.status) = $" + params.length);
+  }
+  if (q) {
+    params.push(q);
+    where.push("strpos(lower(concat_ws(' ', r.rfq_number, r.title, req.requirement_code, o.name)), $" + params.length + ") > 0");
+  }
+  const from = "from rfqs r left join requirements req on req.id = r.requirement_id left join organizations o on o.id = r.org_id " +
+    (where.length ? "where " + where.join(" and ") : "");
+  const total = await sqlOne<any>("select count(*)::int c " + from, params);
+  const rows = await sql<any>(
+    "select r.id, r.rfq_number, coalesce(r.title, req.title) as title, r.status, r.org_id, " +
+    "o.name as builder_name, req.requirement_code, r.created_at, r.submission_deadline, r.collection_deadline, " +
+    "coalesce(lower(r.status) in " + ADMIN_OPEN_RFQ_SQL + " and " + ADMIN_OVERDUE_RFQ_SQL + ", false) as overdue, " +
+    "(select count(*)::int from quotes q where q.rfq_id = r.id) as quotes_count, " +
+    "(select count(*)::int from purchase_orders po where po.rfq_id = r.id) as purchase_orders_count " +
+    from + " order by r.created_at desc, r.id desc limit $" + (params.length + 1) + " offset $" + (params.length + 2),
+    [...params, limit, offset]
+  );
+  return json({ rfqs: rows.map((r: any) => ({ ...r, quotes_count: num(r.quotes_count), purchase_orders_count: num(r.purchase_orders_count) })),
+    total: num(total?.c), limit, offset });
+}
+
 async function adminOverview(req: NextRequest) {
-  const [materials, categories, subcategories, svcCategories, services, vendors, verified, pendingVerifs, candMat, candSvc, dupFlagged, rfqs, quotes, pos] = await Promise.all([
+  const [materials, categories, subcategories, svcCategories, services, vendors, verified, pendingVerifs, candMat, candSvc, dupFlagged, rfqs, quotes, pos, users, activeUsers, orgs, activeOrgs, requirements, activeRfqs, overdueRfqs, pendingPos, enabledIntegrations, retryingDeliveries, failedDeliveries] = await Promise.all([
     sqlOne<any>(`select count(*)::int c from materials`),
     sqlOne<any>(`select count(*)::int c from material_categories`),
     sqlOne<any>(`select count(*)::int c from material_subcategories`),
@@ -8302,8 +8339,21 @@ async function adminOverview(req: NextRequest) {
     sqlOne<any>(`select count(*)::int c from rfqs`),
     sqlOne<any>(`select count(*)::int c from quotes`),
     sqlOne<any>(`select count(*)::int c from purchase_orders`),
+    sqlOne<any>(`select count(*)::int c from users`),
+    sqlOne<any>(`select count(*)::int c from users where is_active = true`),
+    sqlOne<any>(`select count(*)::int c from organizations`),
+    sqlOne<any>(`select count(*)::int c from organizations where is_active = true`),
+    sqlOne<any>(`select count(*)::int c from requirements`),
+    sqlOne<any>("select count(*)::int c from rfqs r where lower(r.status) in " + ADMIN_OPEN_RFQ_SQL),
+    sqlOne<any>("select count(*)::int c from rfqs r where lower(r.status) in " + ADMIN_OPEN_RFQ_SQL + " and " + ADMIN_OVERDUE_RFQ_SQL),
+    sqlOne<any>(`select count(*)::int c from purchase_orders where status = 'pending_approval'`),
+    sqlOne<any>(`select count(*)::int c from integrations where is_enabled = true`),
+    sqlOne<any>(`select count(*)::int c from webhook_deliveries where status = 'retrying'`),
+    sqlOne<any>(`select count(*)::int c from webhook_deliveries where status in ('failed', 'failed_permanent', 'dead_letter')`),
   ]);
   return json({
+    accounts: { users: num(users?.c), active_users: num(activeUsers?.c), organizations: num(orgs?.c), active_organizations: num(activeOrgs?.c) },
+    integrations: { enabled: num(enabledIntegrations?.c), retrying_deliveries: num(retryingDeliveries?.c), failed_deliveries: num(failedDeliveries?.c) },
     catalogue: {
       materials: num(materials?.c),
       categories: num(categories?.c),
@@ -8320,6 +8370,8 @@ async function adminOverview(req: NextRequest) {
       duplicate_review_flagged: num(dupFlagged?.c),
     },
     procurement: {
+      requirements: num(requirements?.c), active_rfqs: num(activeRfqs?.c), overdue_rfqs: num(overdueRfqs?.c),
+      pending_purchase_orders: num(pendingPos?.c),
       rfqs: num(rfqs?.c),
       quotes: num(quotes?.c),
       purchase_orders: num(pos?.c),
@@ -8331,7 +8383,7 @@ async function adminVerifications(req: NextRequest) {
   const statusFilter = (new URL(req.url).searchParams.get("status") || "").trim().toLowerCase();
   const params: any[] = [];
   let where = "";
-  if (["pending", "approved", "rejected"].includes(statusFilter)) {
+  if (["pending", "approved", "rejected", "correction_requested"].includes(statusFilter)) {
     params.push(statusFilter);
     where = "where vv.status = $1";
   }
@@ -8368,54 +8420,49 @@ async function adminVerifications(req: NextRequest) {
 }
 
 async function adminReviewVerification(user: SessionUser, verificationId: string, body: any) {
-  const row = await sqlOne<any>(`select * from vendor_verifications where id = $1`, [verificationId]);
-  if (!row) fail(404, "Verification request not found");
-
   const decision = String(body.decision || "").trim().toLowerCase();
   const reasonText = String(body.reason || body.notes || "").trim() || null;
-  if (decision !== "approve" && decision !== "reject") {
-    fail(400, "Decision must be 'approve' or 'reject'");
+  if (!["approve", "reject", "request_correction"].includes(decision)) {
+    fail(400, "Decision must be approve, reject or request_correction");
   }
-  if (decision === "reject" && !reasonText) {
-    fail(400, "A rejection reason or reviewer note is required when rejecting.");
+  if (decision !== "approve" && !reasonText) {
+    fail(400, "A reviewer reason is required for rejection or correction");
   }
+  if (reasonText && reasonText.length > 2000) fail(400, "Review reason is too long");
 
-  const nextStatus = decision === "approve" ? "approved" : "rejected";
+  const row = await sqlOne<any>(`select * from vendor_verifications where id = $1`, [verificationId]);
+  if (!row) fail(404, "Verification request not found");
+  if (row.status !== "pending") fail(409, "Verification request has already been reviewed");
+
+  const approved = decision === "approve";
+  const nextStatus = approved ? "approved" : decision === "reject" ? "rejected" : "correction_requested";
+  // A single PostgreSQL statement changes the pending review and the corresponding
+  // directory badge together, preventing a failed second update or duplicate review.
   const updated = await sqlOne<any>(
-    `update vendor_verifications
-     set status = $1,
-         reviewed_by = $2,
-         reviewed_at = now(),
-         reviewer_notes = $3,
-         rejection_reason = $4,
-         updated_at = now()
-     where id = $5
-     returning *`,
-    [
-      nextStatus,
-      user.id,
-      reasonText,
-      decision === "reject" ? reasonText : null,
-      verificationId,
-    ]
+    `with reviewed_verification as (
+       update vendor_verifications
+       set status = $1, reviewed_by = $2, reviewed_at = now(), reviewer_notes = $3,
+           rejection_reason = $4, updated_at = now()
+       where id = $5 and status = 'pending' returning *
+     ), vendor_updated as (
+       update vendors v
+       set is_verified = $6, verification_status = $7,
+           trust_level = case when $6 then case when coalesce(v.trust_level, 'unverified') = 'unverified' then 'basic' else v.trust_level end else 'unverified' end,
+           is_public_directory = case when $6 then true else v.is_public_directory end,
+           updated_at = now()
+       from reviewed_verification r where v.id = r.vendor_id returning v.id
+     )
+     select r.* from reviewed_verification r join vendor_updated v on v.id = r.vendor_id`,
+    [nextStatus, user.id, reasonText, decision === "reject" ? reasonText : null, verificationId,
+      approved, approved ? "verified" : nextStatus]
   );
-
-  await sql(
-    `update vendors
-     set is_verified = $1,
-         verification_status = $2,
-         is_public_directory = case when $1 then true else is_public_directory end,
-         updated_at = now()
-     where id = $3`,
-    [decision === "approve", decision === "approve" ? "verified" : "rejected", row.vendor_id]
-  );
+  if (!updated) fail(409, "Verification request was updated concurrently");
 
   await audit("VENDOR_VERIFICATION_REVIEWED", "vendor_verification", verificationId, {
     orgId: user.org_id,
     userId: user.id,
     details: { decision, vendor_id: row.vendor_id, reason: reasonText },
   });
-
   return json({
     status: "success",
     verification_id: updated.id,
@@ -8424,6 +8471,7 @@ async function adminReviewVerification(user: SessionUser, verificationId: string
     reviewed_by: updated.reviewed_by,
     reviewed_at: iso(updated.reviewed_at),
     rejection_reason: updated.rejection_reason || null,
+    reviewer_notes: updated.reviewer_notes || null,
   });
 }
 
@@ -8503,9 +8551,33 @@ async function adminAuditLogs() {
 }
 
 async function adminVendors(req: NextRequest) {
-  const limit = Math.min(500, Math.max(1, parseInt(new URL(req.url).searchParams.get("limit") || "100", 10)));
-  const rows = await sql<any>(`select * from vendors order by name limit $1`, [limit]);
+  const query = new URL(req.url).searchParams;
+  const rawLimit = Number(query.get("limit") || "100");
+  const rawPage = Number(query.get("page") || "1");
+  const limit = Math.min(500, Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 100));
+  const page = Math.min(1000000, Math.max(1, Number.isFinite(rawPage) ? Math.floor(rawPage) : 1));
+  const search = (query.get("q") || "").trim().slice(0, 120);
+  const status = (query.get("verification_status") || "").trim().toLowerCase();
+  const params: any[] = [];
+  const filters: string[] = [];
+  if (search) {
+    params.push("%" + search + "%");
+    filters.push(`(name ilike $${params.length} or town ilike $${params.length} or phone ilike $${params.length})`);
+  }
+  if (["verified", "unverified", "pending", "rejected", "correction_requested"].includes(status)) {
+    params.push(status);
+    filters.push(`verification_status = $${params.length}`);
+  }
+  const where = filters.length ? "where " + filters.join(" and ") : "";
+  const count = await sqlOne<any>(`select count(*)::int total from vendors ${where}`, params);
+  const rows = await sql<any>(
+    `select * from vendors ${where} order by name, id limit $${params.length + 1} offset $${params.length + 2}`,
+    [...params, limit, (page - 1) * limit]
+  );
   return json({
+    total: num(count?.total),
+    page,
+    limit,
     vendors: rows.map((v) => ({
       id: v.id,
       name: v.name,
@@ -9134,56 +9206,47 @@ async function adminUsers(req: NextRequest) {
 }
 
 async function adminUpdateUser(user: SessionUser, userId: string, body: any) {
-  const allowedRoles = ["admin", "buyer", "approver", "vendor", "vendor_admin", "viewer", "platform_admin"];
-  const target = await sqlOne<any>(`select * from users where id = $1`, [userId]);
+  const target = await sqlOne<any>(
+    `select u.*, o.org_type, o.is_active as org_active
+     from users u join organizations o on o.id = u.org_id where u.id = $1`, [userId]);
   if (!target) fail(404, "User not found");
-  if (body?.role !== undefined) {
-    const role = String(body.role).trim().toLowerCase();
-    if (!allowedRoles.includes(role)) fail(400, `role must be one of ${allowedRoles.join(", ")}`);
-    if (target.role === "admin" && role !== "admin") {
-      const remaining = await sqlOne<any>(
-        `select count(*)::int as c from users where role = 'admin' and is_active = true and id <> $1`,
-        [target.id]
-      );
-      if (num(remaining?.c) === 0) fail(400, "Cannot demote the last active administrator");
-    }
+  if (body?.is_active !== undefined && typeof body.is_active !== "boolean") fail(400, "is_active must be boolean");
+  const nextRole = body?.role !== undefined ? String(body.role).trim().toLowerCase() : target.role;
+  const nextActive = body?.is_active !== undefined ? body.is_active : Boolean(target.is_active);
+  if (body?.role !== undefined && !roleMatchesOrgType(nextRole, target.org_type)) {
+    fail(400, "Role is not permitted for this organisation type");
   }
-  if (body?.is_active === false) {
-    if (target.id === user.id) fail(400, "You cannot deactivate your own account");
-    if (target.role === "admin") {
-      const remaining = await sqlOne<any>(
-        `select count(*)::int as c from users where role = 'admin' and is_active = true and id <> $1`,
-        [target.id]
-      );
-      if (num(remaining?.c) === 0) fail(400, "Cannot deactivate the last active administrator");
-    }
+  if (target.role === "admin" && (nextRole !== "admin" || !nextActive)) {
+    fail(400, "Platform administrators cannot be deactivated or demoted through general user management");
   }
+  if (nextRole === "admin" && target.role !== "admin") fail(400, "Use secure administrator provisioning for administrator access");
+  if (nextActive && body?.is_active === true && !target.org_active) fail(400, "Activate the organisation before activating its users");
   const sets: string[] = [];
   const params: any[] = [];
   const setField = (col: string, value: any) => {
     params.push(value);
     sets.push(`${col} = $${params.length}`);
   };
-  if (body?.role !== undefined) setField("role", String(body.role).trim().toLowerCase());
-  if (body?.is_active !== undefined) setField("is_active", !!body.is_active);
+  if (body?.role !== undefined) setField("role", nextRole);
+  if (body?.is_active !== undefined) setField("is_active", nextActive);
   if (body?.full_name !== undefined) {
     const name = String(body.full_name).trim();
-    if (!name) fail(400, "full_name cannot be empty");
+    if (!name || name.length > 255) fail(400, "full_name must contain 1 to 255 characters");
     setField("full_name", name);
   }
   if (body?.phone !== undefined) setField("phone", String(body.phone).trim() || null);
   if (sets.length === 0) fail(400, "No supported fields supplied");
-  if (body?.is_active === false) setField("token_version", num(target.token_version) + 1);
-  params.push(userId);
+  if (nextRole !== target.role || nextActive !== Boolean(target.is_active)) sets.push("token_version = coalesce(token_version, 0) + 1");
+  params.push(userId, target.role, Boolean(target.is_active), num(target.token_version));
   const updated = await sqlOne<any>(
-    `update users set ${sets.join(", ")}, updated_at = now() where id = $${params.length}
-     returning id, email, full_name, role, is_active`,
-    params
-  );
+    `update users set ${sets.join(", ")}, updated_at = now()
+     where id = $${params.length - 3} and role = $${params.length - 2}
+       and is_active = $${params.length - 1} and coalesce(token_version, 0) = $${params.length}
+     returning id, email, full_name, role, is_active`, params);
+  if (!updated) fail(409, "User changed concurrently; refresh and retry");
   await audit("ADMIN_USER_UPDATED", "user", userId, {
-    orgId: user.org_id,
-    userId: user.id,
-    details: { role: updated.role, is_active: updated.is_active },
+    orgId: user.org_id, userId: user.id,
+    details: { role: updated.role, is_active: updated.is_active, previous_role: target.role, previous_active: Boolean(target.is_active) },
   });
   return json(updated);
 }
@@ -9211,18 +9274,29 @@ async function adminOrganizations() {
   });
 }
 
-async function adminToggleOrganization(user: SessionUser, orgId: string) {
+async function adminToggleOrganization(user: SessionUser, orgId: string, body: any = {}) {
   const org = await sqlOne<any>(`select * from organizations where id = $1`, [orgId]);
   if (!org) fail(404, "Organisation not found");
-  if (org.id === user.org_id) fail(400, "You cannot deactivate your own organisation");
+  if (body?.is_active !== undefined && typeof body.is_active !== "boolean") fail(400, "is_active must be boolean");
+  const nextActive = body?.is_active !== undefined ? body.is_active : !org.is_active;
+  if (!nextActive && (org.id === user.org_id || org.org_type === "admin")) fail(400, "Platform administrator organisations cannot be deactivated here");
+  if (nextActive === Boolean(org.is_active)) return json({ id: org.id, is_active: nextActive });
+  // Invalidate all member sessions in the same SQL statement as suspension.
   const updated = await sqlOne<any>(
-    `update organizations set is_active = $1, updated_at = now() where id = $2 returning id, is_active`,
-    [!org.is_active, orgId]
+    `with changed as (
+       update organizations set is_active = $1, updated_at = now()
+       where id = $2 and is_active = $3 returning id, is_active
+     ), revoked as (
+       update users u set token_version = coalesce(u.token_version,0)+1, updated_at=now()
+       from changed c where u.org_id = c.id and c.is_active = false returning u.id
+     )
+     select c.id, c.is_active, (select count(*)::int from revoked) as revoked_sessions from changed c`,
+    [nextActive, orgId, Boolean(org.is_active)]
   );
+  if (!updated) fail(409, "Organisation changed concurrently; refresh and retry");
   await audit("ADMIN_ORGANIZATION_TOGGLED", "organization", orgId, {
-    orgId: user.org_id,
-    userId: user.id,
-    details: { is_active: updated.is_active },
+    orgId: user.org_id, userId: user.id,
+    details: { is_active: updated.is_active, revoked_sessions: num(updated.revoked_sessions) },
   });
   return json(updated);
 }
@@ -9264,45 +9338,55 @@ async function adminUpdateOrganization(user: SessionUser, orgId: string, body: a
   });
 }
 
-async function toggleVerify(vendorId: string) {
-  const v = await sqlOne<any>(`select id, is_verified from vendors where id = $1`, [vendorId]);
+async function toggleVerify(user: SessionUser, vendorId: string, body: any = {}, explicit = false) {
+  const v = await sqlOne<any>(`select id, is_verified, verification_status, trust_level from vendors where id = $1`, [vendorId]);
   if (!v) fail(404, "Vendor not found");
-  const next = !v.is_verified;
+  if (explicit && typeof body.is_verified !== "boolean") fail(400, "is_verified must be a boolean");
+  const reason = String(body.reason || "").trim();
+  if (explicit && !reason) fail(400, "A verification decision reason is required");
+  if (reason.length > 2000) fail(400, "Verification reason is too long");
+  const next = explicit ? body.is_verified : !v.is_verified;
+  // Explicit decisions are replay-safe rather than reversing the original action.
+  if (explicit && v.is_verified === next) return json(v);
   const updated = await sqlOne<any>(
-    `update vendors set is_verified = $1, verification_status = $2, updated_at = now() where id = $3
-     returning id, is_verified, verification_status`,
+    `update vendors set is_verified = $1, verification_status = $2,
+      trust_level = case when $1 then case when coalesce(trust_level, 'unverified') = 'unverified' then 'basic' else trust_level end else 'unverified' end,
+      updated_at = now() where id = $3
+      returning id, is_verified, verification_status, trust_level`,
     [next, next ? "verified" : "unverified", vendorId]
   );
-  await audit("VENDOR_VERIFICATION_TOGGLED", "vendor", vendorId, { details: { is_verified: next } });
-  return json({ id: updated.id, is_verified: updated.is_verified, verification_status: updated.verification_status });
+  await audit("VENDOR_VERIFICATION_TOGGLED", "vendor", vendorId, {
+    orgId: user.org_id, userId: user.id,
+    details: { is_verified: next, previous_is_verified: v.is_verified, reason: reason || "Legacy toggle endpoint" },
+  });
+  return json(updated);
 }
 
-async function addMaterial(body: any) {
-  const name = String(body.name || "").trim();
-  const categoryId = String(body.category_id || "").trim();
-  if (!name || !categoryId) fail(400, "Material name and category are required");
-
-  const category = await sqlOne<any>(`select id, name from material_categories where id = $1`, [categoryId]);
-  if (!category) fail(400, "Invalid category");
-
-  let subcategory = await sqlOne<any>(
-    `select id from material_subcategories where category_id = $1 order by id limit 1`,
-    [categoryId]
-  );
-  if (!subcategory) {
-    subcategory = await sqlOne<any>(
-      `insert into material_subcategories (id, category_id, name, slug, created_at, updated_at)
-       values ($1, $2, 'General', $3, now(), now()) returning id`,
-      [newId("sub"), categoryId, `general-${Date.now()}`]
-    );
-  }
-
+async function addMaterial(user: SessionUser, body: any) {
+  const name = String(body?.name || "").trim();
+  const categoryId = String(body?.category_id || "").trim();
+  const subcategoryId = String(body?.subcategory_id || "").trim();
+  const unit = String(body?.unit || "Unit").trim() || "Unit";
+  const spec = String(body?.spec || "").trim() || null;
+  if (!name || name.length > 255 || !categoryId || !subcategoryId) fail(400, "Material name, category and subcategory are required");
+  if (unit.length > 50) fail(400, "Unit cannot exceed 50 characters");
+  const subcategory = await sqlOne<any>(
+    `select s.id from material_subcategories s join material_categories c on c.id=s.category_id
+     where s.id=$1 and c.id=$2`, [subcategoryId, categoryId]);
+  if (!subcategory) fail(400, "Subcategory does not belong to the selected category");
   const material = await sqlOne<any>(
     `insert into materials (id, category_id, subcategory_id, name, spec, unit, created_at, updated_at)
-     values ($1, $2, $3, $4, $5, $6, now(), now()) returning id, name`,
-    [newId("mat"), categoryId, subcategory.id, name, body.spec ? String(body.spec) : null, body.unit || "Unit"]
-  );
-  return json({ id: material.id, name: material.name });
+     select $1::text,$2::text,$3::text,$4::text,$5::text,$6::text,now(),now()
+     where not exists (
+       select 1 from materials where subcategory_id=$3::text and lower(trim(name))=lower(trim($4::text))
+       and lower(trim(coalesce(spec,'')))=lower(trim(coalesce($5::text,'')))
+       and lower(trim(unit))=lower(trim($6::text))
+     )
+     returning id,name,category_id,subcategory_id,unit`,
+    [newId("mat"), categoryId, subcategoryId, name, spec, unit]);
+  if (!material) fail(409, "An identical material already exists in this subcategory");
+  await audit("MATERIAL_CREATED", "material", material.id, { orgId: user.org_id, userId: user.id, details: { category_id: categoryId, subcategory_id: subcategoryId } });
+  return json(material);
 }
 
 /* --------------------- Notifications & WhatsApp -------------------- */
@@ -10288,9 +10372,13 @@ async function dispatch(req: NextRequest, path: string[]) {
     const user = await requireUser(req);
     if (user.role !== "admin") fail(403, "Administrator access required");
     if (p1 === "overview" && method === "GET") return adminOverview(req);
+    if (p1 === "rfqs" && !p2 && method === "GET") return adminRfqs(req);
     if (p1 === "audit-logs" && method === "GET") return adminAuditLogs();
     if (p1 === "vendors" && !p2 && method === "GET") return adminVendors(req);
-    if (p1 === "vendors" && p2 && p3 === "toggle-verify" && method === "POST") return toggleVerify(p2);
+    if (p1 === "vendors" && p2 && p3 === "toggle-verify" && method === "POST") return toggleVerify(user, p2, await req.json().catch(() => ({})));
+    if (p1 === "vendors" && p2 && p3 === "verification" && method === "POST") {
+      return toggleVerify(user, p2, await req.json().catch(() => ({})), true);
+    }
     if (p1 === "vendors" && p2 && p3 === "trust-level" && method === "POST") {
       return setVendorTrustLevel(user, p2, await req.json().catch(() => ({})));
     }
@@ -10303,7 +10391,7 @@ async function dispatch(req: NextRequest, path: string[]) {
       return adminUpdateOrganization(user, p2, await req.json().catch(() => ({})));
     }
     if (p1 === "organizations" && p2 && p3 === "toggle-active" && method === "POST") {
-      return adminToggleOrganization(user, p2);
+      return adminToggleOrganization(user, p2, await req.json().catch(() => ({})));
     }
     if (p1 === "builders" && method === "GET") return adminBuilders();
     if (p1 === "integrations" && !p2 && method === "GET") {
@@ -10327,7 +10415,7 @@ async function dispatch(req: NextRequest, path: string[]) {
     if (p1 === "integrations" && p2 && p3 === "webhooks" && p4 && p5 === "enable" && method === "POST") {
       return adminSetWebhookEndpointEnabled(user, p2, p4, true, await req.json().catch(() => ({})));
     }
-    if (p1 === "materials" && method === "POST") return addMaterial(await req.json().catch(() => ({})));
+    if (p1 === "materials" && method === "POST") return addMaterial(user, await req.json().catch(() => ({})));
     if (p1 === "verifications" && !p2 && method === "GET") return adminVerifications(req);
     if (p1 === "verifications" && p2 && p3 === "review" && method === "POST") {
       return adminReviewVerification(user, p2, await req.json().catch(() => ({})));

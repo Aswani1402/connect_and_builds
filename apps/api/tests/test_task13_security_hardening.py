@@ -270,3 +270,31 @@ def test_auth_me_valid_invalid_missing_and_inactive():
     assert deactivated.status_code == 200, deactivated.text
     assert deactivated.json()["is_active"] is False
     assert client.get("/api/v1/auth/me", headers=user_h).status_code == 401
+
+
+def test_admin_role_org_and_session_reactivation_guards():
+    suffix = "admin_guard_" + uuid.uuid4().hex[:8]
+    reg = _register_builder(suffix)
+    old_h = {"Authorization": f"Bearer {reg['access_token']}"}
+    profile = client.get("/api/v1/auth/me", headers=old_h).json()
+    admin_h = _admin_headers()
+    uid = profile["id"]
+    org_id = profile["organization"]["id"]
+    url = f"/api/v1/admin/users/{uid}"
+    assert client.patch(url, headers=admin_h, json={"role": "admin"}).status_code == 400
+    assert client.patch(url, headers=admin_h, json={"role": "vendor"}).status_code == 400
+    assert client.patch(url, headers=admin_h, json={"is_active": "false"}).status_code == 422
+    changed = client.patch(url, headers=admin_h, json={"role": "viewer"})
+    assert changed.status_code == 200, changed.text
+    assert client.get("/api/v1/auth/me", headers=old_h).status_code == 401
+    login = _login(f"sec_{suffix}@example.com", "BuilderPass!2026")
+    assert login.status_code == 200, login.text
+    fresh_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert client.get("/api/v1/auth/me", headers=fresh_h).status_code == 200
+    toggle = f"/api/v1/admin/organizations/{org_id}/toggle-active"
+    suspended = client.post(toggle, headers=admin_h, json={"is_active": False})
+    assert suspended.status_code == 200 and suspended.json()["is_active"] is False
+    restored = client.post(toggle, headers=admin_h, json={"is_active": True})
+    assert restored.status_code == 200 and restored.json()["is_active"] is True
+    assert client.get("/api/v1/auth/me", headers=fresh_h).status_code == 401
+    assert _login(f"sec_{suffix}@example.com", "BuilderPass!2026").status_code == 200

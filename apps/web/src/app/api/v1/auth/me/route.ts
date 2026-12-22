@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbConfigured, sqlOne } from "@/lib/neon";
-import { roleMatchesOrgType, verifyToken } from "@/lib/server-auth";
+import { getAuthUser, roleMatchesOrgType, verifyToken } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -34,13 +34,18 @@ export async function POST(request: NextRequest) {
     if (!payload || !payload.sub) {
       return NextResponse.json({ detail: "Invalid token." }, { status: 401 });
     }
-    // Bump token_version — invalidates this token and all others for this user.
-    await sqlOne(
+    // An already-revoked token must not invalidate newly issued sessions.
+    const caller = await getAuthUser(request);
+    if (!caller) return NextResponse.json({ detail: "Invalid or expired session." }, { status: 401 });
+    const updated = await sqlOne(
       `UPDATE users SET token_version = COALESCE(token_version, 0) + 1, updated_at = now()
-       WHERE id = $1 AND is_active = true
-         AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = users.org_id AND o.is_active = true)`,
-      [payload.sub]
+       WHERE id = $1 AND is_active = true AND COALESCE(token_version, 0) = $2
+         AND role = $3 AND org_id = $4
+         AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = users.org_id AND o.is_active = true)
+       RETURNING id`,
+      [caller.id, Number(payload.tv || 0), caller.role, caller.org_id]
     );
+    if (!updated) return NextResponse.json({ detail: "Session has already been invalidated." }, { status: 401 });
     return NextResponse.json({ ok: true, message: "Logged out successfully." });
   } catch (error: any) {
     if (error?.name === "SigningConfigError" || error?.message?.includes("signing secret")) {
