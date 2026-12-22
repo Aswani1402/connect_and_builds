@@ -297,6 +297,11 @@ function createConcurrentMockDb({
     if (q === "select * from organizations where id = $1") {
       return state.organizations.filter((o) => o.id === params[0]);
     }
+    if (q === "select id as po_id, po_number, status, quote_id, total_paise from purchase_orders where org_id = $1 and rfq_id = $2 order by created_at, id") {
+      return state.purchase_orders
+        .filter((p) => p.org_id === params[0] && p.rfq_id === params[1])
+        .map((p) => ({ po_id: p.id, po_number: p.po_number, status: p.status, quote_id: p.quote_id, total_paise: p.total_paise }));
+    }
     if (q === "select * from purchase_orders where id = $1") {
       return state.purchase_orders.filter((p) => p.id === params[0]);
     }

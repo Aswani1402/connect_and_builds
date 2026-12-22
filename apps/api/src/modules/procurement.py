@@ -3421,6 +3421,20 @@ def compare_quotes(rfq_id: str, user: User = Depends(get_current_user), db: Sess
             "cancelled_at": q.cancelled_at.isoformat() if getattr(q, "cancelled_at", None) else None,
         })
     data["revisions_by_vendor"] = revisions_by_vendor
+    data["purchase_orders"] = [
+        {
+            "po_id": po.id,
+            "po_number": po.po_number,
+            "status": po.status,
+            "quote_id": po.quote_id,
+            "total_paise": int(po.total_paise or 0),
+            "total_inr": f"₹{int(po.total_paise or 0) / 100:,.2f}",
+        }
+        for po in db.query(PurchaseOrder).filter(
+            PurchaseOrder.org_id == rfq.org_id,
+            PurchaseOrder.rfq_id == rfq.id,
+        ).order_by(PurchaseOrder.created_at, PurchaseOrder.id).all()
+    ]
     return data
 
 

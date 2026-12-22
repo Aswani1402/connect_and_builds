@@ -266,9 +266,9 @@ describe("Google OAuth origin and state", () => {
     }
   });
 
-  it("preview deployments use the deployment URL, never production or forwarded host", () => {
+  it("preview deployments use the deployment URL even when NODE_ENV is production", () => {
     delete process.env.GOOGLE_OAUTH_ORIGIN;
-    process.env.NODE_ENV = "test";
+    process.env.NODE_ENV = "production";
     process.env.VERCEL_ENV = "preview";
     process.env.VERCEL_URL = "nanjilbuilds-git-feature-x.vercel.app";
     const req = fakeRequest("http://internal/api/v1/auth/google/start", {
@@ -281,6 +281,7 @@ describe("Google OAuth origin and state", () => {
         "https://nanjilbuilds-git-feature-x.vercel.app/api/auth/callback/google"
       );
     } finally {
+      process.env.NODE_ENV = "test";
       delete process.env.VERCEL_ENV;
       delete process.env.VERCEL_URL;
     }
@@ -379,6 +380,38 @@ describe("Google OAuth origin and state", () => {
     const stateFromUrl = new URL(body.url).searchParams.get("state");
     assert.ok(stateFromUrl);
     assert.equal(oauth.verifyGoogleOAuthState(stateFromUrl, stateFromUrl).role, "vendor");
+  });
+
+  it("a browser on another domain is redirected to canonical auth before setting state", async () => {
+    setGoogleEnv(true);
+    process.env.GOOGLE_OAUTH_ORIGIN = "https://connectandbuilds.vercel.app";
+    try {
+      const res = await startMod.GET(fakeRequest("https://preview.example/api/v1/auth/google/start?role=vendor&mode=register&next=/portal/vendor&browser_origin=https%3A%2F%2Fpreview.example"));
+      const data = await res.json();
+      assert.equal(data.origin_redirect, true);
+      assert.equal(data.redirect_uri, "https://connectandbuilds.vercel.app/api/auth/callback/google");
+      assert.equal(data.url, "https://connectandbuilds.vercel.app/auth?role=vendor&mode=register&next=%2Fportal%2Fvendor&google_origin_redirect=1");
+      assert.equal(res.cookies.toString(), "");
+      assert.equal(new URL(data.url).searchParams.get("state"), null);
+    } finally {
+      delete process.env.GOOGLE_OAUTH_ORIGIN;
+    }
+  });
+
+  it("loopback browser canonicalizes 127.0.0.1 to localhost then issues its state cookie", async () => {
+    setGoogleEnv(true);
+    delete process.env.GOOGLE_OAUTH_ORIGIN;
+    const first = await startMod.GET(fakeRequest("http://127.0.0.1:3100/api/v1/auth/google/start?role=builder"));
+    const moved = await first.json();
+    assert.equal(moved.origin_redirect, true);
+    assert.equal(moved.url, "http://localhost:3100/auth?role=builder&mode=login&google_origin_redirect=1");
+    assert.equal(first.cookies.toString(), "");
+    const second = await startMod.GET(fakeRequest("http://localhost:3100/api/v1/auth/google/start?role=builder&browser_origin=http%3A%2F%2Flocalhost%3A3100"));
+    const google = await second.json();
+    assert.equal(google.redirect_uri, "http://localhost:3100/api/auth/callback/google");
+    assert.equal(new URL(google.url).hostname, "accounts.google.com");
+    assert.match(second.cookies.toString(), /nb_google_oauth_state=/);
+    assert.doesNotMatch(second.cookies.toString(), /; Secure(?:;|$)/i);
   });
 
   it("callback rejects missing or mismatched state without creating a session", async () => {

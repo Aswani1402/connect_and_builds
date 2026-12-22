@@ -394,7 +394,7 @@ export default function PublicVendorQuoteFormPage() {
             >
               {isUnchanged ? "Edit Values & Resubmit" : "Submit Revised Quotation"}
             </button>
-            {submissionMode === "signed_link" && invitedVendor?.vendor_source === "external" ? (
+            {submissionMode === "signed_link" ? (
               <Link
                 href="/"
                 className="px-4 py-2 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624]"

@@ -869,7 +869,7 @@ export default function BuilderPortalPage() {
                   : "bg-white text-[#2C2624] hover:bg-[#B94D24]"
               }`}
             >
-              POs ({pos.length})
+              Purchase Orders ({pos.length})
             </button>
             <button
               onClick={() => setActiveTab("history")}

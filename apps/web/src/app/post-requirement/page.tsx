@@ -6,6 +6,18 @@ import { fetchApi } from "@/lib/api";
 import RequirementFormView, { type RequirementLineInput } from "@/components/procurement/RequirementFormView";
 import VendorInviteLinksPanel from "@/components/procurement/VendorInviteLinksPanel";
 
+// URL text is only a navigation hint. Never present a user-controlled name as
+// the shop being invited; resolve the selected vendor to the actual record.
+async function fetchDirectVendor(vendorId: string, token: string): Promise<{ id: string; name: string }> {
+  const vendor: any = await fetchApi(`/vendors/${encodeURIComponent(vendorId)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!vendor || String(vendor.id) !== vendorId || !String(vendor.name || "").trim() || vendor.is_active === false) {
+    throw new Error("The selected supplier could not be confirmed.");
+  }
+  return { id: vendorId, name: String(vendor.name).trim() };
+}
+
 export default function PostRequirementPage() {
   const [loading, setLoading] = useState(true);
   const [token, setToken] = useState("");
@@ -13,6 +25,7 @@ export default function PostRequirementPage() {
   const [projects, setProjects] = useState<any[]>([]);
   const [submittedResult, setSubmittedResult] = useState<any>(null);
   const [prefillTitle, setPrefillTitle] = useState<string>("");
+  const [directVendorError, setDirectVendorError] = useState<string | null>(null);
   const [prefillItems, setPrefillItems] = useState<RequirementLineInput[] | undefined>(undefined);
   const [prefillEligibilityMode, setPrefillEligibilityMode] = useState<"invite_only" | "all_eligible">("invite_only");
   const [prefillVendors, setPrefillVendors] = useState<Array<{ id: string; name: string }>>([]);
@@ -60,10 +73,20 @@ export default function PostRequirementPage() {
         const materialName = sp.get("material_name");
         const unitParam = sp.get("unit");
         const vendorId = sp.get("vendor_id");
-        const vendorName = sp.get("vendor_name");
+        let vendorName = "";
 
         if (vendorId) {
-          setPrefillVendors([{ id: vendorId, name: vendorName || vendorId }]);
+          // A direct RFQ always begins as an individual invitation, even if
+          // someone edits the URL to include an all-eligible distribution mode.
+          setPrefillEligibilityMode("invite_only");
+          try {
+            const confirmedVendor = await fetchDirectVendor(vendorId, storedToken);
+            vendorName = confirmedVendor.name;
+            setPrefillVendors([confirmedVendor]);
+          } catch {
+            setDirectVendorError("This supplier is unavailable or could not be confirmed. No requirement has been created.");
+            return;
+          }
         }
 
         if (openCart) {
@@ -199,6 +222,19 @@ export default function PostRequirementPage() {
     );
   }
 
+  if (directVendorError) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-16">
+        <div className="bg-white border-4 border-[#2C2624] p-8 space-y-4 text-center">
+          <h1 className="text-xl font-black uppercase">Selected supplier unavailable</h1>
+          <p role="alert" className="text-xs font-bold">{directVendorError}</p>
+          <Link href="/vendors" className="inline-block p-3 border-2 border-[#2C2624] font-black text-xs">Choose another supplier</Link>{" "}
+          <a href="/post-requirement" className="inline-block p-3 bg-[#2C2624] text-white font-black text-xs">Create a general requirement</a>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-6">
       {submittedResult ? (
@@ -246,7 +282,18 @@ export default function PostRequirementPage() {
           <div className="flex flex-wrap justify-between items-center gap-3 pt-2 border-t-2 border-[#2C2624]">
             <button
               type="button"
-              onClick={() => setSubmittedResult(null)}
+              onClick={() => {
+                // A generic new requirement must not silently inherit a previous
+                // direct recipient, shopping-cart context or broadcast mode.
+                setPrefillVendors([]);
+                setPrefillEligibilityMode("invite_only");
+                setPrefillItems(undefined);
+                setPrefillTitle("");
+                setFromCart(false);
+                setAuthNextPath("/post-requirement");
+                window.history.replaceState(window.history.state, "", "/post-requirement");
+                setSubmittedResult(null);
+              }}
               className="px-4 py-2.5 bg-white text-[#2C2624] font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#FEF7EC]"
             >
               + Post Another Requirement

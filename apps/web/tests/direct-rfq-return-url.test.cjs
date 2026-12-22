@@ -66,10 +66,9 @@ describe("Direct RFQ return URL through authentication", () => {
     }
 
     assert.match(postPage, /sp\.get\("vendor_id"\)/);
-    assert.match(postPage, /sp\.get\("vendor_name"\)/);
-    assert.ok(
-      postPage.includes("setPrefillVendors([{ id: vendorId, name: vendorName || vendorId }]);")
-    );
+    assert.ok(postPage.includes("const confirmedVendor = await fetchDirectVendor(vendorId, storedToken);"));
+    assert.ok(postPage.includes("setPrefillVendors([confirmedVendor]);"));
+    assert.ok(!postPage.includes('sp.get("vendor_name")'));
   });
 
   it("rejects unsafe external redirect values and accepts the local Direct RFQ URL", () => {
@@ -89,9 +88,7 @@ describe("Direct RFQ return URL through authentication", () => {
 
   it("leaves authenticated vendor prefill and ID-only invitation behavior unchanged", () => {
     assert.ok(postPage.includes("if (vendorId) {"));
-    assert.ok(
-      postPage.includes("setPrefillVendors([{ id: vendorId, name: vendorName || vendorId }]);")
-    );
+    assert.ok(postPage.includes("setPrefillVendors([confirmedVendor]);"));
     assert.ok(postPage.includes("initialVendorIds={prefillVendors}"));
 
     assert.ok(form.includes("const directVendorIds = selectedVendors.map((v) => v.id);"));
@@ -101,4 +98,58 @@ describe("Direct RFQ return URL through authentication", () => {
       form.includes("`/procurement/rfqs/${encodeURIComponent(rfqId)}/invite-links`")
     );
   });
+});
+
+describe("Direct RFQ supplier confirmation and review", () => {
+  function loadDirectVendor(fetchApi) {
+    const match = postPage.match(/async function fetchDirectVendor\([\s\S]*?\n}/);
+    assert.ok(match, "fetchDirectVendor function not found");
+    const compiled = ts.transpileModule(match[0], { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } });
+    return new Function("fetchApi", `${compiled.outputText}; return fetchDirectVendor;`)(fetchApi);
+  }
+
+  it("uses the authoritative selected supplier name and ID instead of untrusted URL text", async () => {
+    let observed;
+    const resolve = loadDirectVendor(async (url, options) => {
+      observed = { url, options };
+      return {id: "vendor/123", name: " Actual Vendor ", is_active: true};
+    });
+    assert.deepEqual(await resolve("vendor/123", "session"), {id: "vendor/123", name: "Actual Vendor"});
+    assert.equal(observed.url, "/vendors/vendor%2F123");
+    assert.equal(observed.options.headers.Authorization, "Bearer session");
+  });
+
+  it("rejects mismatched, inactive and missing vendor records", async () => {
+    for (const record of [null, {id:"different",name:"Wrong"}, {id:"v",name:""}, {id:"v",name:"Inactive",is_active:false}]) {
+      const resolve = loadDirectVendor(async () => record);
+      await assert.rejects(resolve("v", "session"), /could not be confirmed/);
+    }
+    assert.ok(postPage.includes("if (directVendorError)"));
+    assert.ok(postPage.includes('setPrefillEligibilityMode("invite_only")'));
+  });
+
+  it("shows selected recipients and product choices before submission and clears the next draft", () => {
+    const review = form.slice(form.indexOf("Review Your Requirement"), form.indexOf("Fields marked", form.indexOf("Review Your Requirement")) === -1 ? form.indexOf("Check the details above.") : form.indexOf("Fields marked", form.indexOf("Review Your Requirement")));
+    assert.ok(review.includes("Selected suppliers to invite"));
+    assert.ok(review.includes("selectedVendors.map"));
+    assert.ok(review.includes("Selected catalogue product"));
+    assert.ok(review.includes("No supplier selected yet"));
+    assert.ok(postPage.includes("setPrefillVendors([]);"));
+    assert.ok(postPage.includes('window.history.replaceState(window.history.state, "", "/post-requirement");'));
+    assert.ok(!form.includes("budget_paise: 250000000"));
+  });
+
+  it("does not send anonymous signed-link suppliers back to an authenticated portal", () => {
+    const quote = fs.readFileSync(path.join(WEB_ROOT, "src", "app", "quote", "[id]", "page.tsx"), "utf8");
+    const success = quote.slice(quote.indexOf("Submit Revised Quotation"), quote.indexOf("View My Submitted Quotations"));
+    assert.ok(success.includes('submissionMode === "signed_link" ? ('));
+    assert.ok(success.includes("Go to Home"));
+  });
+});
+
+it("keeps the signed-invitation default stable across renders so fetched links remain visible", () => {
+  const panel = fs.readFileSync(path.join(WEB_ROOT, "src", "components", "procurement", "VendorInviteLinksPanel.tsx"), "utf8");
+  assert.match(panel, /const EMPTY_INVITATIONS: InvitedVendorLink\[\] = \[\];/);
+  assert.match(panel, /initialInvitations = EMPTY_INVITATIONS/);
+  assert.doesNotMatch(panel, /initialInvitations = \[\]/);
 });

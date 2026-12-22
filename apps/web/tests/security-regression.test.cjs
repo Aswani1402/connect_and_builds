@@ -1579,6 +1579,11 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select * from purchase_orders where id = $1 or po_number = $1 for update")) {
       return state.purchase_orders.filter((p) => p.id === params[0] || p.po_number === params[0]);
     }
+    if (q === "select id as po_id, po_number, status, quote_id, total_paise from purchase_orders where org_id = $1 and rfq_id = $2 order by created_at, id") {
+      return state.purchase_orders
+        .filter((p) => p.org_id === params[0] && p.rfq_id === params[1])
+        .map((p) => ({ po_id: p.id, po_number: p.po_number, status: p.status, quote_id: p.quote_id, total_paise: p.total_paise }));
+    }
     if (q === "select * from purchase_orders where id = $1") {
       return state.purchase_orders.filter((p) => p.id === params[0]);
     }
@@ -3330,6 +3335,7 @@ describe("Next.js signing secrets & security regression suite", () => {
     const cmpRes = await callRoute("GET", "/api/v1/procurement/quotes/compare/rfq_1", { token: buyerTok });
     assert.equal(cmpRes.status, 200);
     assert.equal(cmpRes.body.quotes_count, 3);
+    assert.deepEqual(cmpRes.body.purchase_orders, []);
 
     const awardRes = await callRoute("POST", `/api/v1/procurement/quotes/${subA2.body.quote_id}/award`, {
       token: approverTok,
@@ -3337,6 +3343,17 @@ describe("Next.js signing secrets & security regression suite", () => {
     });
     assert.equal(awardRes.status, 200);
     assert.ok(awardRes.body.pdf_url.endsWith("/pdf"));
+
+    // A subsequent independent comparison GET (as on a reload) returns the persisted PO.
+    const refreshed = await callRoute("GET", "/api/v1/procurement/quotes/compare/rfq_1", { token: buyerTok });
+    assert.equal(refreshed.status, 200, JSON.stringify(refreshed.body));
+    assert.equal(refreshed.body.purchase_orders.length, 1);
+    const linked = refreshed.body.purchase_orders[0];
+    assert.equal(linked.po_id, awardRes.body.po_id);
+    assert.equal(linked.po_number, awardRes.body.po_number);
+    assert.equal(linked.quote_id, subA2.body.quote_id);
+    assert.equal(linked.status, activeMockDb.state.purchase_orders[0].status);
+    assert.equal(linked.total_paise, Number(activeMockDb.state.purchase_orders[0].total_paise));
 
     const pdfRes = await callRoute("GET", awardRes.body.pdf_url, { token: buyerTok });
     assert.equal(pdfRes.status, 200);

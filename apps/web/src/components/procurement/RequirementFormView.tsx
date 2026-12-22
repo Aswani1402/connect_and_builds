@@ -403,7 +403,7 @@ export default function RequirementFormView({
           site_address: quickProjAddr.trim(),
           town: quickProjTown,
           pincode: quickProjPin,
-          budget_paise: 250000000,
+          // No budget was entered in this quick form. Let the server use its default.
         }),
       });
       const createdProj: ProjectOption = {
@@ -677,7 +677,17 @@ export default function RequirementFormView({
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Delivery Address</span><span className="font-bold">{reqDeliveryAddress}</span></div>
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Required Delivery Date</span><span className="font-bold">{reqDeliveryDate}</span></div>
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Supplier Distribution</span><span className="font-bold">{eligibilityMode === "all_eligible" ? "All eligible verified vendors" : "Selected vendors only (invite links)"}</span></div>
+                <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Builder contact (internal)</span><span className="font-bold">{builderContactName.trim() || "Account default"}{builderContactPhone.trim() ? ` · ${builderContactPhone.trim()}` : ""}</span></div>
+                {eligibilityMode === "all_eligible" && eligibilityLocation.trim() && <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Supplier town filter</span><span className="font-bold">{eligibilityLocation.trim()}</span></div>}
               </div>
+              {eligibilityMode === "invite_only" && (
+                <div className="text-xs">
+                  <span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Selected suppliers to invite</span>
+                  {selectedVendors.length ? (
+                    <ul className="list-disc pl-5 mt-1 font-bold">{selectedVendors.map((v) => <li key={v.id}>{v.name} <span className="text-[10px] font-mono">({v.id})</span></li>)}</ul>
+                  ) : <p className="font-bold">No supplier selected yet. This creates an RFQ; invite links can be generated afterwards.</p>}
+                </div>
+              )}
               {reqInstructions.trim() && (
                 <div className="text-xs">
                   <span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Instructions</span>
@@ -697,6 +707,9 @@ export default function RequirementFormView({
                     {it.grade_type?.trim() ? ` • Grade/Type: ${it.grade_type.trim()}` : ""}
                     {it.spec_notes.trim() ? ` • Notes: ${it.spec_notes.trim()}` : ""}
                   </div>
+                  {(it.selected_product_label || it.selected_variant_label) && (
+                    <div className="text-[11px] font-black">Selected catalogue product: {[it.selected_product_label, it.selected_variant_label].filter(Boolean).join(" · ")}</div>
+                  )}
                 </div>
               ))}
             </div>
@@ -892,6 +905,7 @@ export default function RequirementFormView({
                   {v.name}
                   <button
                     type="button"
+                    aria-label={`Remove supplier ${v.name}`}
                     onClick={() => setSelectedVendors((prev) => prev.filter((x) => x.id !== v.id))}
                     className="text-[#7D301A] font-black ml-1"
                   >

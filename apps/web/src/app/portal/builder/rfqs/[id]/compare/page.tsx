@@ -148,7 +148,6 @@ export default function CompareQuotesPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [awardingId, setAwardingId] = useState<string | null>(null);
-  const [awardSuccess, setAwardSuccess] = useState<any>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmAward, setConfirmAward] = useState<any>(null);
   const [rejectTarget, setRejectTarget] = useState<any>(null);
@@ -216,12 +215,11 @@ export default function CompareQuotesPage() {
     setActionError(null);
     setAwardingId(quote.quote_id);
     try {
-      const awardRes: any = await fetchApi(`/procurement/quotes/${quote.quote_id}/award`, {
+      await fetchApi(`/procurement/quotes/${quote.quote_id}/award`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: JSON.stringify({ notes: "Purchase Order issued after builder review of quotation comparison" }),
       });
-      setAwardSuccess(awardRes);
       await loadComparison(token);
     } catch (err: any) {
       setActionError(err.message || "Purchase Order could not be issued. Please try again.");
@@ -333,6 +331,7 @@ export default function CompareQuotesPage() {
       if (sortMode === "subtotal") return (Number(a.subtotal_paise) || 0) - (Number(b.subtotal_paise) || 0);
       return (Number(a.total_paise) || 0) - (Number(b.total_paise) || 0);
     });
+  const purchaseOrders: any[] = Array.isArray(data?.purchase_orders) ? data.purchase_orders : [];
   const supersededCount = matrix.filter((q) => q.is_superseded).length;
   const summary = data?.summary || {};
   const summaryCards = [
@@ -376,26 +375,31 @@ export default function CompareQuotesPage() {
       </div>
 
       <div className="text-xs font-bold text-[#2C2624] bg-[#FEF7EC] border-2 border-[#2C2624] p-3">
-        Comparison availability: {matrix.length === 0
+        Comparison availability: {purchaseOrders.length > 0
+          ? "Award completed. Review the awarded quotation and previous revisions below."
+          : matrix.length === 0
           ? "No quotations have been received yet. Share the invitation links and check back after vendors respond."
           : `${comparableQuotes.length} of ${matrix.length} received quotation(s) are complete and comparable line by line.`}
       </div>
 
-      {awardSuccess && (
-        <div className="p-6 bg-[#FFE1C3] border-2 border-[#2C2624] text-[#2C2624] flex flex-wrap items-center justify-between gap-4">
+      {purchaseOrders.map((po) => (
+        <div key={po.po_id} className="p-6 bg-[#FFE1C3] border-2 border-[#2C2624] text-[#2C2624] flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="text-base font-black">✓ Purchase Order issued</div>
+            <div className="text-base font-black">Purchase Order</div>
             <div className="text-xs font-bold">
-              Purchase Order Number: <span className="font-mono font-black">{awardSuccess.po_number}</span>
+              Purchase Order Number: <span className="font-mono font-black">{po.po_number}</span>
             </div>
             <div className="text-xs font-bold">
-              Committed Total: <span className="font-black">{awardSuccess.total_inr}</span>
+              PO Status: <span className="font-black uppercase">{String(po.status || "—").replace(/_/g, " ")}</span>
+            </div>
+            <div className="text-xs font-bold">
+              Total: <span className="font-black">{po.total_inr || formatPaise(po.total_paise)}</span>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => handleDownloadPoPdf(awardSuccess.po_id, awardSuccess.po_number)}
+              onClick={() => handleDownloadPoPdf(po.po_id, po.po_number)}
               className="px-4 py-2 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624]"
             >
               Download PO PDF
@@ -408,7 +412,7 @@ export default function CompareQuotesPage() {
             </Link>
           </div>
         </div>
-      )}
+      ))}
 
       {actionError && (
         <div role="alert" className="p-3 bg-[#B94D24] border-2 border-[#2C2624] text-white text-xs font-black">
@@ -429,7 +433,7 @@ export default function CompareQuotesPage() {
             <p className="text-xs font-bold text-[#2C2624]/80 mt-0.5">{data.recommendation.reason}</p>
           </div>
         </div>
-      ) : matrix.length > 0 ? (
+      ) : matrix.length > 0 && purchaseOrders.length === 0 ? (
         <div className="bg-[#FEF7EC] border-2 border-[#2C2624] p-4 text-xs font-bold text-[#2C2624]">
           No complete like-for-like quotation is available yet. Missing, unpriced or mismatched line items are marked below and are not ranked as the lowest comparable quotation.
         </div>

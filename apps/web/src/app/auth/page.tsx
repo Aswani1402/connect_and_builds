@@ -112,7 +112,11 @@ function AuthContent() {
     };
   }, []);
   const [isLoading, setIsLoading] = useState(false);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(
+    searchParams.get('google_origin_redirect') === '1'
+      ? 'Google sign-in uses this site address. Select Continue with Google again to finish.'
+      : null
+  );
 
   // Live password criteria state
   const passwordCriteria = {
@@ -282,8 +286,9 @@ function AuthContent() {
   const handleGoogleOAuth = async () => {
     setApiError(null);
     try {
-      const nextQuery = nextPath ? `&next=${encodeURIComponent(nextPath)}` : '';
-      const res = await fetch(`/api/v1/auth/google/start?role=${role}${nextQuery}`);
+      const query = new URLSearchParams({ role, mode, browser_origin: window.location.origin });
+      if (nextPath) query.set('next', nextPath);
+      const res = await fetch(`/api/v1/auth/google/start?${query.toString()}`);
       const data = await res.json().catch(() => ({}));
       if (data.configured && data.url) {
         window.location.href = data.url;

@@ -63,12 +63,15 @@ interface VendorInviteLinksPanelProps {
   initialInvitations?: InvitedVendorLink[];
 }
 
+// A stable default prevents the synchronization effect from repeatedly clearing fetched links.
+const EMPTY_INVITATIONS: InvitedVendorLink[] = [];
+
 export default function VendorInviteLinksPanel({
   rfqId,
   rfqNumber,
   title,
   token,
-  initialInvitations = [],
+  initialInvitations = EMPTY_INVITATIONS,
 }: VendorInviteLinksPanelProps) {
   const [invitations, setInvitations] = useState<InvitedVendorLink[]>(initialInvitations);
   const [loading, setLoading] = useState(false);

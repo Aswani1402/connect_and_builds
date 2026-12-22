@@ -5540,7 +5540,18 @@ async function compareQuotes(user: SessionUser, rfqId: string) {
   if (!rfq) fail(404, "RFQ not found");
   if (user.role !== "admin" && rfq.org_id !== user.org_id) fail(404, "RFQ not found");
 
-  return json(await buildRfqComparisonData(rfq));
+  const purchaseOrders = await sql<any>(
+    `select id as po_id, po_number, status, quote_id, total_paise from purchase_orders where org_id = $1 and rfq_id = $2 order by created_at, id`,
+    [rfq.org_id, rfq.id]
+  );
+  return json({
+    ...await buildRfqComparisonData(rfq),
+    purchase_orders: purchaseOrders.map((po) => ({
+      ...po,
+      total_paise: num(po.total_paise),
+      total_inr: money(po.total_paise),
+    })),
+  });
 }
 
 async function rejectQuote(user: SessionUser, quoteId: string, body: any) {

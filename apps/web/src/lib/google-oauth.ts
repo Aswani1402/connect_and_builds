@@ -49,16 +49,6 @@ export function resolveGoogleOAuthOrigin(request: NextRequest): string {
   const configured = explicitOrigin();
   if (configured) return configured;
 
-  // Never trust arbitrary forwarded-host headers. In production the only
-  // fallback is the platform-provided production domain.
-  if (isProductionRuntime()) {
-    const production = normalizeConfiguredOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL);
-    if (production) return production;
-    throw new GoogleOAuthOriginError(
-      "Google sign-in origin is not configured. Set GOOGLE_OAUTH_ORIGIN to the canonical production origin (https://…) and redeploy."
-    );
-  }
-
   // Preview deployments resolve from the platform-provided deployment URL,
   // never from request headers, and never from the production origin unless
   // GOOGLE_OAUTH_ORIGIN is set explicitly. Local `vercel dev` reports
@@ -68,6 +58,16 @@ export function resolveGoogleOAuthOrigin(request: NextRequest): string {
     if (preview) return preview;
     throw new GoogleOAuthOriginError(
       "Google sign-in origin could not be resolved for this preview deployment. Set GOOGLE_OAUTH_ORIGIN explicitly."
+    );
+  }
+
+  // Never trust arbitrary forwarded-host headers. In production the only
+  // fallback is the platform-provided production domain.
+  if (isProductionRuntime()) {
+    const production = normalizeConfiguredOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+    if (production) return production;
+    throw new GoogleOAuthOriginError(
+      "Google sign-in origin is not configured. Set GOOGLE_OAUTH_ORIGIN to the canonical production origin (https://…) and redeploy."
     );
   }
 
