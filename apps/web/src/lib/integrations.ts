@@ -16,6 +16,7 @@ import {
 import { signVendorInviteToken, type SessionUser } from "@/lib/server-auth";
 import { getApiBaseUrlDisplay, getPublicBaseUrl } from "@/lib/site-url";
 import { awardQuoteCore, PurchaseAwardError } from "@/lib/purchase-award";
+import { buildPurchaseOrderPdf } from "@/lib/po-pdf";
 import {
   isValidWebhookUrl,
   OutboundUrlError,
@@ -3320,4 +3321,139 @@ export async function handleIntegrationSelectQuotation(req: NextRequest, rfqRef:
   }
 
   return j(respPayload, 200);
+}
+
+export async function handleIntegrationListPurchaseOrders(req: NextRequest) {
+  const auth = await authenticateIntegrationRequest(req);
+  if (auth instanceof Response) return auth;
+  const { orgId } = auth;
+  const pos = await sql<any>(
+    `select po.id, po.po_number, po.rfq_id, po.status, po.total_paise, po.expected_delivery_date, po.created_at,
+            rfq.rfq_number, v.name as vendor_name
+     from purchase_orders po
+     left join rfqs rfq on rfq.id = po.rfq_id
+     left join vendors v on v.id = po.vendor_id
+     where po.org_id = $1
+     order by po.created_at desc`,
+    [orgId]
+  );
+  return j({
+    purchase_orders: (pos || []).map((po: any) => ({
+      po_id: po.id,
+      po_number: po.po_number,
+      rfq_id: po.rfq_id,
+      nanjil_rfq_id: po.rfq_number || null,
+      status: po.status,
+      vendor_name: po.vendor_name || "Supplier",
+      total_paise: num(po.total_paise),
+      expected_delivery_date: po.expected_delivery_date ? String(po.expected_delivery_date).slice(0, 10) : null,
+      created_at: iso(po.created_at),
+    })),
+  });
+}
+
+export async function handleIntegrationGetPurchaseOrder(req: NextRequest, poRef: string) {
+  const auth = await authenticateIntegrationRequest(req);
+  if (auth instanceof Response) return auth;
+  const { orgId } = auth;
+  const po = await sqlOne<any>(
+    `select po.*, rfq.rfq_number, v.name as vendor_name
+     from purchase_orders po
+     left join rfqs rfq on rfq.id = po.rfq_id
+     left join vendors v on v.id = po.vendor_id
+     where po.org_id = $1 and (po.id = $2 or po.po_number = $2)`,
+    [orgId, poRef]
+  );
+  if (!po) return errResp(404, "Purchase order not found");
+  const items = await sql<any>(
+    `select * from purchase_order_items where purchase_order_id = $1 order by id`,
+    [po.id]
+  );
+  return j({
+    po_id: po.id,
+    po_number: po.po_number,
+    rfq_id: po.rfq_id,
+    nanjil_rfq_id: po.rfq_number || null,
+    status: po.status,
+    vendor_name: po.vendor_name || "Supplier",
+    total_paise: num(po.total_paise),
+    delivery_address: po.delivery_address || "",
+    expected_delivery_date: po.expected_delivery_date ? String(po.expected_delivery_date).slice(0, 10) : null,
+    pdf_url: po.pdf_url || `/api/v1/procurement/purchase-orders/${po.id}/pdf`,
+    items: (items || []).map((it: any) => ({
+      material_name: it.material_name,
+      quantity: num(it.quantity),
+      unit: it.unit,
+      unit_price_paise: num(it.unit_price_paise),
+      tax_rate_bps: num(it.tax_rate_bps),
+      tax_paise: num(it.tax_paise),
+      total_paise: num(it.total_paise),
+    })),
+  });
+}
+
+export async function handleIntegrationGetPurchaseOrderPdf(req: NextRequest, poRef: string) {
+  const auth = await authenticateIntegrationRequest(req);
+  if (auth instanceof Response) return auth;
+  const { orgId } = auth;
+  const po = await sqlOne<any>(
+    `select po.*, o.name as buyer_org_name,
+            p.name as project_name, p.project_code,
+            rfq.rfq_number, q.quote_number,
+            v.name as vendor_name, v.contact_person as vendor_contact,
+            v.phone as vendor_phone, v.town as vendor_town, v.address as vendor_address
+     from purchase_orders po
+     left join organizations o on o.id = po.org_id
+     left join projects p on p.id = po.project_id
+     left join rfqs rfq on rfq.id = po.rfq_id
+     left join quotes q on q.id = po.quote_id
+     left join vendors v on v.id = po.vendor_id
+     where po.org_id = $1 and (po.id = $2 or po.po_number = $2)`,
+    [orgId, poRef]
+  );
+  if (!po) return errResp(404, "Purchase order not found");
+  const items = await sql<any>(
+    `select * from purchase_order_items where purchase_order_id = $1 order by id`,
+    [po.id]
+  );
+  const pdfBuffer = buildPurchaseOrderPdf({
+    po_number: po.po_number,
+    status: po.status,
+    issued_date: (iso(po.created_at) || new Date().toISOString()).split("T")[0],
+    delivery_date: po.delivery_date ? String(iso(po.delivery_date) || po.delivery_date).split("T")[0] : (po.expected_delivery_date ? String(po.expected_delivery_date).slice(0,10) : null),
+    delivery_address: po.delivery_address || "",
+    payment_terms: po.payment_terms || "Immediate on delivery",
+    notes: po.notes || null,
+    buyer_org_name: po.buyer_org_name || "Connect and Builds Builder",
+    project_name: po.project_name || "Direct Project",
+    project_code: po.project_code || null,
+    rfq_number: po.rfq_number || null,
+    quote_number: po.quote_number || null,
+    vendor_name: po.vendor_name || "Supplier",
+    vendor_contact: po.vendor_contact || null,
+    vendor_phone: po.vendor_phone || null,
+    vendor_town: po.vendor_town || null,
+    vendor_address: po.vendor_address || null,
+    subtotal_paise: num(po.subtotal_paise),
+    tax_paise: num(po.tax_paise),
+    delivery_paise: num(po.delivery_paise),
+    total_paise: num(po.total_paise),
+    items: (items || []).map((it: any) => ({
+      material_name: it.material_name,
+      quantity: num(it.quantity),
+      unit: it.unit,
+      unit_price_paise: num(it.unit_price_paise),
+      tax_rate_bps: num(it.tax_rate_bps),
+      tax_paise: num(it.tax_paise),
+      total_paise: num(it.total_paise),
+    })),
+  });
+  return new Response(new Uint8Array(pdfBuffer), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `attachment; filename="${po.po_number}.pdf"`,
+      "Cache-Control": "private, no-store",
+    },
+  });
 }

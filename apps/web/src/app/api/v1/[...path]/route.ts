@@ -41,6 +41,9 @@ import {
   handleCronDispatch,
   handleInboundRequirement,
   handleIntegrationGetRequirement,
+  handleIntegrationListPurchaseOrders,
+  handleIntegrationGetPurchaseOrder,
+  handleIntegrationGetPurchaseOrderPdf,
   handleIntegrationGetRfq,
   handleIntegrationGetRfqQuotes,
   handleIntegrationSelectQuotation,
@@ -10246,6 +10249,11 @@ async function dispatch(req: NextRequest, path: string[]) {
     if (p1 === "requirements") {
       if (!p2 && method === "POST") return handleInboundRequirement(req, await req.json().catch(() => ({})));
       if (p2 && !p3 && method === "GET") return handleIntegrationGetRequirement(req, p2);
+    }
+    if (p1 === "purchase-orders") {
+      if (!p2 && method === "GET") return handleIntegrationListPurchaseOrders(req);
+      if (p2 && p3 === "pdf" && method === "GET") return handleIntegrationGetPurchaseOrderPdf(req, p2);
+      if (p2 && !p3 && method === "GET") return handleIntegrationGetPurchaseOrder(req, p2);
     }
     if (p1 === "webhooks" && p2 === "dispatch-due" && method === "GET") {
       return runScheduledCron(req);

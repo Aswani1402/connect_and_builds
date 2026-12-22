@@ -1,122 +1,202 @@
-﻿import os, sys, json, urllib.request, urllib.error, urllib.parse, argparse
+﻿#!/usr/bin/env python3
+"""Independent NanjilBuilds external integration client.
 
-def _req(method, url, key=None, body=None, accept='application/json'):
+Uses only API URL + API key. Read-only by default.
+Demo writes (requirement creation) require --demo-write.
+Never prints secrets or vendor response tokens.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import getpass
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+
+def _req(method: str, url: str, key: str | None = None, body: Any = None, accept: str = "application/json"):
     data = None
-    headers = {'Accept': accept}
+    headers = {"Accept": accept}
     if key:
-        headers['Authorization'] = f'Bearer {key}'
+        headers["Authorization"] = f"Bearer {key}"
     if body is not None:
-        data = json.dumps(body).encode('utf-8')
-        headers['Content-Type'] = 'application/json'
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
     r = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         resp = urllib.request.urlopen(r, timeout=30)
         raw = resp.read()
-        ct = resp.headers.get('content-type','')
-        return resp.status, ct, raw
+        return resp.status, (resp.headers.get("content-type") or ""), raw
     except urllib.error.HTTPError as e:
-        raw = e.read()
-        return e.code, e.headers.get('content-type',''), raw
+        return e.code, (e.headers.get("content-type") or ""), e.read()
 
-def j(method, url, key=None, body=None):
+
+def j(method: str, url: str, key: str | None = None, body: Any = None):
     st, ct, raw = _req(method, url, key, body)
-    try:
-        payload = json.loads(raw.decode('utf-8')) if raw else None
-    except Exception:
-        payload = {'_raw': raw[:200].decode('utf-8', 'ignore')}
-    return st, payload
-
-def main():
-    ap = argparse.ArgumentParser(description='Independent NanjilBuilds external integration client (API URL + API key only).')
-    ap.add_argument('--base-url', required=True)
-    ap.add_argument('--api-key', required=True)
-    ap.add_argument('--vendor-token', help='Optional public vendor response token to submit a test quotation')
-    ap.add_argument('--rfq-id', help='Optional RFQ id for quote/public-link checks')
-    args = ap.parse_args()
-    base = args.base_url.rstrip('/')
-    key = args.api_key
-    out = {}
-
-    # invalid key check
-    st, payload = j('GET', base + '/api/v1/integrations/purchase-orders', key='nb_live_invalid_key')
-    out['invalid_key_status'] = st
-
-    # requirement creation (idempotent)
-    req_body = {
-        'external_ref': 'EXT-DEMO-001',
-        'idempotency_key': 'idem-demo-001',
-        'project': {'external_ref': 'PRJ-DEMO-001', 'name': 'Demo Project'},
-        'title': 'Demo foundation materials',
-        'delivery_location': 'Nagercoil',
-        'priority': 'HIGH',
-        'required_by': '2026-12-30',
-        'collection_deadline': '2026-12-29T10:00:00Z',
-        'comparison_window_minutes': 60,
-        'lines': [
-            {'external_ref':'L1','name':'OPC 53 Grade Cement','category':'Materials','quantity':100,'unit':'bags'},
-            {'external_ref':'L2','name':'TMT Steel 12mm','category':'Materials','quantity':2,'unit':'tonne'}
-        ],
-        'vendors': []
-    }
-    st, payload = j('POST', base + '/api/v1/integrations/requirements', key, req_body)
-    out['requirement_create_status'] = st
-    out['requirement_create'] = payload
-    req_id = (payload or {}).get('requirement_id') or (payload or {}).get('id')
-    rfq_id = (payload or {}).get('rfq_id')
-    out['requirement_id'] = req_id
-    out['rfq_id'] = rfq_id
-
-    # requirement fetch
-    if req_id:
-        st, payload = j('GET', base + f'/api/v1/integrations/requirements/{req_id}', key)
-        out['requirement_fetch_status'] = st
-        out['requirement_fetch'] = payload
-    rfq_id = rfq_id or args.rfq_id
-    # rfq fetch
-    if rfq_id:
-        st, payload = j('GET', base + f'/api/v1/integrations/rfqs/{rfq_id}', key)
-        out['rfq_fetch_status'] = st
-        out['rfq_fetch'] = payload
-        st, payload = j('GET', base + f'/api/v1/integrations/rfqs/{rfq_id}/quotes', key)
-        out['quotes_status'] = st
-        out['quotes_count'] = len((payload or {}).get('quotes', [])) if isinstance(payload, dict) else None
-        out['quotes'] = payload
-
-    # public vendor response link (no auth) - fetch form
-    if rfq_id and args.vendor_token:
-        st, ct, raw = _req('GET', base + f'/api/v1/procurement/public-form/{rfq_id}?t={urllib.parse.quote(args.vendor_token)}')
-        out['public_form_status'] = st
+    payload = None
+    if raw:
         try:
-            out['public_form'] = json.loads(raw.decode('utf-8'))
+            payload = json.loads(raw.decode("utf-8"))
         except Exception:
-            out['public_form_raw'] = raw[:300].decode('utf-8','ignore')
+            payload = {"_raw_text": raw[:500].decode("utf-8", "ignore")}
+    return st, payload, ct
 
-    # purchase orders
-    st, payload = j('GET', base + '/api/v1/integrations/purchase-orders', key)
-    out['po_list_status'] = st
-    out['po_list_count'] = len(payload) if isinstance(payload, list) else (len((payload or {}).get('items',[])) if isinstance(payload, dict) else None)
-    out['po_list'] = payload
-    po_id = None
-    if isinstance(payload, list) and payload:
-        po_id = payload[0].get('id')
-    elif isinstance(payload, dict):
-        items = payload.get('items') or payload.get('purchase_orders') or []
-        if items: po_id = items[0].get('id')
-    if po_id:
-        st, payload = j('GET', base + f'/api/v1/integrations/purchase-orders/{po_id}', key)
-        out['po_detail_status'] = st
-        out['po_detail'] = payload
-        # authorized PDF download (same key)
-        st, ct, raw = _req('GET', base + f'/api/v1/integrations/purchase-orders/{po_id}/pdf', key, accept='application/pdf')
-        out['po_pdf_status'] = st
-        out['po_pdf_content_type'] = ct
-        out['po_pdf_bytes'] = len(raw)
-        out['po_pdf_is_pdf'] = raw[:4] == b'%PDF'
-        # invalid key PDF
-        st, ct, raw = _req('GET', base + f'/api/v1/integrations/purchase-orders/{po_id}/pdf', 'nb_live_invalid', accept='application/pdf')
-        out['po_pdf_invalid_key_status'] = st
 
-    print(json.dumps(out, indent=2, default=str))
+def need(cond: bool, msg: str):
+    if not cond:
+        raise SystemExit(f"FAIL: {msg}")
 
-if __name__ == '__main__':
-    main()
+
+def is_iso_date(value: Any) -> bool:
+    return isinstance(value, str) and len(value) >= 10 and value[4] == "-" and value[7] == "-"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Independent NanjilBuilds integration client (API URL + API key only)")
+    ap.add_argument("--base-url", required=True, help="Base URL, e.g. http://127.0.0.1:8010")
+    ap.add_argument("--api-key", help="API key (prefer --api-key-env or secure prompt)")
+    ap.add_argument("--api-key-env", default="NANJIL_API_KEY", help="Env var name for API key (default: NANJIL_API_KEY)")
+    ap.add_argument("--demo-write", action="store_true", help="Explicitly allow write demo (creates requirement/RFQ). Default is read-only.")
+    ap.add_argument("--vendor-token-file", help="Path to file containing vendor response token (never printed). Optional.")
+    ap.add_argument("--rfq-ref", help="RFQ id/number to inspect (read-only)")
+    ap.add_argument("--po-ref", help="PO id/number to inspect/download (read-only)")
+    ap.add_argument("--out-pdf", default="purchase-order.pdf", help="Where to save downloaded PO PDF")
+    args = ap.parse_args()
+
+    base = args.base_url.rstrip("/")
+    key = args.api_key or os.environ.get(args.api_key_env)
+    if not key:
+        key = getpass.getpass("Integration API key: ")
+    need(bool(key and key.strip()), "API key is required")
+    key = key.strip()
+
+    summary: dict[str, Any] = {"base_url": base, "mode": "demo-write" if args.demo_write else "read-only"}
+
+    # 1) invalid key rejection
+    st, payload, _ = j("GET", base + "/api/v1/integrations/purchase-orders", key="nb_live_invalid_key_000000")
+    summary["invalid_key_status"] = st
+    need(st in (401, 403), f"invalid key must be rejected (got {st})")
+
+    # 2) authorized list purchase orders
+    st, payload, _ = j("GET", base + "/api/v1/integrations/purchase-orders", key=key)
+    summary["po_list_status"] = st
+    need(st == 200, f"PO list failed ({st})")
+    need(isinstance(payload, dict) and isinstance(payload.get("purchase_orders"), list), "PO list schema invalid: expected {purchase_orders: []}")
+    po_list = payload["purchase_orders"]
+    summary["po_list_count"] = len(po_list)
+    for po in po_list[:5]:
+        for field in ("po_id", "po_number", "status", "total_paise"):
+            need(field in po, f"PO list item missing {field}")
+        need(isinstance(po["total_paise"], int), "PO total_paise must be int (paise)")
+
+    # 3) optional demo write: create requirement/RFQ
+    req_ref = None
+    rfq_ref = args.rfq_ref
+    if args.demo_write:
+        today = dt.date.today()
+        req_body = {
+            "external_ref": f"EXT-DEMO-{today.strftime('%Y%m%d')}",
+            "idempotency_key": f"idem-demo-{today.strftime('%Y%m%d')}",
+            "project": {"external_ref": f"PRJ-DEMO-{today.strftime('%Y%m%d')}", "name": "Demo Project"},
+            "title": "Demo foundation materials",
+            "delivery_location": "Nagercoil",
+            "priority": "HIGH",
+            "required_by": (today + dt.timedelta(days=10)).isoformat(),
+            "collection_deadline": (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=2)).replace(microsecond=0).isoformat(),
+            "comparison_window_minutes": 60,
+            "lines": [
+                {"external_ref": "L1", "name": "OPC 53 Grade Cement", "category": "Materials", "quantity": 100, "unit": "bags"},
+                {"external_ref": "L2", "name": "TMT Steel 12mm", "category": "Materials", "quantity": 2, "unit": "tonne"},
+            ],
+            "vendors": [],
+        }
+        st, payload, _ = j("POST", base + "/api/v1/integrations/requirements", key=key, body=req_body)
+        summary["requirement_create_status"] = st
+        need(st in (200, 201), f"requirement creation failed ({st})")
+        need(isinstance(payload, dict), "requirement create response must be object")
+        req_ref = payload.get("requirement_id") or payload.get("id")
+        rfq_ref = rfq_ref or payload.get("rfq_id")
+        need(isinstance(req_ref, str) and req_ref, "requirement_id missing")
+        summary["requirement_id"] = req_ref
+        summary["rfq_id"] = rfq_ref
+
+        # 4) fetch requirement
+        st, payload, _ = j("GET", base + f"/api/v1/integrations/requirements/{urllib.parse.quote(req_ref)}", key=key)
+        summary["requirement_fetch_status"] = st
+        need(st == 200 and isinstance(payload, dict), "requirement fetch failed/schema invalid")
+        for field in ("requirement_id", "status"):
+            need(field in payload, f"requirement missing {field}")
+    else:
+        summary["requirement_create_status"] = "SKIPPED_READ_ONLY"
+
+    # 5) fetch rfq/quotes if known
+    if rfq_ref:
+        st, payload, _ = j("GET", base + f"/api/v1/integrations/rfqs/{urllib.parse.quote(rfq_ref)}", key=key)
+        summary["rfq_fetch_status"] = st
+        need(st == 200 and isinstance(payload, dict), "RFQ fetch failed/schema invalid")
+        for field in ("rfq_id", "status"):
+            need(field in payload, f"RFQ missing {field}")
+        st, payload, _ = j("GET", base + f"/api/v1/integrations/rfqs/{urllib.parse.quote(rfq_ref)}/quotes", key=key)
+        summary["quotes_status"] = st
+        need(st == 200 and isinstance(payload, dict), "quotes fetch failed/schema invalid")
+        quotes = payload.get("quotes")
+        need(isinstance(quotes, list), "quotes.quotes must be a list")
+        summary["quotes_count"] = len(quotes)
+    else:
+        summary["rfq_fetch_status"] = "SKIPPED_NO_RFQ"
+        summary["quotes_status"] = "SKIPPED_NO_RFQ"
+
+    # 6) optional public vendor form fetch (read-only, token supplied via file)
+    if args.vendor_token_file and rfq_ref:
+        token = open(args.vendor_token_file, "r", encoding="utf-8").read().strip()
+        need(bool(token), "vendor token file was empty")
+        st, _ct, raw = _req("GET", base + f"/api/v1/procurement/public-form/{urllib.parse.quote(rfq_ref)}?t={urllib.parse.quote(token)}")
+        summary["public_form_status"] = st
+        need(st == 200, f"public vendor form fetch failed ({st})")
+        # token intentionally not printed
+
+    # 7) PO detail + PDF
+    po_ref = args.po_ref
+    if not po_ref and po_list:
+        po_ref = po_list[0].get("po_id") or po_list[0].get("id")
+    if po_ref:
+        st, payload, _ = j("GET", base + f"/api/v1/integrations/purchase-orders/{urllib.parse.quote(str(po_ref))}", key=key)
+        summary["po_detail_status"] = st
+        need(st == 200 and isinstance(payload, dict), "PO detail failed/schema invalid")
+        for field in ("po_id", "po_number", "status", "total_paise", "items"):
+            need(field in payload, f"PO detail missing {field}")
+        need(isinstance(payload["items"], list), "PO items must be list")
+        st, ct, raw = _req("GET", base + f"/api/v1/integrations/purchase-orders/{urllib.parse.quote(str(po_ref))}/pdf", key=key, accept="application/pdf")
+        summary["po_pdf_status"] = st
+        summary["po_pdf_content_type"] = ct
+        summary["po_pdf_bytes"] = len(raw)
+        need(st == 200, f"PO PDF download failed ({st})")
+        need(raw[:4] == b"%PDF", "PO PDF content is not a PDF")
+        with open(args.out_pdf, "wb") as f:
+            f.write(raw)
+        summary["po_pdf_saved_to"] = args.out_pdf
+        # invalid key must not download
+        st, _ct, _raw = _req("GET", base + f"/api/v1/integrations/purchase-orders/{urllib.parse.quote(str(po_ref))}/pdf", key="nb_live_invalid_key_000000", accept="application/pdf")
+        summary["po_pdf_invalid_key_status"] = st
+        need(st in (401, 403), f"invalid key PDF download must be rejected (got {st})")
+    else:
+        summary["po_detail_status"] = "SKIPPED_NO_PO"
+        summary["po_pdf_status"] = "SKIPPED_NO_PO"
+
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except SystemExit:
+        raise
+    except Exception as e:
+        print(f"FAIL: {e}", file=sys.stderr)
+        raise SystemExit(2)
