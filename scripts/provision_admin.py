@@ -3,15 +3,15 @@
 
 Safety:
 - No hardcoded password.
-- Hidden password input (getpass).
-- Prints target DB identity (host/db/user/name only; never password) and requires explicit confirmation.
+- Hidden password input (getpass) and hidden DB URL prompt (no credential in argv).
+- Verifies actual connected DB target (host/port/db/user/server addr) and requires explicit confirmation.
 - Refuses remote/non-local targets unless --allow-remote is passed.
+- Refuses to reset non-admin users or modify non-admin organizations.
+- Preserves existing admin organization ownership/identity (does not repoint an existing admin user to a different org).
 - Never runs automatically; operator must execute it manually.
 
 Usage (disposable/local example):
-  .venv/Scripts/python.exe scripts/provision_admin.py --database-url "postgresql://user:***@127.0.0.1:5432/dbname" --email admin@example.com --full-name "Platform Admin"
-
-The script creates/updates an active admin org + admin user. It does NOT print the password.
+  .venv/Scripts/python.exe scripts/provision_admin.py --email admin@example.com --full-name "Platform Admin"
 """
 from __future__ import annotations
 
@@ -49,24 +49,37 @@ def is_local_host(host: str) -> bool:
     return host in {"127.0.0.1", "localhost", "::1"}
 
 
+def actual_target(cur) -> dict:
+    cur.execute(
+        """
+        select current_database(), current_user, inet_server_addr()::text, inet_server_port()::text,
+               current_setting('server_version', true)
+        """
+    )
+    db, user, addr, port, version = cur.fetchone()
+    return {"db": db, "user": user, "server_addr": addr or "(local socket/unknown)", "server_port": port or "", "server_version": version or ""}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Provision/reset a Connect & Builds admin account (manual, secure).")
-    ap.add_argument("--database-url", default=os.getenv("DATABASE_URL", ""), help="Target PostgreSQL URL (or DATABASE_URL env).")
     ap.add_argument("--email", required=True, help="Admin email address.")
     ap.add_argument("--full-name", required=True, help="Admin full name.")
-    ap.add_argument("--org-name", default="Nanjil Builds Admin", help="Admin organization name.")
-    ap.add_argument("--org-slug", default="nanjil-builds-admin", help="Admin organization slug.")
+    ap.add_argument("--org-name", default="Nanjil Builds Admin", help="Admin organization name (used only when creating a new admin org).")
+    ap.add_argument("--org-slug", default="nanjil-builds-admin", help="Admin organization slug (used only when creating a new admin org).")
     ap.add_argument("--allow-remote", action="store_true", help="Allow a non-local host after explicit confirmation. NEVER use without approval.")
-    ap.add_argument("--reset-password", action="store_true", help="Reset password if the user already exists.")
+    ap.add_argument("--reset-password", action="store_true", help="Reset password only for an existing ADMIN user.")
     args = ap.parse_args()
 
-    db_url = (args.database_url or "").strip()
+    # Do not accept DB credentials via argv. Prompt privately.
+    db_url = os.getenv("DATABASE_URL", "").strip()
     if not db_url:
-        print("ERROR: --database-url or DATABASE_URL is required.", file=sys.stderr)
+        db_url = getpass.getpass("Target DATABASE_URL (hidden): ").strip()
+    if not db_url:
+        print("ERROR: DATABASE_URL is required.", file=sys.stderr)
         return 2
 
     target = mask_target(db_url)
-    print("Target (password hidden):")
+    print("Target (from URL; password hidden):")
     print(f"  scheme={target['scheme']} host={target['host']} port={target['port']} db={target['dbname']} user={target['user']}")
 
     host = target["host"]
@@ -76,18 +89,8 @@ def main() -> int:
     if not is_local_host(host):
         print("WARNING: NON-LOCAL TARGET. Ensure you have explicit approval and the correct environment.")
 
-    expected = target["dbname"] or target["host"]
-    confirm = input(f"Type the target database name/host to confirm ({expected!r}): ").strip()
-    if confirm != expected:
-        print("ERROR: Confirmation did not match. Aborted.", file=sys.stderr)
-        return 2
-    confirm2 = input("Type PROCEED to continue: ").strip()
-    if confirm2 != "PROCEED":
-        print("ERROR: Confirmation not received. Aborted.", file=sys.stderr)
-        return 2
-
     email = args.email.strip().lower()
-    if "@" not in email:
+    if "@" not in email or " " in email:
         print("ERROR: valid email required.", file=sys.stderr)
         return 2
 
@@ -107,42 +110,68 @@ def main() -> int:
     conn.autocommit = False
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT id, org_type, is_active FROM organizations WHERE slug=%s LIMIT 1", (args.org_slug,))
-            org = cur.fetchone()
-            if org:
-                org_id = org[0]
-                cur.execute(
-                    "UPDATE organizations SET name=%s, org_type='admin', is_active=true, updated_at=now() WHERE id=%s",
-                    (args.org_name, org_id),
-                )
-            else:
-                org_id = "org_admin_" + secrets.token_hex(8)
-                cur.execute(
-                    """
-                    INSERT INTO organizations (id,name,slug,org_type,is_active,created_at,updated_at)
-                    VALUES (%s,%s,%s,'admin',true,now(),now())
-                    """,
-                    (org_id, args.org_name, args.org_slug),
-                )
+            real = actual_target(cur)
+            print("Connected target (verified):")
+            print(f"  db={real['db']} user={real['user']} server_addr={real['server_addr']} server_port={real['server_port']} server_version={real['server_version']}")
 
-            cur.execute("SELECT id, role, org_id, is_active FROM users WHERE lower(email)=%s LIMIT 1", (email,))
+            expected = real["db"] or target["dbname"] or target["host"]
+            confirm = input(f"Type the verified database name to confirm ({expected!r}): ").strip()
+            if confirm != expected:
+                print("ERROR: Confirmation did not match. Aborted.", file=sys.stderr)
+                conn.rollback()
+                return 2
+            confirm2 = input("Type PROCEED to continue: ").strip()
+            if confirm2 != "PROCEED":
+                print("ERROR: Confirmation not received. Aborted.", file=sys.stderr)
+                conn.rollback()
+                return 2
+
+            cur.execute("SELECT id, role, org_id, is_active FROM users WHERE lower(email)=%s LIMIT 1 FOR UPDATE", (email,))
             user = cur.fetchone()
+
             if user:
-                user_id, role, existing_org, active = user
+                user_id, role, existing_org_id, active = user
+                if role != "admin":
+                    raise RuntimeError(f"Refusing to modify non-admin user (role={role}).")
                 if not args.reset_password:
-                    print("ERROR: user exists. Re-run with --reset-password to reset password/ensure admin role.", file=sys.stderr)
-                    conn.rollback()
-                    return 2
+                    raise RuntimeError("User exists. Re-run with --reset-password to reset password for this existing admin user.")
+                cur.execute("SELECT id, org_type, is_active, name FROM organizations WHERE id=%s LIMIT 1 FOR UPDATE", (existing_org_id,))
+                org = cur.fetchone()
+                if not org:
+                    raise RuntimeError("Existing admin user's organization is missing; refusing to guess ownership.")
+                if org[1] != "admin":
+                    raise RuntimeError(f"Refusing to modify non-admin organization (org_type={org[1]}).")
+                # Preserve existing admin org ownership/identity. Only ensure it is active/admin.
+                cur.execute("UPDATE organizations SET org_type='admin', is_active=true, updated_at=now() WHERE id=%s", (existing_org_id,))
                 cur.execute(
                     """
-                    UPDATE users SET org_id=%s, full_name=%s, role='admin', is_active=true, is_verified=true,
+                    UPDATE users SET full_name=%s, role='admin', is_active=true, is_verified=true,
                            hashed_password=%s, token_version=coalesce(token_version,0)+1, updated_at=now()
                     WHERE id=%s
                     """,
-                    (org_id, args.full_name, hashed, user_id),
+                    (args.full_name, hashed, user_id),
                 )
+                org_id = existing_org_id
                 action = "reset"
             else:
+                # Creating a new admin. Reuse existing admin org by slug only if it is already an admin org.
+                cur.execute("SELECT id, org_type, is_active, name FROM organizations WHERE slug=%s LIMIT 1 FOR UPDATE", (args.org_slug,))
+                org = cur.fetchone()
+                if org:
+                    if org[1] != "admin":
+                        raise RuntimeError(f"Refusing to modify non-admin organization for slug (org_type={org[1]}).")
+                    org_id = org[0]
+                    cur.execute("UPDATE organizations SET org_type='admin', is_active=true, updated_at=now() WHERE id=%s", (org_id,))
+                else:
+                    org_id = "org_admin_" + secrets.token_hex(8)
+                    cur.execute(
+                        """
+                        INSERT INTO organizations (id,name,slug,org_type,is_active,created_at,updated_at)
+                        VALUES (%s,%s,%s,'admin',true,now(),now())
+                        """,
+                        (org_id, args.org_name, args.org_slug),
+                    )
+
                 user_id = "usr_admin_" + secrets.token_hex(8)
                 cur.execute(
                     """
