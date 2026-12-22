@@ -16,10 +16,7 @@ export function ConnectAndBuildsMark({
   size?: number;
   variant?: MarkVariant;
 }) {
-  const tile = "#B94D24";
-  const helmet = "#FEF7EC";
-  const ring = variant === "onDark" ? "#FEF7EC" : "#2C2624";
-
+  // Two complementary house/link strokes, matching the supplied brand mark.
   return (
     <svg
       width={size}
@@ -29,17 +26,13 @@ export function ConnectAndBuildsMark({
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
       focusable="false"
+      data-brand-mark="connected-house"
+      data-variant={variant}
       className="shrink-0"
     >
-      <rect x="0.75" y="0.75" width="46.5" height="46.5" fill={tile} stroke={ring} strokeWidth="1.5" />
-      <path
-        d="M8 32.5h25.5l5.2-2.1c1.9-.8 3.6.2 3.6 2.1 0 1.7-1.5 2.7-3.4 2.9L33.5 36H9.5C8.1 36 7.2 35 7.4 33.7c.1-.7.3-1.1.6-1.2Z"
-        fill={helmet}
-      />
-      <path d="M12.5 32.5C12.5 22 17.4 15.5 24 15.5S35.5 22 35.5 32.5Z" fill={helmet} />
-      <path d="M23.4 16.2C21.6 21 20.4 26.4 19.8 32.2" stroke={tile} strokeWidth="1.7" strokeLinecap="round" fill="none" />
-      <path d="M26.4 16.4C29 21.4 30.6 26.6 31.2 32.2" stroke={tile} strokeWidth="1.7" strokeLinecap="round" fill="none" />
-      <rect x="33.4" y="27.4" width="2.2" height="3.2" rx="1" fill={tile} />
+      <rect width="48" height="48" rx="3" fill="#FEF7EC" />
+      <path d="M7.5 19.5 18.8 9.5 30 19.5V28" stroke="#7D301A" strokeWidth="4.6" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M17.3 22V30.7L29.7 38.8 40.4 30.4" stroke="#B94D24" strokeWidth="4.6" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
