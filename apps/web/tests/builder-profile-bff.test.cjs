@@ -209,7 +209,13 @@ const store = {
     }
 
     if (q.includes("insert into builder_business_profiles")) {
-      throw new Error("builder profile creation is not allowed from GET/PATCH /builders/me");
+      const orgId = params[1];
+      if (profiles.some((p) => p.org_id === orgId)) return [];
+      const columns = q.match(/builder_business_profiles \(([^)]+)\)/)[1].split(",").map((c) => c.trim());
+      const profile = { whatsapp_opt_in: false };
+      columns.forEach((column, i) => profile[column] = params[i]);
+      profiles.push(profile);
+      return [profile];
     }
 
     throw new Error(`Unexpected SQL in builder profile BFF test: ${String(queryText).slice(0, 200)}`);
@@ -331,6 +337,27 @@ describe("Next BFF builder profile /builders/me", () => {
 
     assert.equal(profiles.length, beforeCount);
     assert.equal(profiles.some((p) => p.org_id === "org_builder_missing"), false);
+  });
+
+  it("explicit POST creates only the missing caller profile, validates and never overwrites", async () => {
+    const token = tokenFor(missingBuilder);
+    const invalid = await callRoute("POST", "/api/v1/builders/me", {token, body:{pincode:"bad"}});
+    assert.equal(invalid.status, 400);
+    assert.equal(profiles.length, 2);
+    for(const user of [vendorUser, adminUser]) {
+      const denied = await callRoute("POST", "/api/v1/builders/me", {token:tokenFor(user), body:{legal_name:"Forbidden"}});
+      assert.equal(denied.status, 403);
+    }
+    const created = await callRoute("POST", "/api/v1/builders/me", {token,body:{org_id:builderA.org_id,legal_name:"Legacy builder",business_email:"LEGACY@example.com"}});
+    assert.equal(created.status, 201);
+    assert.equal(created.body.org_id,missingBuilder.org_id);
+    assert.equal(created.body.business_email,"legacy@example.com");
+    assert.equal(created.body.whatsapp_opt_in,false);
+    const duplicate = await callRoute("POST", "/api/v1/builders/me", {token,body:{legal_name:"Must not overwrite"}});
+    assert.equal(duplicate.status,409);
+    const fresh = await callRoute("GET","/api/v1/builders/me",{token});
+    assert.equal(fresh.body.legal_name,"Legacy builder");
+    assert.equal(profiles.length,3);
   });
 
   it("PATCH persists allowed fields, reloads the profile, and ignores client org/profile identifiers", async () => {

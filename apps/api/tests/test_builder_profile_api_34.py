@@ -199,6 +199,33 @@ def test_missing_profile_returns_404_and_does_not_create():
         _cleanup(email, org_id)
 
 
+def test_explicit_legacy_profile_create_is_scoped_and_never_overwrites():
+    email, org_id, token = _builder()
+    db = SessionLocal()
+    try:
+        db.query(BuilderBusinessProfile).filter_by(org_id=org_id).delete()
+        db.commit()
+    finally:
+        db.close()
+    try:
+        invalid = client.post(ME, headers=_auth(token), json={"pincode": "bad"})
+        assert invalid.status_code == 400
+        assert client.get(ME, headers=_auth(token)).status_code == 404
+        created = client.post(ME, headers=_auth(token), json={
+            "org_id": "other-org", "legal_name": "Legacy builder", "business_email": "OPS@EXAMPLE.COM"
+        })
+        assert created.status_code == 201, created.text
+        assert created.json()["org_id"] == org_id
+        assert created.json()["business_email"] == "ops@example.com"
+        assert created.json()["whatsapp_opt_in"] is False
+        duplicate = client.post(ME, headers=_auth(token), json={"legal_name": "Do not overwrite"})
+        assert duplicate.status_code == 409
+        fresh = client.get(ME, headers=_auth(token))
+        assert fresh.json()["legal_name"] == "Legacy builder"
+    finally:
+        _cleanup(email, org_id)
+
+
 def test_vendor_cannot_access_builder_profile_endpoints():
     email = f"v34_{uuid.uuid4().hex[:10]}@vendor.test"
     payload = {

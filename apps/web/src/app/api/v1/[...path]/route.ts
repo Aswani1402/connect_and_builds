@@ -284,10 +284,7 @@ async function getMyBuilderProfile(user: SessionUser) {
   return json(serializeBuilderProfile(profile, user));
 }
 
-async function updateMyBuilderProfile(user: SessionUser, body: any) {
-  requireBuilderProfileUser(user);
-  await getOwnedBuilderProfile(user);
-
+function normalizeBuilderProfileUpdates(body: any) {
   const source = body && typeof body === "object" && !Array.isArray(body) ? body : {};
   const updates: Record<string, any> = {};
 
@@ -330,6 +327,27 @@ async function updateMyBuilderProfile(user: SessionUser, body: any) {
     }
   }
 
+  return updates;
+}
+
+async function createMyBuilderProfile(user: SessionUser, body: any) {
+  requireBuilderProfileUser(user);
+  const updates = normalizeBuilderProfileUpdates(body);
+  const columns = ["id", "org_id", ...Object.keys(updates), "created_at", "updated_at"];
+  const params = [newId("bbp"), user.org_id, ...Object.values(updates)];
+  const placeholders = [...params.map((_, i) => `$${i + 1}`), "now()", "now()"];
+  const profile = await sqlOne<any>(
+    `insert into builder_business_profiles (${columns.join(", ")}) values (${placeholders.join(", ")}) on conflict (org_id) do nothing returning *`,
+    params
+  );
+  if (!profile) fail(409, "A business profile already exists. Reload the page to edit it.");
+  return json(serializeBuilderProfile(profile, user), 201);
+}
+
+async function updateMyBuilderProfile(user: SessionUser, body: any) {
+  requireBuilderProfileUser(user);
+  await getOwnedBuilderProfile(user);
+  const updates = normalizeBuilderProfileUpdates(body);
   if (Object.keys(updates).length > 0) {
     const sets: string[] = [];
     const params: any[] = [];
@@ -9910,6 +9928,7 @@ async function dispatch(req: NextRequest, path: string[]) {
     if (p1 === "me" && !p2) {
       const user = await requireUser(req);
       if (method === "GET") return getMyBuilderProfile(user);
+      if (method === "POST") return createMyBuilderProfile(user, await req.json().catch(() => ({})));
       if (method === "PATCH" || method === "PUT") {
         return updateMyBuilderProfile(user, await req.json().catch(() => ({})));
       }

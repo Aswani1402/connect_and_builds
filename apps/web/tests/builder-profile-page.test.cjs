@@ -28,7 +28,8 @@ describe("builder profile page (Step 3.5)", () => {
     assert.match(page, /getStoredToken/);
     assert.match(page, /Authorization/);
     assert.match(page, /Bearer/);
-    assert.match(page, /method:\s*"PATCH"/);
+    assert.match(page, /method:\s*creating\s*\?\s*"POST"\s*:\s*"PATCH"/);
+    assert.match(page, /request\("\/builders\/me", authToken, \{ method: "GET" \}\)/);
   });
 
   it("covers all profile sections and persisted fields", () => {
@@ -66,7 +67,8 @@ describe("builder profile page (Step 3.5)", () => {
   });
 
   it("does not auto-create a missing profile and offers dashboard back-navigation", () => {
-    assert.match(page, /will not create a duplicate/i);
+    assert.match(page, /Create Business Profile/);
+    assert.match(page, /state === "ready" \|\| state === "not-found"/);
     assert.match(page, /href="\/portal\/builder"/);
   });
 

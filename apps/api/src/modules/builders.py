@@ -5,14 +5,15 @@ Authenticated builder tenants read and update their OWN 1:1
 organization is resolved server-side from the authenticated session (never from
 a path/query/body-supplied org id). Vendor/admin callers are rejected.
 
-Registration (Step 3.2) is the creation path; these endpoints never create
-profiles, so a missing row yields 404 instead of a duplicate/implicit upsert.
+Registration creates a profile; legacy builders can explicitly POST one.
+GET/PATCH still return 404 for missing profiles instead of silently creating them.
 """
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from packages.db.session import get_db
 from packages.db.models import User, Organization, BuilderBusinessProfile
@@ -100,7 +101,7 @@ def _get_owned_profile(db: Session, org: Organization) -> BuilderBusinessProfile
         .one_or_none()
     )
     if profile is None:
-        # Do NOT auto-create: registration owns profile creation. A GET/PATCH
+        # Do NOT auto-create: registration or explicit POST owns creation. A GET/PATCH
         # must never silently insert (which could race / duplicate).
         raise HTTPException(
             status_code=404,
@@ -175,6 +176,30 @@ def get_my_builder_profile(
 ):
     org = _builder_org(db, user)
     profile = _get_owned_profile(db, org)
+    return _serialize(profile, org)
+
+
+@router.post("/me", status_code=201)
+def create_my_builder_profile(
+    req: BuilderProfileUpdate,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    org = _builder_org(db, user)
+    if db.query(BuilderBusinessProfile).filter_by(org_id=org.id).first():
+        raise HTTPException(status_code=409, detail="A business profile already exists. Reload the page to edit it.")
+    provided = req.model_dump(exclude_unset=True)
+    updates = _normalize_updates({k: v for k, v in provided.items() if k in PROFILE_FIELDS})
+    profile = BuilderBusinessProfile(org_id=org.id, **updates)
+    db.add(profile)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if db.query(BuilderBusinessProfile).filter_by(org_id=org.id).first():
+            raise HTTPException(status_code=409, detail="A business profile already exists. Reload the page to edit it.")
+        raise
+    db.refresh(profile)
     return _serialize(profile, org)
 
 

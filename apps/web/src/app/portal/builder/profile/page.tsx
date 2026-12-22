@@ -6,7 +6,7 @@ import { API_BASE_URL, getStoredToken } from "@/lib/api";
 
 /**
  * Builder self-service business profile (Step 3.5).
- * Data: GET/PATCH /api/v1/builders/me (FastAPI, org-scoped; the same
+ * Data: GET/POST/PATCH /api/v1/builders/me (FastAPI, org-scoped; the same
  * authenticated proxy used by the rest of the builder portal). This page only
  * manages business/contact/address/tax/WhatsApp-preference fields — it never
  * collects passwords, OTPs or authentication tokens.
@@ -104,9 +104,9 @@ export default function BuilderProfilePage() {
   }, []);
 
   const request = useCallback(
-    async (path: string, opts: { method?: string; body?: ProfileForm } = {}) => {
+    async (path: string, authToken: string, opts: { method?: string; body?: ProfileForm } = {}) => {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (token) headers.Authorization = `Bearer ${token}`;
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch(`${API_BASE_URL}${path}`, {
         method: opts.method || "GET",
         headers,
@@ -125,14 +125,21 @@ export default function BuilderProfilePage() {
         detail: (data && (data.detail || data.message)) || `Request failed (${res.status})`,
       };
     },
-    [token]
+    []
   );
 
   const load = useCallback(
     async (authToken: string) => {
       setState("loading");
       setLoadMessage("");
-      const r = await request("/builders/me", { method: "GET" });
+      let r;
+      try {
+        r = await request("/builders/me", authToken, { method: "GET" });
+      } catch {
+        setLoadMessage("Network error while loading. Please retry.");
+        setState("load-error");
+        return;
+      }
       if (r.status === 401) {
         setState("session-expired");
         return;
@@ -202,7 +209,8 @@ export default function BuilderProfilePage() {
     if (saving) return; // prevent duplicate submissions
     setSaving(true);
     try {
-      const r = await request("/builders/me", { method: "PATCH", body: form });
+      const creating = state === "not-found";
+      const r = await request("/builders/me", token, { method: creating ? "POST" : "PATCH", body: form });
       if (r.status === 401) {
         setState("session-expired");
         return;
@@ -221,6 +229,7 @@ export default function BuilderProfilePage() {
         return;
       }
       setForm(fromProfile(r.data)); // refresh from persisted response
+      setState("ready");
       setSaved(true);
     } catch {
       setSaveError("Network error while saving. Your entries are preserved — please retry.");
@@ -231,7 +240,7 @@ export default function BuilderProfilePage() {
 
   const signInLink = (
     <Link
-      href="/auth?role=builder&mode=login"
+      href="/auth?role=builder&mode=login&next=%2Fportal%2Fbuilder%2Fprofile"
       className="inline-block w-full py-3 bg-[#B94D24] hover:bg-[#7D301A] text-white font-black text-xs uppercase tracking-wider border-2 border-[#2C2624] shadow-[3px_3px_0px_#2C2624]"
     >
       Sign In as Builder →
@@ -302,19 +311,6 @@ export default function BuilderProfilePage() {
           </div>
         )}
 
-        {state === "not-found" && (
-          <div className="bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-8 space-y-3 text-center">
-            <h2 className="text-2xl font-black uppercase text-[#2C2624]">Profile Not Available</h2>
-            <p className="text-xs font-bold text-[#2C2624]/80">
-              No builder business profile exists for this organization. Profiles are created during builder registration;
-              this page will not create a duplicate automatically.
-            </p>
-            <Link href="/portal/builder" className="inline-block px-4 py-2 bg-[#B94D24] text-white font-black text-xs uppercase border-2 border-[#2C2624]">
-              Back to Dashboard
-            </Link>
-          </div>
-        )}
-
         {state === "load-error" && (
           <div className="bg-white border-4 border-[#7D301A] shadow-[4px_4px_0px_#2C2624] p-8 space-y-4 text-center">
             <h2 className="text-xl font-black uppercase text-[#7D301A]">Could Not Load Profile</h2>
@@ -325,8 +321,14 @@ export default function BuilderProfilePage() {
           </div>
         )}
 
-        {state === "ready" && (
+        {(state === "ready" || state === "not-found") && (
           <form onSubmit={handleSave} className="space-y-6">
+            {state === "not-found" && (
+              <div role="status" className="bg-[#FFE1C3] border-2 border-[#2C2624] p-4 text-sm font-bold">
+                <h2 className="font-black uppercase">Set up your business profile</h2>
+                <p className="mt-1">Your account is already signed in. Enter the details you want to use for procurement, then save. All fields are optional and you can edit them later.</p>
+              </div>
+            )}
             {saved && (
               <div role="status" className="bg-[#FFE1C3] border-2 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] px-4 py-2.5 text-xs font-black uppercase text-[#2C2624]">
                 ✓ Business profile saved
@@ -406,7 +408,7 @@ export default function BuilderProfilePage() {
                 disabled={saving}
                 className="px-6 py-3 bg-[#B94D24] hover:bg-[#7D301A] disabled:opacity-60 text-white font-black text-xs uppercase tracking-wider border-2 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none transition"
               >
-                {saving ? "Saving…" : "Save Business Profile"}
+                {saving ? "Saving…" : state === "not-found" ? "Create Business Profile" : "Save Business Profile"}
               </button>
               <Link href="/portal/builder" className="px-4 py-3 bg-white text-[#2C2624] font-black text-xs uppercase border-2 border-[#2C2624] hover:bg-[#FEF7EC]">
                 Cancel

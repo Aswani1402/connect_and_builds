@@ -121,7 +121,7 @@ export default function BuilderProfileSummary() {
       href="/portal/builder/profile"
       className="px-3 py-1.5 bg-[#B94D24] hover:bg-[#7D301A] text-white font-black text-[10px] uppercase tracking-wider border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] transition"
     >
-      Manage Profile →
+      {state === "missing" ? "Set Up Profile →" : "Manage Profile →"}
     </Link>
   );
 
@@ -162,8 +162,7 @@ export default function BuilderProfileSummary() {
         <div className="space-y-2">
           <p className="text-xs font-black uppercase text-[#2C2624]">Business profile not set up yet</p>
           <p className="text-xs font-bold text-[#2C2624]/75 leading-relaxed">
-            No business profile row exists for this organization. Profiles are created during builder registration;
-            this dashboard will not create one automatically. You can review and complete available details on the profile page.
+            Your builder account is ready. Select Set Up Profile to add your optional business details for future requirements.
           </p>
           <p className="text-[11px] font-bold text-[#2C2624]/60">
             Business details, GSTIN and WhatsApp preferences are optional. WhatsApp consent is never required to use the portal.
