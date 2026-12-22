@@ -481,7 +481,9 @@ def test_stage2_external_identity_aliases_validation_and_verified_guard():
 
 def test_vendor_history_notes_and_line_failure_rollback(captured, monkeypatch):
     from sqlalchemy import event
-    from packages.db.session import engine
+    from packages.db.session import get_db
+    from packages.db.models import QuoteLineItem, RFQVendorInvitation
+
     ctx = _setup_ctx(with_platform=False)
     body = _quote_payload(ctx, token=ctx["ext_token"], line=ctx["line"])
     path = f"{API}/procurement/quotes"
@@ -496,6 +498,45 @@ def test_vendor_history_notes_and_line_failure_rollback(captured, monkeypatch):
     assert history["last_notes"] == body["notes"]
     assert client.get(form.split("?")[0]).json().get("revisions", []) == []
 
+    override = app.dependency_overrides[get_db]
+
+    def _open_db():
+        gen = override()
+        db = next(gen)
+        return gen, db
+
+    def _close_db(gen):
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                gen.close()
+            except Exception:
+                pass
+
+    # Snapshot state before the failing request.
+    snap_gen, snap_db = _open_db()
+    try:
+        quote_ids_before = [q.id for q in snap_db.query(Quote).filter_by(rfq_id=ctx["rfq_id"]).all()]
+        line_count_before = snap_db.query(QuoteLineItem).filter(QuoteLineItem.quote_id.in_(quote_ids_before)).count()
+        inv = snap_db.query(RFQVendorInvitation).filter_by(rfq_id=ctx["rfq_id"], vendor_id=ctx["platform_vendor_id"]).first()
+        inv_snapshot = {
+            "status": getattr(inv, "status", None),
+            "quoted_at": getattr(inv, "quoted_at", None),
+            "quote_submitted_at": getattr(inv, "quote_submitted_at", None),
+            "quote_revision": getattr(inv, "quote_revision", None),
+            "updated_at": getattr(inv, "updated_at", None),
+        }
+    finally:
+        snap_db.close()
+        _close_db(snap_gen)
+
+    # Attach failure hook to the actual request engine.
+    hook_gen, hook_db = _open_db()
+    engine = hook_db.get_bind()
+
     def fail_lines(conn, cursor, statement, parameters, context, many):
         if statement.lower().startswith("insert into quote_line_items"):
             raise RuntimeError("line persistence failure")
@@ -507,7 +548,27 @@ def test_vendor_history_notes_and_line_failure_rollback(captured, monkeypatch):
         assert response.status_code == 500
     finally:
         event.remove(engine, "before_cursor_execute", fail_lines)
-    with SessionLocal() as db:
-        assert db.query(Quote).filter_by(rfq_id=ctx["rfq_id"]).count() == 2
+        hook_db.close()
+        _close_db(hook_gen)
+
+    # Verify rollback using a fresh session from the same override.
+    verify_gen, verify_db = _open_db()
+    try:
+        quotes_after = verify_db.query(Quote).filter_by(rfq_id=ctx["rfq_id"]).all()
+        assert len(quotes_after) == 2
+        quote_ids_after = [q.id for q in quotes_after]
+        assert verify_db.query(QuoteLineItem).filter(QuoteLineItem.quote_id.in_(quote_ids_after)).count() == line_count_before
+        inv_after = verify_db.query(RFQVendorInvitation).filter_by(rfq_id=ctx["rfq_id"], vendor_id=ctx["platform_vendor_id"]).first()
+        assert {
+            "status": getattr(inv_after, "status", None),
+            "quoted_at": getattr(inv_after, "quoted_at", None),
+            "quote_submitted_at": getattr(inv_after, "quote_submitted_at", None),
+            "quote_revision": getattr(inv_after, "quote_revision", None),
+            "updated_at": getattr(inv_after, "updated_at", None),
+        } == inv_snapshot
+    finally:
+        verify_db.close()
+        _close_db(verify_gen)
+
     assert len(_quote_events(captured, ctx["rfq_id"])) == 2
     assert client.post(path, json=body).json()["revision_number"] == 3
