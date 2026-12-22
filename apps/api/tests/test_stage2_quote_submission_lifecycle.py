@@ -481,7 +481,7 @@ def test_stage2_external_identity_aliases_validation_and_verified_guard():
 
 def test_vendor_history_notes_and_line_failure_rollback(captured, monkeypatch):
     from sqlalchemy import event
-    from packages.db.session import engine
+    from apps.api.tests.conftest import TEST_ENGINE as engine
     ctx = _setup_ctx(with_platform=False)
     body = _quote_payload(ctx, token=ctx["ext_token"], line=ctx["line"])
     path = f"{API}/procurement/quotes"
@@ -507,7 +507,8 @@ def test_vendor_history_notes_and_line_failure_rollback(captured, monkeypatch):
         assert response.status_code == 500
     finally:
         event.remove(engine, "before_cursor_execute", fail_lines)
-    with SessionLocal() as db:
+    from apps.api.tests.conftest import TEST_SESSION
+    with TEST_SESSION() as db:
         assert db.query(Quote).filter_by(rfq_id=ctx["rfq_id"]).count() == 2
     assert len(_quote_events(captured, ctx["rfq_id"])) == 2
     assert client.post(path, json=body).json()["revision_number"] == 3

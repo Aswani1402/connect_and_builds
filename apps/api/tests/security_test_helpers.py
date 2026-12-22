@@ -11,7 +11,10 @@ def _fresh_registration_otp_proof(phone: str) -> str:
     from apps.api.src.core import security as sec
     from apps.api.src.core import whatsapp as wa
     from packages.db.models import WhatsAppOTP
-    from packages.db.session import SessionLocal
+    try:
+        from apps.api.tests.conftest import TEST_SESSION as SessionLocal
+    except Exception:
+        from packages.db.session import SessionLocal
 
     normalized = wa.normalize_phone(phone)
     db = SessionLocal()
