@@ -11,7 +11,7 @@ class Integration(Base, TimestampMixin):
     provider = Column(String(50), default="generic", nullable=False) # generic | amal
     display_name = Column(String(255), nullable=False)
     is_enabled = Column(Boolean, default=True, server_default=sa.true(), nullable=False)
-    comparison_window_minutes = Column(Integer, default=30, server_default="30", nullable=False)
+    comparison_window_minutes = Column(Integer, default=60, server_default="60", nullable=False)
 
     __table_args__ = (
         Index("ix_integrations_org_provider", "org_id", "provider"),
@@ -73,6 +73,12 @@ class WebhookDelivery(Base, TimestampMixin):
     last_error = Column(Text, nullable=True)
     next_retry_at = Column(DateTime, nullable=True, index=True)
     delivered_at = Column(DateTime, nullable=True)
+    # 28H-A atomic cross-worker claiming / lease. Additive; nullable/defaulted for legacy rows.
+    claim_id = Column(String(64), nullable=True, index=True)
+    locked_by = Column(String(64), nullable=True)
+    locked_at = Column(DateTime, nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True, index=True)
+    lease_version = Column(Integer, nullable=False, server_default="0", default=0)
 
 
 class InboundIdempotencyRecord(Base, TimestampMixin):
@@ -217,15 +223,28 @@ class WhatsAppMessage(Base, TimestampMixin):
 class WebhookScheduledJob(Base, TimestampMixin):
     __tablename__ = "webhook_scheduled_jobs"
 
-    id = Column(String(32), primary_key=True, default=lambda: generate_ulid("whj"))
+    # Widened to 128: deterministic digest ids (whj_digest_<rfq>_g<gen>_<stage>) exceed 32 chars.
+    id = Column(String(128), primary_key=True, default=lambda: generate_ulid("whj"))
     org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False, index=True)
     integration_id = Column(String(32), ForeignKey("integrations.id", ondelete="CASCADE"), nullable=False, index=True)
     rfq_id = Column(String(32), ForeignKey("rfqs.id", ondelete="CASCADE"), nullable=False, index=True)
     event_type = Column(String(64), default="rfq.comparison_ready", nullable=False)
     scheduled_for = Column(DateTime(timezone=True), nullable=False)
-    status = Column(String(32), default="pending", nullable=False) # pending | dispatched | cancelled
+    status = Column(String(32), default="pending", nullable=False) # pending | processing | dispatched | cancelled | failed
     dispatched_at = Column(DateTime(timezone=True), nullable=True)
     delivery_ids_json = Column(Text, nullable=True)
+    # Bounded automatic retries for failed job execution. ``attempts`` counts
+    # processing failures and ``last_error`` records the most recent reason.
+    # Backoff is applied by pushing ``scheduled_for`` forward while a retried job
+    # stays pending; exhaustion transitions status to terminal ``failed``.
+    attempts = Column(Integer, nullable=False, server_default="0", default=0)
+    last_error = Column(Text, nullable=True)
+    # 28H-A atomic claim / lease for the scheduled-job dispatcher (same queue semantics).
+    claim_id = Column(String(64), nullable=True, index=True)
+    locked_by = Column(String(64), nullable=True)
+    locked_at = Column(DateTime, nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True, index=True)
+    lease_version = Column(Integer, nullable=False, server_default="0", default=0)
 
     __table_args__ = (
         Index("ix_wh_sched_intg_rfq", "integration_id", "rfq_id", "event_type"),

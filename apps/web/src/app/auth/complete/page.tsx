@@ -7,32 +7,70 @@ export default function GoogleCompletePage() {
   const router = useRouter();
 
   useEffect(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const payload = params.get("payload");
-      const nextPath = params.get("next");
-      if (!payload) {
-        router.replace("/auth?error=google_missing");
-        return;
+    let cancelled = false;
+    async function complete() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const code = params.get("code");
+        const nextPath = params.get("next");
+        if (!code) {
+          router.replace("/auth?error=google_missing");
+          return;
+        }
+        const res = await fetch("/api/v1/auth/handoff/consume", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code }),
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        if (!res.ok) {
+          router.replace("/auth?error=google_handoff_invalid");
+          return;
+        }
+        const data = await res.json();
+        if (!data?.access_token || !data?.role) {
+          router.replace("/auth?error=google_handoff_invalid");
+          return;
+        }
+        if (cancelled) return;
+        localStorage.setItem("nb_token", data.access_token);
+        localStorage.setItem(
+          "nb_user",
+          JSON.stringify({
+            user_id: data.user_id,
+            email: data.email,
+            full_name: data.full_name,
+            role: data.role,
+            org_id: data.org_id,
+            org_name: data.org_name,
+            org_type: data.org_type,
+          })
+        );
+        const safeNext =
+          nextPath &&
+          nextPath.startsWith("/") &&
+          !nextPath.startsWith("//") &&
+          !nextPath.includes("\\")
+            ? nextPath
+            : "";
+        if (safeNext && safeNext !== "/admin" && safeNext !== "/portal/admin") {
+          router.replace(safeNext);
+        } else if (data.role === "admin") {
+          router.replace("/admin");
+        } else if (data.org_type === "vendor") {
+          router.replace("/portal/vendor");
+        } else {
+          router.replace("/portal/builder");
+        }
+      } catch {
+        router.replace("/auth?error=google_handoff_invalid");
       }
-      const binary = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
-      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-      const data = JSON.parse(new TextDecoder().decode(bytes));
-      localStorage.setItem("nb_token", data.access_token);
-      localStorage.setItem("nb_user", JSON.stringify(data));
-      const safeNext = nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : "";
-      if (safeNext && safeNext !== "/admin" && safeNext !== "/portal/admin") {
-        router.replace(safeNext);
-      } else if (data.role === "admin") {
-        router.replace("/admin");
-      } else if (data.org_type === "vendor") {
-        router.replace("/portal/vendor");
-      } else {
-        router.replace("/portal/builder");
-      }
-    } catch {
-      router.replace("/auth?error=google_decode");
     }
+    complete();
+    return () => {
+      cancelled = true;
+    };
   }, [router]);
 
   return (

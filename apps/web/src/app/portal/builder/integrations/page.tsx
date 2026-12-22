@@ -6,6 +6,7 @@ import { fetchApi } from "@/lib/api";
 
 const ALL_EVENTS = [
   "rfq.created",
+  "rfq.collection_extended",
   "quote.received",
   "rfq.comparison_ready",
   "rfq.completed",
@@ -37,6 +38,12 @@ export default function BuilderIntegrationsPage() {
   const [revealedWebhookSecret, setRevealedWebhookSecret] = useState<string | null>(null);
   const [testing, setTesting] = useState<boolean>(false);
   const [testResult, setTestResult] = useState<any>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+
+  const [displayName, setDisplayName] = useState<string>("");
+  const [comparisonWindow, setComparisonWindow] = useState<string>("60");
+  const [savingConfig, setSavingConfig] = useState<boolean>(false);
 
   const copyText = async (label: string, value: string) => {
     try {
@@ -54,6 +61,9 @@ export default function BuilderIntegrationsPage() {
         headers: { Authorization: `Bearer ${authToken}` },
       });
       setData(res);
+      const intg = res.integration || {};
+      setDisplayName(String(intg.display_name || ""));
+      setComparisonWindow(String(intg.comparison_window_minutes ?? 60));
       const ep = Array.isArray(res.webhooks) && res.webhooks[0] ? res.webhooks[0] : null;
       if (ep) {
         setWebhookUrl(ep.url || "");
@@ -83,14 +93,24 @@ export default function BuilderIntegrationsPage() {
   const handleGenerateKey = async () => {
     setError(null);
     setNotice(null);
+    const name = keyLabel.trim();
+    if (!name) {
+      setError("API key name is required. Enter a name like 'My ERP Integration' so you can identify this key later.");
+      return;
+    }
+    if (name.length > 100) {
+      setError("API key name must be 100 characters or fewer.");
+      return;
+    }
     try {
       const res: any = await fetchApi("/integrations/api-keys", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ label: keyLabel }),
+        body: JSON.stringify({ label: name }),
       });
       setRevealedApiKey(res.api_key);
-      setNotice("API key generated. Copy it now — it is shown only once.");
+      setKeyLabel("");
+      setNotice(`API key "${name}" generated. Copy the secret now — it is shown only once and cannot be retrieved again.`);
       await loadConfig(token);
     } catch (err: any) {
       setError(err?.message || "Failed to generate an API key.");
@@ -100,13 +120,16 @@ export default function BuilderIntegrationsPage() {
   const handleRegenerateKey = async (keyId: string) => {
     setError(null);
     setNotice(null);
+    if (!window.confirm("Regenerate this API key? A new secret will be generated and the current key will be revoked immediately. Any systems using the old key will stop working.")) {
+      return;
+    }
     try {
       const res: any = await fetchApi(`/integrations/api-keys/${encodeURIComponent(keyId)}/regenerate`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });
       setRevealedApiKey(res.api_key);
-      setNotice("New API key generated. The previous key was revoked immediately.");
+      setNotice("New API key generated. The previous key was revoked immediately. Copy the new secret now — it is shown only once.");
       await loadConfig(token);
     } catch (err: any) {
       setError(err?.message || "Failed to regenerate the API key.");
@@ -114,6 +137,7 @@ export default function BuilderIntegrationsPage() {
   };
 
   const handleRevokeKey = async (keyId: string) => {
+    if (!window.confirm("Revoke this API key? Applications using it will lose access immediately.")) return;
     setError(null);
     setNotice(null);
     try {
@@ -121,6 +145,7 @@ export default function BuilderIntegrationsPage() {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });
+      setRevealedApiKey(null);
       setNotice("API key revoked. Requests using it will now be rejected.");
       await loadConfig(token);
     } catch (err: any) {
@@ -131,6 +156,8 @@ export default function BuilderIntegrationsPage() {
   const handleSaveWebhook = async (rotateSecret = false) => {
     setError(null);
     setNotice(null);
+    if (rotateSecret && !window.confirm("Rotate the signing secret? Update the receiver before the next delivery.")) return;
+    setTestResult(null);
     if (webhookEvents.length === 0) {
       setError("Select at least one event for the webhook to receive.");
       return;
@@ -173,6 +200,55 @@ export default function BuilderIntegrationsPage() {
     }
   };
 
+  const handleRetryDelivery = async (deliveryId: string) => {
+    setError(null);
+    setNotice(null);
+    setRetryingId(deliveryId);
+    try {
+      const res: any = await fetchApi(`/integrations/webhook/deliveries/${encodeURIComponent(deliveryId)}/retry`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setNotice(
+        `Delivery retry completed: ${String(res.status || "unknown")}${
+          res.last_http_status ? ` (HTTP ${res.last_http_status})` : ""
+        }.`
+      );
+      await loadConfig(token);
+    } catch (err: any) {
+      setError(err?.message || "Could not retry this webhook delivery.");
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  const handleRefresh = async () => {
+    if (!token) return;
+    setError(null);
+    setRefreshing(true);
+    await loadConfig(token);
+    setRefreshing(false);
+  };
+
+  const handleSaveIntegrationConfig = async (patch: Record<string, any>, successMessage: string) => {
+    setError(null);
+    setNotice(null);
+    setSavingConfig(true);
+    try {
+      await fetchApi("/integrations/config", {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify(patch),
+      });
+      setNotice(successMessage);
+      await loadConfig(token);
+    } catch (err: any) {
+      setError(err?.message || "Failed to update integration settings.");
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="mx-auto max-w-5xl px-4 py-16 text-center text-xs font-black uppercase">
@@ -206,25 +282,51 @@ export default function BuilderIntegrationsPage() {
   const endpoints = Array.isArray(data?.api_keys) ? data.api_keys : [];
   const activeWebhook = Array.isArray(data?.webhooks) && data.webhooks[0] ? data.webhooks[0] : null;
   const webhookActive = Boolean(activeWebhook && activeWebhook.is_enabled);
+  const connection = data?.connection_status || {};
+  const isConnected = connection.status === "connected";
+  const deliveries: any[] = Array.isArray(data?.recent_deliveries) ? data.recent_deliveries : [];
+  const deliveryStatusStyle = (status: string) => {
+    const s = String(status || "").toLowerCase();
+    if (s === "delivered") return "bg-[#15803D] text-white";
+    if (s === "retrying" || s === "pending") return "bg-[#FFE1C3] text-[#2C2624]";
+    return "bg-[#B94D24] text-white";
+  };
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
       <div className="flex flex-col gap-2 border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624] sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <div className="mb-1 text-[11px] font-black uppercase tracking-wider text-[#2C2624]">
+            <div className="mb-1 text-[11px] font-black uppercase tracking-wider text-[#2C2624]">
             Builder Portal → Settings → Integrations
           </div>
           <h1 className="text-2xl font-black uppercase tracking-tight text-[#2C2624]">Builder API Integration</h1>
           <p className="mt-1 text-xs font-bold text-[#2C2624]/80">
-            Exchange procurement data between your app and NanjilBuilds.
+            Exchange procurement data between your app and Connect and Builds.
           </p>
         </div>
-        <Link
-          href="/portal/builder/integrations/documentation"
-          className="border-2 border-[#2C2624] bg-[#FEF7EC] px-4 py-2 text-xs font-black uppercase shadow-[2px_2px_0px_#2C2624] hover:bg-white"
-        >
-          Documentation →
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`border-2 border-[#2C2624] px-3 py-1.5 text-[11px] font-black uppercase ${
+              isConnected ? "bg-[#15803D] text-white" : "bg-[#FEF7EC] text-[#2C2624]"
+            }`}
+          >
+            {isConnected ? "Connected" : "Disconnected"}
+          </span>
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={refreshing}
+            className="border-2 border-[#2C2624] bg-white px-3 py-1.5 text-xs font-black uppercase hover:bg-[#FEF7EC] disabled:opacity-50"
+          >
+            {refreshing ? "Refreshing…" : "Refresh Status"}
+          </button>
+          <Link
+            href="/portal/builder/integrations/documentation"
+            className="border-2 border-[#2C2624] bg-[#FEF7EC] px-4 py-2 text-xs font-black uppercase shadow-[2px_2px_0px_#2C2624] hover:bg-white"
+          >
+            Documentation →
+          </Link>
+        </div>
       </div>
 
       {error && (
@@ -238,6 +340,127 @@ export default function BuilderIntegrationsPage() {
         </div>
       )}
 
+      {/* 0. CONNECTION STATUS */}
+      <section className="space-y-4 border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C2624] pb-2">
+          <h2 className="text-base font-black uppercase">Connection Status</h2>
+          <span
+            className={`border-2 border-[#2C2624] px-2 py-0.5 text-[10px] font-black uppercase ${
+              connection.integration_active ? "bg-[#15803D] text-white" : "bg-[#FEF7EC] text-[#2C2624]"
+            }`}
+          >
+            Integration {connection.integration_active ? "Active" : "Inactive"}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+          <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
+            <div className="text-[10px] font-black uppercase text-[#2C2624]/70">API Key Status</div>
+            <div className="mt-0.5 font-black text-[#2C2624]">
+              {connection.api_key_status === "active"
+                ? `Active (${connection.active_api_keys} key${connection.active_api_keys === 1 ? "" : "s"})`
+                : "Not configured"}
+            </div>
+            <div className="mt-1 text-[10px] font-bold text-[#2C2624]/80">
+              Last successful API request: {formatTimestamp(connection.last_successful_api_request)}
+            </div>
+          </div>
+          <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
+            <div className="text-[10px] font-black uppercase text-[#2C2624]/70">Webhook Status</div>
+            <div className="mt-0.5 font-black text-[#2C2624]">
+              {connection.webhook_active ? "Active" : "Not configured"}
+            </div>
+            <div className="mt-1 text-[10px] font-bold text-[#2C2624]/80">
+              Last successful webhook delivery: {formatTimestamp(connection.last_successful_webhook_delivery)}
+            </div>
+          </div>
+          <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
+            <div className="text-[10px] font-black uppercase text-[#2C2624]/70">Configured Callback URL</div>
+            <div className="mt-0.5 break-all font-mono text-[11px] font-bold text-[#2C2624]">
+              {connection.callback_url || "No callback URL configured yet"}
+            </div>
+          </div>
+          <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
+            <div className="text-[10px] font-black uppercase text-[#2C2624]/70">Latest Error</div>
+            <div className="mt-0.5 break-words text-[11px] font-bold text-[#2C2624]">
+              {connection.last_error ? (
+                <>
+                  {connection.last_error}
+                  {connection.last_error_at && (
+                    <span className="block text-[10px] font-bold text-[#2C2624]/70">
+                      Recorded {formatTimestamp(connection.last_error_at)}
+                    </span>
+                  )}
+                </>
+              ) : (
+                "No delivery errors recorded."
+              )}
+            </div>
+          </div>
+        </div>
+        {testResult && (
+          <div role="status" className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3 text-xs font-bold text-[#2C2624]">
+            Latest connection test: <span className="font-black uppercase">{String(testResult.status || "unknown")}</span>
+            {testResult.http_status ? ` · HTTP ${testResult.http_status}` : ""}
+            {testResult.error ? ` · ${testResult.error}` : ""}
+          </div>
+        )}
+      </section>
+
+      {/* 0b. INTEGRATION SETTINGS */}
+      <section className="space-y-4 border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C2624] pb-2">
+          <h2 className="text-base font-black uppercase">Integration Settings</h2>
+          <span className="text-[10px] font-black uppercase text-[#2C2624]/70">ID: {data?.integration?.id || "—"}</span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="block">
+            <div className="mb-1 text-[10px] font-black uppercase text-[#2C2624]/70">Display Name</div>
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              className="w-full border-2 border-[#2C2624] p-2.5 text-xs font-bold"
+              placeholder="Integration display name"
+            />
+          </label>
+          <label className="block">
+            <div className="mb-1 text-[10px] font-black uppercase text-[#2C2624]/70">Comparison Window (minutes)</div>
+            <input
+              type="number"
+              min={0}
+              max={1440}
+              value={comparisonWindow}
+              onChange={(e) => setComparisonWindow(e.target.value)}
+              className="w-full border-2 border-[#2C2624] p-2.5 text-xs font-bold"
+            />
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={savingConfig}
+            onClick={() => handleSaveIntegrationConfig({
+              display_name: displayName,
+              comparison_window_minutes: Number(comparisonWindow || 60),
+            }, "Integration settings saved.")}
+            className="border-2 border-[#2C2624] bg-[#2C2624] px-4 py-2 text-xs font-black uppercase text-white hover:bg-[#B94D24] disabled:opacity-50"
+          >
+            {savingConfig ? "Saving…" : "Save Settings"}
+          </button>
+          <button
+            type="button"
+            disabled={savingConfig}
+            onClick={() => handleSaveIntegrationConfig({ is_enabled: !connection.integration_active }, connection.integration_active ? "Integration disabled. Inbound API requests will be rejected until re-enabled." : "Integration enabled.")}
+            className="border-2 border-[#2C2624] bg-white px-4 py-2 text-xs font-black uppercase hover:bg-[#FEF7EC] disabled:opacity-50"
+          >
+            {connection.integration_active ? "Disable Integration" : "Enable Integration"}
+          </button>
+        </div>
+        <p className="text-[10px] font-bold text-[#2C2624]/60">
+          Disabling the integration blocks inbound authenticated API requests for this organization. Existing credentials remain stored but cannot be used while disabled.
+        </p>
+      </section>
+
       {/* 1. API KEY */}
       <section className="space-y-4 border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C2624] pb-2">
@@ -247,33 +470,45 @@ export default function BuilderIntegrationsPage() {
           </span>
         </div>
 
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <input
-            type="text"
-            value={keyLabel}
-            onChange={(e) => setKeyLabel(e.target.value)}
-            placeholder="Key label (optional)"
-            className="flex-1 border-2 border-[#2C2624] p-2.5 text-xs font-bold"
-          />
-          <button
-            type="button"
-            onClick={handleGenerateKey}
-            className="border-2 border-[#2C2624] bg-[#B94D24] px-4 py-2.5 text-xs font-black uppercase text-white shadow-[2px_2px_0px_#2C2624]"
-          >
-            Generate API Key
-          </button>
+        <div className="space-y-2">
+          <label htmlFor="api-key-name" className="block text-[10px] font-black uppercase text-[#2C2624]/80">
+            API Key Name <span className="text-[#B94D24]">*</span>
+          </label>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              id="api-key-name"
+              type="text"
+              value={keyLabel}
+              onChange={(e) => setKeyLabel(e.target.value)}
+              placeholder="My ERP Integration"
+              maxLength={100}
+              aria-required="true"
+              className="min-w-0 flex-1 border-2 border-[#2C2624] p-2.5 text-xs font-bold"
+            />
+            <button
+              type="button"
+              onClick={handleGenerateKey}
+              className="border-2 border-[#2C2624] bg-[#B94D24] px-4 py-2.5 text-xs font-black uppercase text-white shadow-[2px_2px_0px_#2C2624]"
+            >
+              Generate API Key
+            </button>
+          </div>
+          <p className="text-[10px] font-bold text-[#2C2624]/60">
+            Give this key a name that identifies its purpose (for example, “My ERP Integration”). The name is stored as a label only — it is not the secret key.
+          </p>
         </div>
 
         {revealedApiKey && (
           <div className="space-y-2 border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
-            <div className="text-xs font-black uppercase">New key generated — copy it now or later from the list below</div>
+            <div className="text-xs font-black uppercase">New key generated — copy it now; it will not be shown again</div>
             <div className="flex gap-2">
               <input
                 type="text"
                 readOnly
+                aria-label="New API key"
                 value={revealedApiKey}
                 onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="flex-1 border-2 border-[#2C2624] bg-white p-2 font-mono text-xs font-bold"
+                className="min-w-0 flex-1 border-2 border-[#2C2624] bg-white p-2 font-mono text-xs font-bold"
               />
               <button
                 type="button"
@@ -293,9 +528,9 @@ export default function BuilderIntegrationsPage() {
           {endpoints.map((k: any) => (
             <div key={k.id} className="flex flex-wrap items-center justify-between gap-2 border-2 border-[#2C2624] p-3 text-xs">
               <div className="space-y-0.5">
-                {k.label && <div className="text-[10px] font-black uppercase text-[#2C2624]">{k.label}</div>}
-                <div className="font-mono font-black">{k.key_prefix}…</div>
-                <div className="text-[10px] font-bold text-[#2C2624]/80">
+                <div className="text-[10px] font-black uppercase text-[#2C2624]">{k.label || "Unnamed key"}</div>
+                <div className="font-mono text-[11px] font-black text-[#2C2624]/80">{k.key_prefix}…</div>
+                <div className="text-[10px] font-bold text-[#2C2624]/70">
                   Created {formatTimestamp(k.created_at)} · Last used {formatTimestamp(k.last_used_at)}
                 </div>
               </div>
@@ -305,17 +540,8 @@ export default function BuilderIntegrationsPage() {
                     k.is_active ? "bg-[#15803D] text-white" : "bg-[#E5E0D8] text-[#2C2624]/70"
                   }`}
                 >
-                  {k.is_active ? "Active" : "Inactive"}
+                  {k.is_active ? "Active" : k.revoked_at ? "Revoked" : "Inactive"}
                 </span>
-                {k.is_active && k.api_key && (
-                  <button
-                    type="button"
-                    onClick={() => copyText(`api-key-${k.id}`, k.api_key)}
-                    className="border-2 border-[#2C2624] bg-[#FFE1C3] px-2.5 py-1 text-[10px] font-black uppercase shadow-[2px_2px_0px_#2C2624]"
-                  >
-                    {copied === `api-key-${k.id}` ? "Copied" : "Copy"}
-                  </button>
-                )}
                 {k.is_active && (
                   <>
                     <button
@@ -339,15 +565,15 @@ export default function BuilderIntegrationsPage() {
           ))}
         </div>
         <p className="text-[10px] font-bold text-[#2C2624]/60">
-          Keys are stored as a SHA-256 hash for authentication plus an encrypted copy so an active key can be copied
-          again. Revoking or regenerating stops the old key immediately. Keys created before this update can only be
-          copied after regenerating once.
+          Full API keys are shown only once at generation or regeneration. Store the key securely; if it is lost,
+          regenerate a new key. Keys are kept only as a SHA-256 hash for authentication. Revoking or regenerating stops
+          the old key immediately.
         </p>
       </section>
 
       {/* 2. API URL */}
       <section className="space-y-4 border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624]">
-        <h2 className="border-b-2 border-[#2C2624] pb-2 text-base font-black uppercase">2. NanjilBuilds API URL</h2>
+        <h2 className="border-b-2 border-[#2C2624] pb-2 text-base font-black uppercase">2. Connect and Builds API URL</h2>
 
         {apiStatus === "unconfigured" || !apiBaseUrl ? (
           <div className="space-y-2 border-2 border-[#2C2624] bg-[#FEF7EC] p-4">
@@ -362,13 +588,18 @@ export default function BuilderIntegrationsPage() {
           </div>
         ) : (
           <>
+            <p className="mb-3 text-sm leading-6">
+              Use a Bearer key from your server. Send a unique Idempotency-Key (up to 128 characters)
+              for each new requirement. Retry with the same key and payload. Open the RFQ endpoint
+              to retrieve the current line items and purchase order references.
+            </p>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <input
                 type="text"
                 readOnly
                 value={apiBaseUrl}
                 onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="flex-1 border-2 border-[#2C2624] bg-[#FEF7EC] p-2.5 font-mono text-xs font-bold"
+                className="min-w-0 flex-1 border-2 border-[#2C2624] bg-[#FEF7EC] p-2.5 font-mono text-xs font-bold"
               />
               <button
                 type="button"
@@ -417,7 +648,7 @@ export default function BuilderIntegrationsPage() {
         </div>
 
         <p className="text-xs font-bold text-[#2C2624]/80">
-          Your application receives updates from NanjilBuilds at this URL.
+          Your application receives updates from Connect and Builds at this URL.
         </p>
 
         <div>
@@ -426,7 +657,7 @@ export default function BuilderIntegrationsPage() {
             type="url"
             value={webhookUrl}
             onChange={(e) => setWebhookUrl(e.target.value)}
-            placeholder="https://your-app.example/webhooks/nanjilbuilds"
+            placeholder="https://your-app.example/webhooks/connect-and-build"
             className="w-full border-2 border-[#2C2624] p-2.5 font-mono text-xs font-bold"
           />
         </div>
@@ -477,7 +708,7 @@ export default function BuilderIntegrationsPage() {
                 readOnly
                 value={revealedWebhookSecret}
                 onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="flex-1 border-2 border-[#2C2624] bg-white p-2 font-mono text-xs font-bold"
+                className="min-w-0 flex-1 border-2 border-[#2C2624] bg-white p-2 font-mono text-xs font-bold"
               />
               <button
                 type="button"
@@ -488,7 +719,7 @@ export default function BuilderIntegrationsPage() {
               </button>
             </div>
             <p className="text-[10px] font-bold text-[#2C2624]/70">
-              Verify <code>X-Nanjil-Signature</code> over the raw body before parsing each event.
+              Verify <code>X-ConnectAndBuilds-Signature</code> over the raw body before parsing each event.
             </p>
           </div>
         )}
@@ -511,7 +742,7 @@ export default function BuilderIntegrationsPage() {
           <button
             type="button"
             onClick={handleTestEvent}
-            disabled={testing || !webhookUrl}
+            disabled={testing || !webhookEnabled || !data?.webhooks?.[0]?.is_enabled || webhookUrl.trim() !== data.webhooks[0].url}
             className="border-2 border-[#2C2624] bg-[#FFE1C3] px-4 py-2 text-xs font-black uppercase shadow-[2px_2px_0px_#2C2624] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {testing ? "Sending…" : "Send Test Event"}
@@ -523,6 +754,92 @@ export default function BuilderIntegrationsPage() {
             Test event: <span className="font-black uppercase">{String(testResult.status || "unknown")}</span>
             {testResult.http_status ? ` · HTTP ${testResult.http_status}` : ""}
             {testResult.error ? ` · ${testResult.error}` : ""}
+          </div>
+        )}
+      </section>
+
+      {/* 4. WEBHOOK DELIVERY HISTORY */}
+      <section className="space-y-4 border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C2624] pb-2">
+          <h2 className="text-base font-black uppercase">4. Webhook Delivery History</h2>
+          <span className="text-[10px] font-black uppercase text-[#2C2624]/70">
+            Latest {Math.min(deliveries.length, 50)} attempts
+          </span>
+        </div>
+        <p className="text-xs font-bold text-[#2C2624]/80">
+          Shows recent events sent to your callback URL, including HTTP status, last attempt time and safe error details.
+          Failed or retrying deliveries can be retried safely; event IDs stay unchanged so your receiver can ignore duplicates.
+        </p>
+
+        {deliveries.length === 0 ? (
+          <p className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3 text-xs font-bold text-[#2C2624]/80">
+            No webhook deliveries yet. Save your callback URL and send a test event to verify the connection.
+          </p>
+        ) : (
+          <div className="overflow-x-auto border-2 border-[#2C2624]">
+            <table className="min-w-full text-left text-xs">
+              <thead className="bg-[#FEF7EC] text-[10px] font-black uppercase text-[#2C2624]">
+                <tr>
+                  <th className="border-b-2 border-[#2C2624] px-3 py-2">Event</th>
+                  <th className="border-b-2 border-[#2C2624] px-3 py-2">Related Record</th>
+                  <th className="border-b-2 border-[#2C2624] px-3 py-2">Status</th>
+                  <th className="border-b-2 border-[#2C2624] px-3 py-2">HTTP</th>
+                  <th className="border-b-2 border-[#2C2624] px-3 py-2">Attempts</th>
+                  <th className="border-b-2 border-[#2C2624] px-3 py-2">Last Attempt</th>
+                  <th className="border-b-2 border-[#2C2624] px-3 py-2">Details</th>
+                  <th className="border-b-2 border-[#2C2624] px-3 py-2">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {deliveries.map((d: any) => {
+                  const statusLower = String(d.status || "").toLowerCase();
+                  const canRetry = statusLower === "retrying" || statusLower === "failed" || statusLower === "failed_permanent";
+                  const lastAttempt = d.delivered_at || d.updated_at || d.created_at;
+                  return (
+                    <tr key={d.id} className="border-b border-[#2C2624]/20 align-top">
+                      <td className="px-3 py-2 font-mono font-bold text-[#2C2624]">{d.event_type}</td>
+                      <td className="px-3 py-2 font-bold text-[#2C2624]">
+                        <div>{d.entity_type}: {d.entity_id}</div>
+                        <div className="text-[10px] font-mono text-[#2C2624]/60">{d.event_id}</div>
+                      </td>
+                      <td className="px-3 py-2">
+                        <span className={`inline-block border border-[#2C2624] px-1.5 py-0.5 text-[10px] font-black uppercase ${deliveryStatusStyle(d.status)}`}>
+                          {String(d.status || "unknown").replace(/_/g, " ")}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 font-mono font-bold text-[#2C2624]">
+                        {d.last_http_status !== null && d.last_http_status !== undefined ? d.last_http_status : "—"}
+                      </td>
+                      <td className="px-3 py-2 font-mono font-bold text-[#2C2624]">{d.attempt_count ?? 0}</td>
+                      <td className="px-3 py-2 font-bold text-[#2C2624]">{formatTimestamp(lastAttempt)}</td>
+                      <td className="px-3 py-2 max-w-[260px] text-[11px] font-bold text-[#2C2624]">
+                        {d.last_error ? (
+                          <span className="break-words">{d.last_error}</span>
+                        ) : (
+                          <span className="text-[#2C2624]/60">
+                            {d.next_retry_at ? `Next retry: ${formatTimestamp(d.next_retry_at)}` : "No errors"}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        {canRetry ? (
+                          <button
+                            type="button"
+                            onClick={() => handleRetryDelivery(d.id)}
+                            disabled={retryingId === d.id}
+                            className="border-2 border-[#2C2624] bg-white px-2.5 py-1 text-[10px] font-black uppercase hover:bg-[#FEF7EC] disabled:opacity-50"
+                          >
+                            {retryingId === d.id ? "Retrying…" : "Retry"}
+                          </button>
+                        ) : (
+                          <span className="text-[10px] font-bold text-[#2C2624]/60">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
       </section>

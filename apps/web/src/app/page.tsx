@@ -1,6 +1,6 @@
 import Link from "next/link";
 import React from "react";
-import { NanjilBuildsMark } from "@/components/brand/NanjilBuildsLogo";
+import { ConnectAndBuildsMark } from "@/components/brand/ConnectAndBuildsLogo";
 import { getHomepageStatsData } from "@/lib/homepage-data";
 
 export const dynamic = "force-dynamic";
@@ -31,8 +31,8 @@ export default async function HomePage() {
         <div className="grid grid-cols-1 items-center gap-8 border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624] sm:p-10 lg:grid-cols-12 lg:p-12">
           <div className="space-y-6 lg:col-span-7">
             <div className="inline-flex items-center gap-2 border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-1.5 text-[11px] font-black uppercase tracking-wider text-[#2C2624]">
-              <NanjilBuildsMark size={18} />
-              <span>Kanyakumari District B2B Construction Procurement</span>
+              <ConnectAndBuildsMark size={18} />
+              <span>Nationwide B2B Construction Procurement</span>
             </div>
 
             <h1 className="text-4xl font-black uppercase leading-[0.95] tracking-tight text-[#2C2624] sm:text-5xl lg:text-6xl">
@@ -42,9 +42,8 @@ export default async function HomePage() {
             </h1>
 
             <p className="max-w-2xl text-sm font-medium leading-relaxed text-[#2C2624]/80 sm:text-base">
-              One place to manage construction procurement, verified and directory vendors, site
-              services, digital RFQs, and integer-paise quotations across Nagercoil, Marthandam,
-              Thuckalay, and Colachel.
+              One place to manage construction procurement: post material or service requirements,
+              compare supplier quotations, and issue purchase orders — from any town or city across India.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -83,7 +82,7 @@ export default async function HomePage() {
                   {stats.vendorsCount.toLocaleString("en-IN")}
                 </div>
                 <div className="mt-1 text-[11px] font-bold text-white/85">
-                  Vendors across Kanyakumari
+                  Suppliers across India
                 </div>
               </div>
             </Link>
@@ -221,7 +220,7 @@ export default async function HomePage() {
                 n: 2,
                 bg: "bg-[#FFE1C3] text-[#2C2624]",
                 title: "Match & Dispatch RFQ",
-                copy: "Send identity-bound signed RFQ invitations to matched suppliers across Kanyakumari towns.",
+                copy: "Send identity-bound signed RFQ invitations to matched suppliers across Indian towns and cities.",
               },
               {
                 n: 3,

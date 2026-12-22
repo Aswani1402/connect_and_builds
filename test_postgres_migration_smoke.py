@@ -17,12 +17,11 @@ from sqlalchemy import create_engine, text
 
 from test_postgres_migrations_safe import (
     DATABASE_ENV,
+    get_expected_head,
     pin_all_database_urls,
     validate_url,
     verify_actual_target,
 )
-
-EXPECTED_HEAD = "0021_private_upload_objects"
 
 REQUIRED_TABLES = {
     "whatsapp_consents",
@@ -65,12 +64,13 @@ def main() -> None:
     pin_all_database_urls(url)
     verify_actual_target(url, host, port, db_name)
 
+    expected_head = get_expected_head()
     engine = create_engine(url, pool_pre_ping=True)
     try:
         with engine.begin() as conn:
             version = conn.execute(text("select version_num from alembic_version")).scalar()
-            if version != EXPECTED_HEAD:
-                fail(f"alembic head is {version!r}, expected {EXPECTED_HEAD!r}")
+            if version != expected_head:
+                fail(f"alembic head is {version!r}, expected {expected_head!r}")
             print(f"PASS alembic head = {version}")
 
             tables = {

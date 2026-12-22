@@ -10,6 +10,7 @@ from apps.api.src.core import webhooks as wh_mod
 from apps.api.src.main import app
 from packages.db.models import ExternalVendorReference, PurchaseOrder, RFQ, Vendor, WebhookDelivery, WebhookEndpoint
 from packages.db.session import SessionLocal
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -26,14 +27,14 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
     approver_h = _login("approver@kbuilders.in", "Approve@Kbuild2026")
     reg_v = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"vnd_int_{suf}@example.com",
             "password": "VendorPass!2026",
             "full_name": f"Vendor Check {suf}",
             "org_name": f"Vendor Org {suf}",
             "role": "vendor_admin",
             "phone": f"98422{uuid.uuid4().int % 100000:05d}",
-        },
+        }),
     )
     assert reg_v.status_code == 200, reg_v.text
     vendor_h = {"Authorization": f"Bearer {reg_v.json()['access_token']}"}
@@ -80,7 +81,7 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
     wh_resp = client.put(
         "/api/v1/integrations/webhook",
         json={
-            "url": f"https://erp.example.com/webhooks/nanjil/{suf}",
+            "url": f"https://example.com/webhooks/nanjil/{suf}",
             "subscribed_events": ["rfq.created", "quote.received", "rfq.completed"],
             "is_enabled": True,
         },
@@ -106,6 +107,8 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
     assert len(captured_posts) == 1
     sig_hdr = captured_posts[-1]["headers"]["X-Nanjil-Signature"]
     ts_hdr = captured_posts[-1]["headers"]["X-Nanjil-Timestamp"]
+    for suffix in ("Signature", "Timestamp", "Event", "Event-Id"):
+        assert captured_posts[-1]["headers"][f"X-ConnectAndBuilds-{suffix}"] == captured_posts[-1]["headers"][f"X-Nanjil-{suffix}"]
     expected_sig = "sha256=" + hmac.new(
         wh_secret.encode("utf-8"),
         f"{ts_hdr}.".encode("utf-8") + captured_posts[-1]["raw_body"],
@@ -200,6 +203,9 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
             json={
                 "rfq_id": rfq_id,
                 "invite_token": ext_token,
+                "business_name": f"Amal Regular Steel Supplier {suf}",
+                "contact_person": f"Vendor Contact {suf}",
+                "contact_phone": "9842100000",
                 "payment_terms": "30 days",
                 "delivery_timeline": "Within 48 hours",
                 "delivery_paise": 50000,
@@ -290,6 +296,9 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
             json={
                 "rfq_id": rfq_v2_id,
                 "invite_token": v2_token,
+                "business_name": f"Amal Regular Steel Supplier {suf}",
+                "contact_person": f"Vendor Contact {suf}",
+                "contact_phone": "9842100000",
                 "payment_terms": "30 days",
                 "delivery_timeline": "Within 24 hours",
                 "delivery_paise": 40000,
@@ -351,7 +360,7 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
 
 
 def test_inbound_requirement_comparison_window_default_and_override():
-    """Default 30-minute quotation window, per-RFQ override, and revision inheritance."""
+    """Explicit 30-minute quotation window, per-RFQ override, and revision inheritance."""
     from datetime import datetime, timedelta, timezone
 
     from packages.db.models import WebhookScheduledJob
@@ -382,11 +391,27 @@ def test_inbound_requirement_comparison_window_default_and_override():
     assert resp.status_code == 200, resp.text
     default_rfq_id = resp.json()["rfq_id"]
 
+    def check_window(response, minutes):
+        data = response.json()
+        start = datetime.fromisoformat(data["collection_started_at"])
+        end = datetime.fromisoformat(data["collection_deadline"])
+        assert start.tzinfo and end.tzinfo and end - start == timedelta(minutes=minutes)
+        assert data["collection_deadline"] == data["collection_original_deadline"]
+        detail = client.get(f"/api/v1/integrations/rfqs/{data['rfq_id']}", headers=auth)
+        assert detail.status_code == 200
+        for field in ("collection_started_at", "collection_deadline", "collection_original_deadline"):
+            assert detail.json()[field] == data[field]
+
+    check_window(resp, 30)
+    replay = client.post("/api/v1/integrations/requirements", json=base_body, headers=auth)
+    assert replay.json()["collection_deadline"] == resp.json()["collection_deadline"]
+
     override_body = dict(base_body, builder_reference=f"WIN-{suf}-OVR", comparison_window_minutes=45)
     override_auth = {"Authorization": f"Bearer {api_key}", "Idempotency-Key": f"win-{suf}-override"}
     resp2 = client.post("/api/v1/integrations/requirements", json=override_body, headers=override_auth)
     assert resp2.status_code == 200, resp2.text
     override_rfq_id = resp2.json()["rfq_id"]
+    check_window(resp2, 45)
 
     db = SessionLocal()
     try:
@@ -399,6 +424,7 @@ def test_inbound_requirement_comparison_window_default_and_override():
             .first()
         )
         assert default_job is not None
+        assert default_job.scheduled_for == default_rfq.collection_deadline
         due = default_job.scheduled_for
         if due.tzinfo is None:
             due = due.replace(tzinfo=timezone.utc)
@@ -412,6 +438,7 @@ def test_inbound_requirement_comparison_window_default_and_override():
             .first()
         )
         assert override_job is not None
+        assert override_job.scheduled_for == override_rfq.collection_deadline
         due2 = override_job.scheduled_for
         if due2.tzinfo is None:
             due2 = due2.replace(tzinfo=timezone.utc)
@@ -427,6 +454,7 @@ def test_inbound_requirement_comparison_window_default_and_override():
     )
     assert revise.status_code == 200, revise.text
     revised_rfq_id = revise.json()["rfq_id"]
+    check_window(revise, 0)
     assert revise.json()["revision"] == 2
 
     db = SessionLocal()

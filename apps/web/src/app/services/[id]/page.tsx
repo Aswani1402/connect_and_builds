@@ -129,7 +129,7 @@ export default function ServiceDetailPage() {
             </div>
             <div className="p-4 border-3 border-[#2C2624] shadow-[4px_4px_0px_#2C2624]">
               <span className="text-xs font-black uppercase text-[#2C2624]/60 block">Coverage</span>
-              <div className="text-base font-black uppercase mt-1">Kanyakumari District</div>
+              <div className="text-base font-black uppercase mt-1">Pan-India Network</div>
             </div>
             <div className="p-4 border-3 border-[#2C2624] shadow-[4px_4px_0px_#2C2624]">
               <span className="text-xs font-black uppercase text-[#2C2624]/60 block">Direct Mapped Providers</span>
@@ -146,7 +146,7 @@ export default function ServiceDetailPage() {
 
           <div className="pt-4 border-t-3 border-[#2C2624] flex flex-col sm:flex-row justify-between items-center gap-4">
             <p className="text-xs font-black uppercase text-[#2C2624]/70">
-              Ready to collect rates from Kanyakumari contractors &amp; fleets?
+              Ready to collect rates from service providers?
             </p>
             <div className="flex flex-wrap gap-3 w-full sm:w-auto justify-end">
               <button

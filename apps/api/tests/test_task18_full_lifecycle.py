@@ -19,6 +19,7 @@ import uuid
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 
 from fastapi.testclient import TestClient
+from apps.api.tests.security_test_helpers import registration_payload
 from apps.api.src.main import app
 from packages.db.session import SessionLocal
 from packages.db.models import (
@@ -42,7 +43,7 @@ def _register_vendor(name: str, phone: str, admin_headers: dict):
     suf = uuid.uuid4().hex[:8]
     reg = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"t18v_{suf}@example.com",
             "password": "VendorPass@2026",
             "full_name": f"{name} Rep",
@@ -52,7 +53,7 @@ def _register_vendor(name: str, phone: str, admin_headers: dict):
             "pincode": "629001",
             "address": "Main Market, Nagercoil",
             "org_type": "vendor",
-        },
+        }),
     ).json()
     vh = {"Authorization": f"Bearer {reg['access_token']}"}
     # Approve the vendor verification via admin so they become verified.
@@ -86,7 +87,7 @@ def test_task18_full_procurement_lifecycle_with_db_readback():
     # ---- Step 1: register builder + login ----
     b = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"t18b_{suf}@example.com",
             "password": "BuilderPass@2026",
             "full_name": "Task18 Builder",
@@ -96,7 +97,7 @@ def test_task18_full_procurement_lifecycle_with_db_readback():
             "pincode": "629001",
             "address": "Vadasery Site",
             "org_type": "builder",
-        },
+        }),
     ).json()
     b_h = {"Authorization": f"Bearer {b['access_token']}"}
 

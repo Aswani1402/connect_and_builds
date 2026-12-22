@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from apps.api.src.main import app
 from apps.api.src.core.units import convert_quantity, normalize_unit, units_compatible
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -174,7 +175,7 @@ def test_vendor_service_listing_lifecycle_and_catalogue():
 
     reg = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"svc_vendor_{uuid.uuid4().hex[:8]}@example.com",
             "password": "VendorPass@2026",
             "full_name": "Service Vendor Manager",
@@ -184,7 +185,7 @@ def test_vendor_service_listing_lifecycle_and_catalogue():
             "pincode": "629001",
             "address": "1 Service Road",
             "org_type": "vendor",
-        },
+        }),
     )
     assert reg.status_code == 200, reg.text
     vendor_h = {"Authorization": f"Bearer {reg.json()['access_token']}"}
@@ -231,3 +232,29 @@ def test_vendor_service_listing_lifecycle_and_catalogue():
     assert again.status_code == 200
     assert again.json()["id"] == body["id"]
     assert again.json()["is_active"] is True
+
+
+def test_admin_material_requires_matching_subcategory_and_rejects_duplicate():
+    from packages.db.session import get_db
+    from packages.db.models import Category, Subcategory
+    import uuid
+    session_gen = app.dependency_overrides[get_db]()
+    try:
+        db = next(session_gen)
+        sub = db.query(Subcategory).first()
+        assert sub
+        other = db.query(Category).filter(Category.id != sub.category_id).first()
+        assert other
+        category_id, subcategory_id, wrong_id = sub.category_id, sub.id, other.id
+    finally:
+        session_gen.close()
+    admin_h = _admin_headers()
+    body = {"name": "Admin test material " + uuid.uuid4().hex, "category_id": category_id, "unit": "Bag", "spec": "Test only"}
+    assert client.post("/api/v1/admin/materials", headers=admin_h, json=body).status_code == 422
+    bad = client.post("/api/v1/admin/materials", headers=admin_h, json={**body, "category_id": wrong_id, "subcategory_id": subcategory_id})
+    assert bad.status_code == 400
+    good = client.post("/api/v1/admin/materials", headers=admin_h, json={**body, "subcategory_id": subcategory_id})
+    assert good.status_code == 200, good.text
+    assert good.json()["subcategory_id"] == subcategory_id
+    duplicate = client.post("/api/v1/admin/materials", headers=admin_h, json={**body, "subcategory_id": subcategory_id})
+    assert duplicate.status_code == 409

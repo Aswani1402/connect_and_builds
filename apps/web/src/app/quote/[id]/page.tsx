@@ -17,10 +17,22 @@ interface LineQuoteInput {
   duration_text?: string | null;
   capacity_or_workers?: string | null;
   spec_notes?: string | null;
-  unit_price_inr: number;
+  unit_price_inr: string;
   tax_rate_bps: number;
   remarks: string;
   prefill_source_quote?: string | null;
+}
+
+function paise(input: string) {
+  if (!input) return 0;
+  if (!/^\d+(?:\.\d{0,2})?$/.test(input)) return NaN;
+  const [rupees, fraction = ""] = input.split(".");
+  const amount = Number(rupees + fraction.padEnd(2, "0"));
+  return Number.isSafeInteger(amount) ? amount : NaN;
+}
+
+function gst(base: number, bps: number) {
+  return Number.isSafeInteger(base) ? Number(BigInt(base) * BigInt(bps) / BigInt(10000)) : NaN;
 }
 
 export default function PublicVendorQuoteFormPage() {
@@ -32,12 +44,17 @@ export default function PublicVendorQuoteFormPage() {
   const [formInfo, setFormInfo] = useState<any>(null);
   const [inviteToken, setInviteToken] = useState<string>("");
   const [invitedVendor, setInvitedVendor] = useState<any>(null);
+  const [businessName, setBusinessName] = useState<string>("");
+  const [contactPersonName, setContactPersonName] = useState<string>("");
+  const [phone, setPhone] = useState<string>("");
   const [canSubmit, setCanSubmit] = useState<boolean>(false);
   const [submissionMode, setSubmissionMode] = useState<"signed_link" | "authenticated_vendor" | "eligible_vendor" | "read_only">("read_only");
 
   // Rate inputs
   const [lineItems, setLineItems] = useState<LineQuoteInput[]>([]);
-  const [deliveryINR, setDeliveryINR] = useState<number>(0);
+  const [deliveryINR, setDeliveryINR] = useState("0");
+  const [other, setOther] = useState("0");
+  const [availability, setAvailability] = useState("");
   const [deliveryTimeline, setDeliveryTimeline] = useState<string>("Within 48 hours");
   const [paymentTerms, setPaymentTerms] = useState<string>("Immediate on delivery");
   const [validUntil, setValidUntil] = useState<string>("");
@@ -45,6 +62,8 @@ export default function PublicVendorQuoteFormPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [reviewStep, setReviewStep] = useState(false);
   const [submittedQuote, setSubmittedQuote] = useState<any>(null);
 
   useEffect(() => {
@@ -76,17 +95,17 @@ export default function PublicVendorQuoteFormPage() {
           rfq_line_item_id: it.rfq_line_item_id,
           requirement_line_item_id: it.requirement_line_item_id,
           material_name: it.material_name,
-          brand: "",
+          brand: it.prefill_brand || "",
           subcategory_name: it.subcategory_name || "General",
           requirement_kind: it.requirement_kind || "material",
           duration_text: it.duration_text || null,
           capacity_or_workers: it.capacity_or_workers || null,
           quantity: Number(it.quantity) || 1,
           unit: it.unit || "Unit",
-          spec_notes: it.spec_notes || null,
-          unit_price_inr: it.prefill_unit_price_inr ? Number(it.prefill_unit_price_inr) : 0,
-          tax_rate_bps: it.prefill_tax_rate_bps ? Number(it.prefill_tax_rate_bps) : 1800,
-          remarks: "",
+          spec_notes: [it.selected_product_label, it.selected_variant_label, it.spec_notes].filter(Boolean).join(" · "),
+          unit_price_inr: it.prefill_unit_price_inr ? String(it.prefill_unit_price_inr) : "",
+          tax_rate_bps: it.prefill_tax_rate_bps != null ? Number(it.prefill_tax_rate_bps) : 1800,
+          remarks: it.prefill_remarks || "",
           prefill_source_quote: it.prefill_source_quote || null,
         }));
         setLineItems(items);
@@ -95,16 +114,27 @@ export default function PublicVendorQuoteFormPage() {
           setPaymentTerms(res.last_payment_terms);
         }
         if (typeof res.last_delivery_inr === "number" && res.last_delivery_inr > 0) {
-          setDeliveryINR(res.last_delivery_inr);
+          setDeliveryINR(String(res.last_delivery_inr));
         }
 
         // Default validity +15 days
         const d = new Date();
         d.setDate(d.getDate() + 15);
-        setValidUntil(d.toISOString().split("T")[0]);
+        setValidUntil(res.last_valid_until?.slice(0,10) || d.toISOString().split("T")[0]);
+        setOther(String((res.last_other_charges || 0) / 100));
+        setAvailability(res.last_delivery_terms || "");
+        setNotes(res.last_notes || "");
+        if (res.last_delivery_timeline) setDeliveryTimeline(res.last_delivery_timeline);
 
         if (res.invited_vendor && res.invited_vendor.id) {
           setInvitedVendor(res.invited_vendor);
+          if (res.invited_vendor.vendor_source === "external") {
+            setBusinessName(res.invited_vendor.name || "");
+            const cp = String(res.invited_vendor.contact_person || "").trim();
+            setContactPersonName(cp && cp !== String(res.invited_vendor.name || "").trim() ? cp : "");
+            const ph = String(res.invited_vendor.phone || "").trim();
+            setPhone(ph && ph.replace(/\D/g, "") !== "0000000000" ? ph : "");
+          }
         } else {
           setInvitedVendor(null);
         }
@@ -118,18 +148,74 @@ export default function PublicVendorQuoteFormPage() {
   }, [formId]);
 
   const subtotalPaise = lineItems.reduce(
-    (sum, it) => sum + Math.round((Number(it.unit_price_inr) || 0) * 100) * it.quantity,
+    (sum, it) => sum + paise(it.unit_price_inr) * it.quantity,
     0
   );
   const taxPaise = lineItems.reduce((sum, it) => {
-    const lineSub = Math.round((Number(it.unit_price_inr) || 0) * 100) * it.quantity;
-    return sum + Math.floor((lineSub * it.tax_rate_bps) / 10000);
+    const lineSub = paise(it.unit_price_inr) * it.quantity;
+    return sum + gst(lineSub, it.tax_rate_bps);
   }, 0);
-  const deliveryPaise = Math.round((Number(deliveryINR) || 0) * 100);
-  const grandTotalPaise = subtotalPaise + taxPaise + deliveryPaise;
+  const deliveryPaise = paise(deliveryINR);
+  const grandTotalPaise = subtotalPaise + taxPaise + deliveryPaise + paise(other);
 
   const formatInr = (paise: number) =>
     `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  const todayInputValue = () => {
+    const d = new Date();
+    const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 10);
+  };
+
+  const clearFieldError = (key: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const validateQuoteForm = (): Record<string, string> => {
+    const errs: Record<string, string> = {};
+    const isExternalSupplier = invitedVendor?.vendor_source === "external";
+
+    if (!canSubmit || !invitedVendor?.id) {
+      setSubmitError("A valid supplier-specific signed link or vendor sign-in is required to submit a quotation.");
+      return errs;
+    }
+
+    if (isExternalSupplier) {
+      if (!businessName.trim()) errs.businessName = "Business or shop name is required.";
+      if (!contactPersonName.trim()) errs.contactPersonName = "Contact person name is required.";
+      const cleanedPhone = phone.trim();
+      const digits = cleanedPhone.replace(/\D/g, "");
+      if (!cleanedPhone) {
+        errs.phone = "Phone number is required.";
+      } else if (!/^\+?[0-9][0-9\s\-]{5,18}$/.test(cleanedPhone) || digits.length < 7 || digits.length > 15) {
+        errs.phone = "Enter a valid phone number with 7 to 15 digits.";
+      }
+    }
+
+    lineItems.forEach((it, idx) => {
+      const rate = paise(it.unit_price_inr);
+      if (!Number.isFinite(rate) || rate <= 0) {
+        errs[`item_${idx}_rate`] = `Enter a unit rate greater than ₹0 for ${it.material_name}.`;
+      }
+    });
+
+    if (!deliveryTimeline.trim()) {
+      errs.deliveryTimeline = "Delivery timeline or lead time is required.";
+    }
+    if (!Number.isSafeInteger(grandTotalPaise)) {
+      errs.deliveryINR = "Check all amounts. Use non-negative values with at most two decimal places.";
+    }
+    if (validUntil && validUntil < todayInputValue()) {
+      errs.validUntil = "Quote validity date cannot be in the past.";
+    }
+
+    return errs;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -139,33 +225,42 @@ export default function PublicVendorQuoteFormPage() {
       setSubmitError("A valid supplier-specific signed link or vendor sign-in is required to submit a quotation.");
       return;
     }
-    if (lineItems.some((it) => !it.unit_price_inr || it.unit_price_inr <= 0)) {
-      setSubmitError("Please enter a valid unit rate (₹) greater than 0 for every material item.");
+
+    const errs = validateQuoteForm();
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      setReviewStep(false);
+      setSubmitError("Please fix the highlighted fields before reviewing your quotation.");
+      return;
+    }
+    setFieldErrors({});
+
+    if (!reviewStep) {
+      setReviewStep(true);
       return;
     }
 
+    const isExternalSupplier = invitedVendor.vendor_source === "external";
+
     setSubmitting(true);
     try {
-      const itemNotes = lineItems
-        .filter((it) => it.remarks.trim())
-        .map((it) => `${it.material_name}: ${it.remarks.trim()}`)
-        .join("; ");
-      const combinedNotes = [notes.trim(), itemNotes].filter(Boolean).join(" | ");
-
       const payload: any = {
         rfq_id: formInfo.rfq_id,
         valid_until: validUntil || null,
         payment_terms: paymentTerms.trim() || "30 days net",
         delivery_timeline: deliveryTimeline.trim() || null,
         delivery_paise: deliveryPaise,
-        notes: combinedNotes || null,
+        notes: notes.trim() || null,
+        delivery_terms: availability.trim() || null,
+        other_charges_paise: paise(other),
         items: lineItems.map((it) => ({
           requirement_line_item_id: it.requirement_line_item_id,
           material_name: it.material_name,
           brand: it.brand.trim() || null,
+          remarks: it.remarks.trim() || null,
           quantity: it.quantity,
           unit: it.unit,
-          unit_price_paise: Math.round((Number(it.unit_price_inr) || 0) * 100),
+          unit_price_paise: paise(it.unit_price_inr),
           tax_rate_bps: it.tax_rate_bps,
           tax_source: "vendor_declared",
           tax_notes: `GST ${it.tax_rate_bps / 100}%`,
@@ -175,6 +270,11 @@ export default function PublicVendorQuoteFormPage() {
       if (inviteToken) {
         payload.invite_token = inviteToken;
         payload.vendor_id = invitedVendor.id;
+      }
+      if (isExternalSupplier) {
+        payload.business_name = businessName.trim();
+        payload.contact_person = contactPersonName.trim();
+        payload.phone = phone.trim();
       }
 
       const authToken =
@@ -214,7 +314,7 @@ export default function PublicVendorQuoteFormPage() {
             href="/"
             className="inline-block px-5 py-2.5 bg-[#B94D24] text-white font-black text-xs uppercase border-2 border-[#2C2624]"
           >
-            Go to NanjilBuilds Home
+            Go to Home
           </Link>
         </div>
       </div>
@@ -222,14 +322,25 @@ export default function PublicVendorQuoteFormPage() {
   }
 
   if (submittedQuote) {
+    const submissionOutcome = submittedQuote.submission_outcome || "created";
+    const isUnchanged = submissionOutcome === "unchanged";
+    const isRevision = submissionOutcome === "revised";
     return (
       <div className="max-w-2xl mx-auto px-4 py-14">
-        <div className="bg-white border-4 border-[#2C2624] p-8 shadow-[4px_4px_0px_#2C2624] space-y-6">
+        <div className="bg-white border-4 border-[#2C2624] p-8 shadow-[4px_4px_0px_#2C2624] space-y-6" aria-live="polite">
           <div className="inline-block bg-[#FFE1C3] text-[#2C2624] font-black uppercase text-xs px-3 py-1 border-2 border-[#2C2624]">
-            ✓ QUOTATION SUBMITTED SUCCESSFULLY
+            {isUnchanged
+              ? "✓ NO CHANGES DETECTED — QUOTATION UNCHANGED"
+              : isRevision
+              ? "✓ REVISED QUOTATION SUBMITTED SUCCESSFULLY"
+              : "✓ QUOTATION SUBMITTED SUCCESSFULLY"}
           </div>
           <h1 className="text-2xl sm:text-3xl font-black uppercase text-[#2C2624]">
-            Thank You! Your Quote Is Recorded
+            {isUnchanged
+              ? "No Changes — Your Existing Quote Stays Active"
+              : isRevision
+              ? "Thank You! Your Revised Quote Is Recorded"
+              : "Thank You! Your Quote Is Recorded"}
           </h1>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
@@ -244,24 +355,60 @@ export default function PublicVendorQuoteFormPage() {
                 {submittedQuote.total_inr}
               </span>
             </div>
+            <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
+              <span className="font-bold text-[#2C2624] uppercase block">Submission Outcome</span>
+              <span className="font-mono font-black text-base text-[#2C2624] uppercase">
+                {submissionOutcome}
+              </span>
+            </div>
+            <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
+              <span className="font-bold text-[#2C2624] uppercase block">Revision Number</span>
+              <span className="font-mono font-black text-base text-[#2C2624]">
+                #{submittedQuote.revision_number || (isRevision ? 2 : 1)}
+              </span>
+            </div>
           </div>
           <p className="text-xs font-bold text-[#2C2624]">
-            Your quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}) is now visible to the builder in Purchase Management for comparison and Purchase Order issuance.
+            {isUnchanged ? (
+              <>
+                These values are identical to your active quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}). No duplicate quotation or revision was created, and your existing quotation remains active for builder comparison.
+              </>
+            ) : isRevision ? (
+              <>
+                Your revised quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}) is now the latest submission visible to the builder. Earlier revisions remain preserved in quotation history.
+              </>
+            ) : (
+              <>
+                Your quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}) is now visible to the builder in Purchase Management for comparison and Purchase Order issuance.
+              </>
+            )}
           </p>
           <div className="pt-2 flex flex-wrap gap-3">
             <button
               type="button"
-              onClick={() => setSubmittedQuote(null)}
+              onClick={() => {
+                setSubmittedQuote(null);
+                setReviewStep(false);
+              }}
               className="px-4 py-2 bg-white text-[#2C2624] font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#FEF7EC]"
             >
-              Submit Another Rate / Revise
+              {isUnchanged ? "Edit Values & Resubmit" : "Submit Revised Quotation"}
             </button>
-            <Link
-              href="/purchase-management"
-              className="px-4 py-2 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624]"
-            >
-              View in Purchase Management
-            </Link>
+            {submissionMode === "signed_link" ? (
+              <Link
+                href="/"
+                className="px-4 py-2 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624]"
+              >
+                Go to Home
+              </Link>
+            ) : (
+              <Link
+                href="/portal/vendor"
+                className="px-4 py-2 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624]"
+              >
+                View My Submitted Quotations
+              </Link>
+            )}
           </div>
         </div>
       </div>
@@ -293,9 +440,20 @@ export default function PublicVendorQuoteFormPage() {
               {formInfo.project_name ? ` • Project: ${formInfo.project_name}` : ""}
               {formInfo.project_code ? ` (${formInfo.project_code})` : ""}
             </p>
+            <p className="text-[11px] font-bold text-[#2C2624]/80 mt-1">
+              Quotation reference will be generated after submission. Fields marked * are mandatory. * Required field
+            </p>
           </div>
         </div>
 
+        {!!formInfo.revisions?.length && <section className="space-y-2 border-2 border-[#2C2624] bg-white p-4 text-xs">
+          <h2 className="font-black uppercase">Your quotation history</h2>
+          {formInfo.revisions.map((row:any)=><div key={row.quote_number} className="flex flex-wrap justify-between gap-2">
+            <strong>Revision {row.revision_number} · {row.quote_number}</strong>
+            <span>{new Date(row.created_at).toLocaleString()}</span>
+            <span>{formatInr(row.total_paise)}</span>
+          </div>)}
+        </section>}
         {/* Delivery Metadata */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
           <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
@@ -303,11 +461,17 @@ export default function PublicVendorQuoteFormPage() {
             <span className="font-bold text-[#2C2624] mt-1 block">📍 {formInfo.delivery_address}</span>
           </div>
           <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
-            <span className="font-black uppercase text-[#2C2624] block">Required Schedule / Instructions</span>
+            <span className="font-black uppercase text-[#2C2624] block">Required Delivery Date</span>
             <span className="font-bold text-[#2C2624] mt-1 block">
-              Deadline: {formInfo.submission_deadline ? String(formInfo.submission_deadline).split("T")[0] : "Open"}
+              📅 {formInfo.delivery_date ? String(formInfo.delivery_date).split("T")[0] : "As mutually agreed"}
             </span>
-            <span className="text-[11px] text-[#2C2624] block mt-0.5">{formInfo.instructions}</span>
+            <span className="font-black uppercase text-[#2C2624] block mt-2">Quotation Closing Date</span>
+            <span className="font-bold text-[#2C2624] mt-0.5 block">
+              {formInfo.collection_deadline && Date.parse(formInfo.collection_deadline) > Date.parse(formInfo.collection_started_at)
+                ? new Date(formInfo.collection_deadline).toLocaleString() : "Open"}
+              {formInfo.submission_deadline && " · Submit by " + String(formInfo.submission_deadline).slice(0,10)}
+            </span>
+            <span className="text-[11px] text-[#2C2624] block mt-1">{formInfo.instructions}</span>
           </div>
         </div>
 
@@ -318,19 +482,107 @@ export default function PublicVendorQuoteFormPage() {
         )}
 
         {submitError && (
-          <div className="p-3 bg-[#B94D24] border-3 border-[#2C2624] text-xs font-black uppercase text-[#7D301A]">
+          <div role="alert" className="p-3 bg-[#B94D24] border-3 border-[#2C2624] text-xs font-black uppercase text-white">
             ⚠️ {submitError}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-6">
+          {reviewStep ? (
+            <div className="border-3 border-[#2C2624] p-4 bg-[#FEF7EC] space-y-4">
+              <div className="border-b-2 border-[#2C2624] pb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-black uppercase tracking-wider">Review Your Quotation</span>
+                <span className="text-[10px] font-black uppercase bg-[#2C2624] text-white px-2 py-0.5">
+                  Step 2 of 2
+                </span>
+              </div>
+              <p className="text-xs font-bold text-[#2C2624]">
+                Please check all details below. Use &ldquo;Edit Quotation&rdquo; to change any value. Your quotation is submitted only when you tap &ldquo;Confirm &amp; Submit Quotation&rdquo;.
+              </p>
+
+              <div className="border-2 border-[#2C2624] bg-white p-3 space-y-1 text-xs">
+                <div className="text-[11px] font-black uppercase text-[#2C2624]">Supplier Details</div>
+                {invitedVendor?.vendor_source === "external" ? (
+                  <>
+                    <div><span className="font-bold">Business / Shop:</span> {businessName.trim()}</div>
+                    <div><span className="font-bold">Contact Person:</span> {contactPersonName.trim()}</div>
+                    <div><span className="font-bold">Phone:</span> {phone.trim()}</div>
+                  </>
+                ) : (
+                  <>
+                    <div><span className="font-bold">Supplier:</span> {invitedVendor?.name}</div>
+                    <div><span className="font-bold">Contact:</span> {invitedVendor?.contact_person || invitedVendor?.name} • {invitedVendor?.phone}</div>
+                  </>
+                )}
+              </div>
+
+              <div className="border-2 border-[#2C2624] bg-white overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#2C2624] text-white uppercase text-[10px]">
+                    <tr>
+                      <th className="p-2">Item</th>
+                      <th className="p-2">Qty</th>
+                      <th className="p-2">Rate (₹, GST excl.)</th>
+                      <th className="p-2">GST</th>
+                      <th className="p-2">Line Total (incl. GST)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lineItems.map((item, idx) => {
+                      const lineSub = paise(item.unit_price_inr) * item.quantity;
+                      const lineTax = gst(lineSub, item.tax_rate_bps);
+                      return (
+                        <tr key={idx} className="border-t border-[#2C2624]/30 font-bold">
+                          <td className="p-2">
+                            {item.material_name}
+                            {item.brand.trim() ? ` (${item.brand.trim()})` : ""}
+                            {item.remarks.trim() ? ` — ${item.remarks.trim()}` : ""}
+                          </td>
+                          <td className="p-2 font-mono">{item.quantity} {item.unit}</td>
+                          <td className="p-2 font-mono">{formatInr(paise(item.unit_price_inr))}</td>
+                          <td className="p-2 font-mono">{item.tax_rate_bps / 100}% ({formatInr(lineTax)})</td>
+                          <td className="p-2 font-mono">{formatInr(lineSub + lineTax)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="border-2 border-[#2C2624] bg-white p-3 space-y-1">
+                  <div>Availability / delivery terms · {availability || "Not specified"}</div>
+                  <div>Additional charges · {formatInr(paise(other))}</div>
+                  <div><span className="font-bold">Delivery Timeline:</span> {deliveryTimeline.trim()}</div>
+                  <div><span className="font-bold">Payment Terms:</span> {paymentTerms.trim() || "30 days net"}</div>
+                  <div><span className="font-bold">Quote Valid Until:</span> {validUntil || "Not specified"}</div>
+                </div>
+                <div className="border-2 border-[#2C2624] bg-white p-3 space-y-1">
+                  <div><span className="font-bold">Delivery Charges (as quoted):</span> {formatInr(deliveryPaise)}</div>
+                  <div><span className="font-bold">Additional Notes:</span> {notes.trim() || "None"}</div>
+                </div>
+              </div>
+
+              <div className="bg-[#2C2624] text-white p-3 text-xs space-y-1">
+                <div>Subtotal (before GST): <span className="font-mono font-black">{formatInr(subtotalPaise)}</span></div>
+                <div>GST: <span className="font-mono font-black">{formatInr(taxPaise)}</span></div>
+                <div>Delivery Charges: <span className="font-mono font-black">{formatInr(deliveryPaise)}</span></div>
+                <div className="text-base font-mono font-black text-[#FFE1C3]">
+                  Grand Total (GST-inclusive, delivery included): {formatInr(grandTotalPaise)}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
           {/* 1. Vendor Details */}
           <div className="border-3 border-[#2C2624] p-4 bg-white space-y-4">
             <div className="flex flex-wrap justify-between items-center gap-2 border-b-2 border-[#2C2624] pb-2">
               <span className="text-xs font-black uppercase tracking-wider">1. Supplier / Vendor Identity</span>
               {canSubmit && invitedVendor ? (
                 <span className="bg-[#FFE1C3] text-[#2C2624] font-black text-[10px] uppercase px-2.5 py-1 border-2 border-[#2C2624]">
-                  {submissionMode === "signed_link"
+                  {invitedVendor.vendor_source === "external"
+                    ? "🔓 EXTERNAL SUPPLIER LINK"
+                    : submissionMode === "signed_link"
                     ? "🔒 VERIFIED INVITED SUPPLIER LINK"
                     : "✓ AUTHENTICATED VENDOR ACCOUNT"}
                 </span>
@@ -342,19 +594,99 @@ export default function PublicVendorQuoteFormPage() {
             </div>
 
             {canSubmit && invitedVendor ? (
-              <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                <div>
-                  <div className="font-black uppercase text-[#2C2624] text-sm">
-                    {invitedVendor.name} {invitedVendor.is_verified ? "✓" : ""}
+              invitedVendor.vendor_source === "external" ? (
+                <div className="space-y-3">
+                  <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] text-xs font-bold text-[#2C2624]">
+                    You are submitting as an external / connected supplier. No Connect and Builds sign-in is needed — just confirm your business name, contact person and phone number. The builder will see these details with your quotation.
                   </div>
-                  <div className="font-bold text-[#2C2624] mt-0.5">
-                    Contact: {invitedVendor.contact_person || invitedVendor.name} &bull; Phone: {invitedVendor.phone} &bull; Town: {invitedVendor.town}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label htmlFor="business-name" className="block text-xs font-black uppercase mb-1">
+                        Business / Shop Name *
+                      </label>
+                      <input
+                        id="business-name"
+                        type="text"
+                        aria-required="true"
+                        aria-invalid={Boolean(fieldErrors.businessName)}
+                        maxLength={255}
+                        value={businessName}
+                        onChange={(e) => {
+                          setBusinessName(e.target.value);
+                          clearFieldError("businessName");
+                        }}
+                        placeholder="e.g. Sri Balaji Traders"
+                        className={`w-full bg-white border-3 p-2.5 font-bold text-xs text-[#2C2624] ${fieldErrors.businessName ? "border-[#B94D24]" : "border-[#2C2624]"}`}
+                      />
+                      {fieldErrors.businessName && (
+                        <p className="text-[11px] font-bold text-[#B94D24] mt-1">{fieldErrors.businessName}</p>
+                      )}
+                    </div>
+                    <div>
+                      <label htmlFor="contact-person" className="block text-xs font-black uppercase mb-1">
+                        Contact Person Name *
+                      </label>
+                      <input
+                        id="contact-person"
+                        type="text"
+                        aria-required="true"
+                        aria-invalid={Boolean(fieldErrors.contactPersonName)}
+                        maxLength={255}
+                        value={contactPersonName}
+                        onChange={(e) => {
+                          setContactPersonName(e.target.value);
+                          clearFieldError("contactPersonName");
+                        }}
+                        placeholder="Your full name"
+                        className={`w-full bg-white border-3 p-2.5 font-bold text-xs text-[#2C2624] ${fieldErrors.contactPersonName ? "border-[#B94D24]" : "border-[#2C2624]"}`}
+                      />
+                      {fieldErrors.contactPersonName && (
+                        <p className="text-[11px] font-bold text-[#B94D24] mt-1">{fieldErrors.contactPersonName}</p>
+                      )}
+                    </div>
+                    <div>
+                      <label htmlFor="contact-phone" className="block text-xs font-black uppercase mb-1">
+                        Phone Number *
+                      </label>
+                      <input
+                        id="contact-phone"
+                        type="tel"
+                        inputMode="tel"
+                        aria-required="true"
+                        aria-invalid={Boolean(fieldErrors.phone)}
+                        maxLength={50}
+                        value={phone}
+                        onChange={(e) => {
+                          setPhone(e.target.value);
+                          clearFieldError("phone");
+                        }}
+                        placeholder="e.g. 98421 00001"
+                        className={`w-full bg-white border-3 p-2.5 font-bold text-xs text-[#2C2624] ${fieldErrors.phone ? "border-[#B94D24]" : "border-[#2C2624]"}`}
+                      />
+                      {fieldErrors.phone && (
+                        <p className="text-[11px] font-bold text-[#B94D24] mt-1">{fieldErrors.phone}</p>
+                      )}
+                    </div>
                   </div>
                 </div>
-                <span className="font-mono text-[10px] font-black bg-white border border-[#2C2624] px-2 py-1">
-                  ID: {invitedVendor.id}
-                </span>
-              </div>
+              ) : (
+                <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div className="font-black uppercase text-[#2C2624] text-sm">
+                      {invitedVendor.name} {invitedVendor.is_verified ? "✓" : ""}
+                    </div>
+                    <div className="font-bold text-[#2C2624] mt-0.5">
+                      Contact: {invitedVendor.contact_person || invitedVendor.name} &bull; Phone: {invitedVendor.phone} &bull; Town: {invitedVendor.town}
+                    </div>
+                    <div className="text-[10px] font-bold uppercase text-[#2C2624] mt-1">
+                      Registered Connect and Builds supplier — identity verified by invitation
+                    </div>
+                  </div>
+                  <span className="font-mono text-[10px] font-black bg-white border border-[#2C2624] px-2 py-1">
+                    ID: {invitedVendor.id}
+                  </span>
+                </div>
+              )
             ) : (
               <div className="p-4 bg-[#FFE1C3] border-2 border-[#2C2624] space-y-2 text-xs">
                 <p className="font-black uppercase text-[#2C2624]">
@@ -366,7 +698,7 @@ export default function PublicVendorQuoteFormPage() {
                 </p>
                 <div className="pt-1">
                   <Link
-                    href="/login"
+                    href={`/auth?role=vendor&mode=login&next=${encodeURIComponent(`/quote/${formId}${inviteToken ? `?t=${encodeURIComponent(inviteToken)}` : ""}`)}`}
                     className="inline-block px-4 py-1.5 bg-[#2C2624] text-white font-black uppercase text-[10px] border-2 border-[#2C2624]"
                   >
                     Vendor Sign In →
@@ -386,8 +718,8 @@ export default function PublicVendorQuoteFormPage() {
 
             <div className="space-y-4">
               {lineItems.map((item, idx) => {
-                const lineSubPaise = Math.round((Number(item.unit_price_inr) || 0) * 100) * item.quantity;
-                const lineTaxPaise = Math.floor((lineSubPaise * item.tax_rate_bps) / 10000);
+                const lineSubPaise = paise(item.unit_price_inr) * item.quantity;
+                const lineTaxPaise = gst(lineSubPaise, item.tax_rate_bps);
                 const lineTotalPaise = lineSubPaise + lineTaxPaise;
 
                 return (
@@ -424,22 +756,27 @@ export default function PublicVendorQuoteFormPage() {
                     <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-[#2C2624]">
                       <div>
                         <label className="block text-[10px] font-black uppercase mb-1">
-                          Unit Rate (₹ per {item.unit}) *
+                          Unit Rate (₹ per {item.unit}, GST exclusive) *
                         </label>
                         <input
                           type="number"
-                          min="0"
+                          min="0.01"
                           step="0.01"
-                          required
+                          aria-required="true"
+                          aria-invalid={Boolean(fieldErrors[`item_${idx}_rate`])}
                           value={item.unit_price_inr || ""}
                           onChange={(e) => {
                             const updated = [...lineItems];
-                            updated[idx].unit_price_inr = parseFloat(e.target.value) || 0;
+                            updated[idx].unit_price_inr = e.target.value;
                             setLineItems(updated);
+                            clearFieldError(`item_${idx}_rate`);
                           }}
                           placeholder="e.g. 385"
-                          className="w-full bg-white border-2 border-[#2C2624] p-2 font-mono font-bold text-xs text-[#2C2624]"
+                          className={`w-full bg-white border-2 p-2 font-mono font-bold text-xs text-[#2C2624] ${fieldErrors[`item_${idx}_rate`] ? "border-[#B94D24]" : "border-[#2C2624]"}`}
                         />
+                        {fieldErrors[`item_${idx}_rate`] && (
+                          <p className="text-[11px] font-bold text-[#B94D24] mt-1">{fieldErrors[`item_${idx}_rate`]}</p>
+                        )}
                       </div>
 
                       <div>
@@ -496,6 +833,9 @@ export default function PublicVendorQuoteFormPage() {
                         <span className="font-mono font-black text-sm text-[#2C2624]">
                           {formatInr(lineTotalPaise)}
                         </span>
+                        <span className="text-[10px] font-bold text-[#2C2624]/70">
+                          Subtotal {formatInr(lineSubPaise)} + GST {formatInr(lineTaxPaise)}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -504,23 +844,42 @@ export default function PublicVendorQuoteFormPage() {
             </div>
           </div>
 
+          <div className="grid gap-4 sm:grid-cols-2 text-xs font-black">
+            <label>Availability / delivery terms
+              <input className="mt-1 block w-full border-2 border-black p-2" value={availability}
+                placeholder="Stock and lead time" maxLength={255} onChange={e=>setAvailability(e.target.value)} />
+            </label>
+            <label>Additional charges (₹)
+              <input className="mt-1 block w-full border-2 border-black p-2" min="0" step="0.01" type="number"
+                value={other} onChange={e=>setOther(e.target.value)} />
+            </label>
+          </div>
           {/* 3. Delivery & Commercial Terms */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-black uppercase mb-1">Transport / Delivery Charges (₹)</label>
+              <label htmlFor="delivery-charges" className="block text-xs font-black uppercase mb-1">Delivery Charges (₹)</label>
               <input
+                id="delivery-charges"
                 type="number"
                 min="0"
-                step="1"
+                step="0.01"
+                aria-invalid={Boolean(fieldErrors.deliveryINR)}
                 value={deliveryINR}
-                onChange={(e) => setDeliveryINR(parseFloat(e.target.value) || 0)}
-                className="w-full bg-white border-3 border-[#2C2624] p-2.5 font-mono font-bold text-xs text-[#2C2624]"
+                onChange={(e) => {
+                  setDeliveryINR(e.target.value);
+                  clearFieldError("deliveryINR");
+                }}
+                className={`w-full bg-white border-3 p-2.5 font-mono font-bold text-xs text-[#2C2624] ${fieldErrors.deliveryINR ? "border-[#B94D24]" : "border-[#2C2624]"}`}
               />
+              {fieldErrors.deliveryINR && (
+                <p className="text-[11px] font-bold text-[#B94D24] mt-1">{fieldErrors.deliveryINR}</p>
+              )}
             </div>
 
             <div>
-              <label className="block text-xs font-black uppercase mb-1">Payment Terms</label>
+              <label htmlFor="payment-terms" className="block text-xs font-black uppercase mb-1">Payment Terms</label>
               <input
+                id="payment-terms"
                 type="text"
                 value={paymentTerms}
                 onChange={(e) => setPaymentTerms(e.target.value)}
@@ -529,35 +888,54 @@ export default function PublicVendorQuoteFormPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-black uppercase mb-1">Quote Valid Until</label>
+              <label htmlFor="valid-until" className="block text-xs font-black uppercase mb-1">Quote Valid Until</label>
               <input
+                id="valid-until"
                 type="date"
+                min={todayInputValue()}
+                aria-invalid={Boolean(fieldErrors.validUntil)}
                 value={validUntil}
-                onChange={(e) => setValidUntil(e.target.value)}
-                className="w-full bg-white border-3 border-[#2C2624] p-2 font-bold text-xs text-[#2C2624]"
+                onChange={(e) => {
+                  setValidUntil(e.target.value);
+                  clearFieldError("validUntil");
+                }}
+                className={`w-full bg-white border-3 p-2 font-bold text-xs text-[#2C2624] ${fieldErrors.validUntil ? "border-[#B94D24]" : "border-[#2C2624]"}`}
               />
+              {fieldErrors.validUntil && (
+                <p className="text-[11px] font-bold text-[#B94D24] mt-1">{fieldErrors.validUntil}</p>
+              )}
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-black uppercase mb-1">
+              <label htmlFor="delivery-timeline" className="block text-xs font-black uppercase mb-1">
                 Delivery Timeline / Lead Time *
               </label>
               <input
+                id="delivery-timeline"
                 type="text"
+                aria-required="true"
+                aria-invalid={Boolean(fieldErrors.deliveryTimeline)}
                 value={deliveryTimeline}
-                onChange={(e) => setDeliveryTimeline(e.target.value)}
+                onChange={(e) => {
+                  setDeliveryTimeline(e.target.value);
+                  clearFieldError("deliveryTimeline");
+                }}
                 placeholder="e.g. Within 48 hours of PO"
-                className="w-full bg-white border-3 border-[#2C2624] p-2.5 font-bold text-xs text-[#2C2624]"
+                className={`w-full bg-white border-3 p-2.5 font-bold text-xs text-[#2C2624] ${fieldErrors.deliveryTimeline ? "border-[#B94D24]" : "border-[#2C2624]"}`}
               />
+              {fieldErrors.deliveryTimeline && (
+                <p className="text-[11px] font-bold text-[#B94D24] mt-1">{fieldErrors.deliveryTimeline}</p>
+              )}
             </div>
 
             <div>
-              <label className="block text-xs font-black uppercase mb-1">
+              <label htmlFor="additional-notes" className="block text-xs font-black uppercase mb-1">
                 Additional Commercial Notes
               </label>
               <input
+                id="additional-notes"
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
@@ -566,26 +944,47 @@ export default function PublicVendorQuoteFormPage() {
               />
             </div>
           </div>
+            </>
+          )}
 
           {/* Summary Total Box */}
           <div className="p-4 bg-[#2C2624] text-white border-3 border-[#2C2624] flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <div className="text-xs space-y-0.5">
-              <div>Subtotal: {formatInr(subtotalPaise)} &bull; GST: {formatInr(taxPaise)} &bull; Delivery: {formatInr(deliveryPaise)}</div>
-              <div className="text-lg font-black text-[#B94D24] font-mono">
-                Grand Total Landed Quote: {formatInr(grandTotalPaise)}
+              <div>
+                Subtotal (before GST): {formatInr(subtotalPaise)} &bull; GST: {formatInr(taxPaise)} &bull; Delivery: {formatInr(deliveryPaise)}
+              </div>
+              <div className="text-[11px] text-white/80">
+                Includes GST, delivery and {formatInr(paise(other))} in additional charges.
+              </div>
+              <div className="text-lg font-black text-[#FFE1C3] font-mono">
+                Grand Total (GST-inclusive): {formatInr(grandTotalPaise)}
               </div>
             </div>
-            <button
-              type="submit"
-              disabled={submitting || !canSubmit}
-              className="px-6 py-3 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-white shadow-[3px_3px_0px_#fff] hover:translate-x-[1px] hover:translate-y-[1px] transition disabled:opacity-50"
-            >
-              {!canSubmit
-                ? "Read-Only Preview (Link Required)"
-                : submitting
-                ? "Submitting Quote..."
-                : "Submit Official Quotation →"}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              {reviewStep && (
+                <button
+                  type="button"
+                  onClick={() => setReviewStep(false)}
+                  disabled={submitting}
+                  className="px-4 py-3 bg-white text-[#2C2624] font-black uppercase text-xs border-2 border-white hover:bg-[#FEF7EC] disabled:opacity-50"
+                >
+                  ← Edit Quotation
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={submitting || !canSubmit}
+                className="px-6 py-3 bg-[#B94D24] text-white font-black uppercase text-xs border-2 border-white shadow-[3px_3px_0px_#fff] hover:translate-x-[1px] hover:translate-y-[1px] transition disabled:opacity-50"
+              >
+                {!canSubmit
+                  ? "Read-Only Preview (Link Required)"
+                  : submitting
+                  ? "Submitting Quote..."
+                  : reviewStep
+                  ? "Confirm & Submit Quotation →"
+                  : "Review Quotation →"}
+              </button>
+            </div>
           </div>
         </form>
       </div>

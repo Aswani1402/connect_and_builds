@@ -38,18 +38,49 @@ export async function buildPoSnapshot(po: any) {
     po_number: po.po_number,
     status: po.status,
     revision: num(po.revision) || 1,
+    rfq_number: po.rfq_number || null,
+    quote_number: po.quote_number || null,
+    requirement_code: po.requirement_code || null,
     subtotal_paise: num(po.subtotal_paise),
     tax_paise: num(po.tax_paise),
     delivery_paise: num(po.delivery_paise),
+    other_charges_paise: num(po.other_charges_paise),
     total_paise: num(po.total_paise),
     delivery_address: po.delivery_address || null,
     delivery_date: iso(po.delivery_date),
     expected_delivery_date: iso(po.expected_delivery_date),
     payment_terms: po.payment_terms || null,
     notes: po.notes || null,
+    builder: {
+      name: po.builder_name || null,
+      contact_person: po.builder_contact_person || null,
+      phone: po.builder_phone || null,
+      address: po.builder_address || null,
+      gstin: po.builder_gstin || null,
+    },
+    vendor: {
+      name: po.vendor_name || null,
+      contact_person: po.vendor_contact_person || null,
+      phone: po.vendor_phone || null,
+      address: po.vendor_address || null,
+      town: po.vendor_town || null,
+      gstin: po.vendor_gstin || null,
+    },
+    quoted_delivery_location: po.quoted_delivery_location || null,
+    quoted_delivery_terms: po.quoted_delivery_terms || null,
+    quoted_delivery_timeline: po.quoted_delivery_timeline || null,
     items: items.map((it) => ({
       id: it.id,
       material_name: it.material_name,
+      material_id: it.material_id || null,
+      category_id: it.category_id || null,
+      subcategory_id: it.subcategory_id || null,
+      material_code: it.material_code || null,
+      brand: it.brand || null,
+      manufacturer: it.manufacturer || null,
+      variant: it.variant || null,
+      sku: it.sku || null,
+      spec_notes: it.spec_notes || null,
       quantity: num(it.quantity),
       unit: it.unit,
       unit_price_paise: num(it.unit_price_paise),
@@ -72,6 +103,79 @@ export interface AwardQuoteInput {
    * completed by approvers through the portal workflow.
    */
   creditFirstApproval: boolean;
+}
+
+async function recordInitialDeliveryAndEvents(poRow: any, actorUserId: string, poStatus: string) {
+  if (!poRow?.id) return;
+  try {
+    const deliveryId = newId("pod");
+    await sql(
+      `insert into purchase_order_deliveries (
+         id, purchase_order_id, org_id, vendor_id, status, expected_delivery_date,
+         status_updated_at, created_at, updated_at
+       ) values ($1, $2, $3, $4, 'pending', $5, now(), now(), now())
+       on conflict (purchase_order_id) do nothing`,
+      [deliveryId, poRow.id, poRow.org_id, poRow.vendor_id, poRow.expected_delivery_date || poRow.delivery_date || null],
+      { readOnly: false }
+    );
+    const deliveryRow = await sqlOne<any>(
+      `select id from purchase_order_deliveries where purchase_order_id = $1`,
+      [poRow.id]
+    );
+    const resolvedDeliveryId = deliveryRow?.id || deliveryId;
+    await sql(
+      `insert into purchase_order_delivery_events (
+         id, purchase_order_id, delivery_id, org_id, vendor_id, status, note,
+         actor_user_id, actor_role, created_at
+       ) values ($1, $2, $3, $4, $5, 'pending', $6, $7, $8, now())`,
+      [
+        newId("pde"),
+        poRow.id,
+        resolvedDeliveryId,
+        poRow.org_id,
+        poRow.vendor_id,
+        "Purchase Order issued; awaiting vendor acceptance",
+        actorUserId,
+        "system",
+      ],
+      { readOnly: false }
+    );
+    await sql(
+      `insert into purchase_order_events (
+         id, purchase_order_id, org_id, vendor_id, event_type, from_status, to_status,
+         reason, payload_json, actor_user_id, actor_role, created_at
+       ) values ($1, $2, $3, $4, 'po_created', $5, $6, $7, $8, $9, $10, now())`,
+      [
+        newId("poe"),
+        poRow.id,
+        poRow.org_id,
+        poRow.vendor_id,
+        poStatus === "issued" ? "pending" : "pending",
+        poRow.status || poStatus,
+        "Purchase Order generated from awarded quotation",
+        JSON.stringify({
+          quote_id: poRow.quote_id,
+          quote_number: poRow.quote_number || null,
+          rfq_id: poRow.rfq_id,
+          rfq_number: poRow.rfq_number || null,
+        }),
+        actorUserId,
+        "builder",
+      ],
+      { readOnly: false }
+    );
+    if (poStatus === "issued") {
+      await sql(
+        `update purchase_order_events
+         set from_status = null, to_status = 'issued'
+         where purchase_order_id = $1 and event_type = 'po_created'`,
+        [poRow.id],
+        { readOnly: false }
+      );
+    }
+  } catch {
+    // Delivery/event tables are additive (migration 0037); never roll back a valid award.
+  }
 }
 
 export async function awardQuoteCore(input: AwardQuoteInput) {
@@ -105,7 +209,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
     const seqSql = useCounters
       ? `seq_next as (
            insert into document_counters (counter_key, last_value, created_at, updated_at)
-           select $8,
+           select $8::text,
                   coalesce((
                     select max(
                       case
@@ -138,19 +242,33 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
          ins_po as (
            insert into purchase_orders (
              id, org_id, project_id, rfq_id, quote_id, vendor_id, po_number, status,
-             subtotal_paise, tax_paise, delivery_paise, total_paise,
+             subtotal_paise, tax_paise, delivery_paise, other_charges_paise, total_paise,
              delivery_date, delivery_address, payment_terms, notes, pdf_url,
-             created_by, created_at, updated_at
+             rfq_number, quote_number, requirement_code,
+             builder_name, builder_contact_person, builder_phone, builder_address, builder_gstin,
+             vendor_name, vendor_contact_person, vendor_phone, vendor_address, vendor_town, vendor_gstin,
+             quoted_delivery_location, quoted_delivery_terms, quoted_delivery_timeline,
+             delivery_status, created_by, created_at, updated_at
            )
            select $4, e.rfq_org_id, e.project_id, e.rfq_id, e.quote_id, e.vendor_id,
-                  $8 || case
+                  $8::text || case
                     when length(s.last_value::text) >= 4 then s.last_value::text
                     else lpad(s.last_value::text, 4, '0')
                   end,
                   'issued',
-                  e.subtotal_paise, e.tax_paise, e.delivery_paise, e.total_paise,
+                  e.subtotal_paise, e.tax_paise, e.delivery_paise, coalesce(e.other_charges_paise, 0), e.total_paise,
                   e.delivery_date, e.delivery_address, e.payment_terms,
-                  coalesce($6, e.quote_notes), $7, $3, now(), now()
+                  coalesce($6, e.quote_notes), $7,
+                  e.rfq_number, e.quote_number, e.requirement_code,
+                  coalesce(nullif(e.builder_legal_name, ''), e.org_name),
+                  coalesce(nullif(e.builder_profile_contact, ''), nullif(e.creator_full_name, ''), e.contact_name),
+                  coalesce(nullif(e.builder_profile_phone, ''), nullif(e.creator_phone, ''), e.contact_phone),
+                  coalesce(nullif(e.builder_profile_address, ''), e.delivery_address, e.org_name),
+                  e.builder_gstin,
+                  e.vendor_name, e.vendor_contact_person, e.vendor_phone, e.vendor_address, e.vendor_town, e.vendor_gstin,
+                  e.quote_delivery_location, e.quote_delivery_terms, e.quote_delivery_timeline,
+                  'pending',
+                  $3, now(), now()
            from eligible e
            join upd_rfq ur on ur.id = e.rfq_id
            join upd_quote uq on uq.id = e.quote_id
@@ -161,15 +279,29 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
       : `ins_po as (
            insert into purchase_orders (
              id, org_id, project_id, rfq_id, quote_id, vendor_id, po_number, status,
-             subtotal_paise, tax_paise, delivery_paise, total_paise,
+             subtotal_paise, tax_paise, delivery_paise, other_charges_paise, total_paise,
              delivery_date, delivery_address, payment_terms, notes, pdf_url,
-             created_by, created_at, updated_at
+             rfq_number, quote_number, requirement_code,
+             builder_name, builder_contact_person, builder_phone, builder_address, builder_gstin,
+             vendor_name, vendor_contact_person, vendor_phone, vendor_address, vendor_town, vendor_gstin,
+             quoted_delivery_location, quoted_delivery_terms, quoted_delivery_timeline,
+             delivery_status, created_by, created_at, updated_at
            )
            select $4, e.rfq_org_id, e.project_id, e.rfq_id, e.quote_id, e.vendor_id,
-                  $5, 'issued',
-                  e.subtotal_paise, e.tax_paise, e.delivery_paise, e.total_paise,
+                  $5::text, 'issued',
+                  e.subtotal_paise, e.tax_paise, e.delivery_paise, coalesce(e.other_charges_paise, 0), e.total_paise,
                   e.delivery_date, e.delivery_address, e.payment_terms,
-                  coalesce($6, e.quote_notes), $7, $3, now(), now()
+                  coalesce($6, e.quote_notes), $7,
+                  e.rfq_number, e.quote_number, e.requirement_code,
+                  coalesce(nullif(e.builder_legal_name, ''), e.org_name),
+                  coalesce(nullif(e.builder_profile_contact, ''), nullif(e.creator_full_name, ''), e.contact_name),
+                  coalesce(nullif(e.builder_profile_phone, ''), nullif(e.creator_phone, ''), e.contact_phone),
+                  coalesce(nullif(e.builder_profile_address, ''), e.delivery_address, e.org_name),
+                  e.builder_gstin,
+                  e.vendor_name, e.vendor_contact_person, e.vendor_phone, e.vendor_address, e.vendor_town, e.vendor_gstin,
+                  e.quote_delivery_location, e.quote_delivery_terms, e.quote_delivery_timeline,
+                  'pending',
+                  $3, now(), now()
            from eligible e
            join upd_rfq ur on ur.id = e.rfq_id
            join upd_quote uq on uq.id = e.quote_id
@@ -201,15 +333,19 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
          for update
        ),
        locked_req as (
-         select req.id, req.project_id, req.status, req.delivery_date, req.delivery_address
+         select req.id, req.project_id, req.status, req.delivery_date, req.delivery_address,
+                req.requirement_code, req.contact_name, req.contact_phone
          from requirements req
          join locked_rfq r on r.requirement_id = req.id
          for update
        ),
        locked_quote as (
-         select q.id, q.rfq_id, q.vendor_id, q.status,
+         select q.id, q.rfq_id, q.vendor_id, q.status, q.quote_number,
                 q.subtotal_paise, q.tax_paise, q.delivery_paise, q.total_paise,
-                q.payment_terms, q.notes
+                q.payment_terms, q.notes,
+                q.other_charges_paise, q.delivery_timeline, q.delivery_location,
+                q.delivery_terms, q.valid_until, q.revision_number, q.previous_quote_id, q.created_at,
+                q.rejected_at, q.rejection_reason, q.cancellation_reason
          from quotes q
          where q.id = $2 and q.rfq_id = $1
          for update
@@ -222,18 +358,57 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
        eligible as (
          select r.id as rfq_id, r.org_id as rfq_org_id,
                 req.id as requirement_id, req.project_id, req.delivery_date, req.delivery_address,
+                req.requirement_code, req.contact_name, req.contact_phone,
                 q.id as quote_id, q.vendor_id, q.subtotal_paise, q.tax_paise,
-                q.delivery_paise, q.total_paise, q.payment_terms, q.notes as quote_notes
+                q.delivery_paise, q.total_paise, q.payment_terms, q.notes as quote_notes,
+                coalesce(q.other_charges_paise, 0) as other_charges_paise,
+                q.quote_number, q.revision_number as quote_revision_number,
+                q.delivery_location as quote_delivery_location,
+                q.delivery_terms as quote_delivery_terms,
+                q.delivery_timeline as quote_delivery_timeline,
+                q.valid_until as quote_valid_until,
+                rfq_full.rfq_number as rfq_number,
+                org_meta.name as org_name,
+                bbp.legal_name as builder_legal_name,
+                bbp.contact_person as builder_profile_contact,
+                bbp.business_phone as builder_profile_phone,
+                bbp.address as builder_profile_address,
+                bbp.gstin as builder_gstin,
+                creator_user.full_name as creator_full_name,
+                creator_user.phone as creator_phone,
+                vendor_meta.name as vendor_name,
+                vendor_meta.contact_person as vendor_contact_person,
+                vendor_meta.phone as vendor_phone,
+                vendor_meta.address as vendor_address,
+                vendor_meta.town as vendor_town,
+                vendor_meta.gstin as vendor_gstin
          from locked_rfq r
          join locked_req req on true
          join locked_quote q on true
+         left join rfqs rfq_full on rfq_full.id = r.id
+         left join organizations org_meta on org_meta.id = r.org_id
+         left join builder_business_profiles bbp on bbp.org_id = r.org_id
+         left join users creator_user on creator_user.id = $3
+         left join vendors vendor_meta on vendor_meta.id = q.vendor_id
          cross join existing_pos ep
          where ($${adminParamIdx}::boolean = true or r.org_id = $${orgParamIdx})
            and lower(r.status) in ('open', 'issued', 'active', 'submitted')
            and lower(q.status) not in ('awarded', 'rejected', 'cancelled', 'withdrawn')
+           and (q.valid_until is null or q.valid_until >= current_date)
            and lower(req.status) not in ('awarded', 'closed', 'cancelled', 'draft')
            and ep.quote_po_count = 0
            and ep.rfq_po_count = 0
+           and not exists (
+             select 1 from quotes newer
+             where newer.rfq_id = q.rfq_id
+               and newer.vendor_id = q.vendor_id
+               and newer.id <> q.id
+               and lower(coalesce(newer.status, '')) not in ('rejected', 'cancelled', 'withdrawn', 'draft')
+               and (
+                 (coalesce(newer.revision_number, 1), newer.created_at, newer.id)
+                 > (coalesce(q.revision_number, 1), q.created_at, q.id)
+               )
+           )
        ),
        upd_rfq as (
          update rfqs
@@ -245,7 +420,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
        ),
        upd_quote as (
          update quotes
-         set status = 'awarded', updated_at = now()
+         set status = 'awarded', awarded_at = now(), awarded_by = $3, updated_at = now()
          from eligible e, upd_rfq
          where quotes.id = e.quote_id
            and lower(quotes.status) <> 'awarded'
@@ -262,13 +437,21 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
        ${seqSql},
        ins_po_items as (
          insert into purchase_order_items (
-           id, purchase_order_id, quote_line_item_id, material_name, quantity, unit,
-           unit_price_paise, tax_rate_bps, tax_basis_paise, tax_source, tax_notes,
-           tax_paise, total_paise
+           id, purchase_order_id, quote_line_item_id, requirement_line_item_id,
+           material_name, material_id, category_id, subcategory_id, material_code,
+           brand_id, product_id, product_variant_id, orderable_variant_id,
+           selected_product_label, selected_variant_label,
+           brand, manufacturer, variant, sku, spec_notes,
+           quantity, unit, unit_price_paise, tax_rate_bps, tax_basis_paise, tax_source,
+           tax_notes, tax_paise, total_paise
          )
          select ('poi_' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 26)),
-                ins_po.id, qli.id, qli.material_name, qli.quantity, qli.unit,
-                qli.unit_price_paise, qli.tax_rate_bps, qli.tax_basis_paise,
+                ins_po.id, qli.id, qli.requirement_line_item_id,
+                qli.material_name, qli.material_id, qli.category_id, qli.subcategory_id, qli.material_code,
+                qli.brand_id, qli.product_id, qli.product_variant_id, qli.orderable_variant_id,
+                qli.selected_product_label, qli.selected_variant_label,
+                qli.brand, qli.manufacturer, qli.variant, qli.sku, qli.remarks,
+                qli.quantity, qli.unit, qli.unit_price_paise, qli.tax_rate_bps, qli.tax_basis_paise,
                 qli.tax_source, qli.tax_notes, qli.tax_paise, qli.total_paise
          from ins_po
          join quote_line_items qli on qli.quote_id = ins_po.quote_id
@@ -280,14 +463,22 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
               req.id as req_id,
               req.status as req_status,
               q.id as quote_id,
+              q.vendor_id as quote_vendor_id,
               q.status as quote_status,
+              q.quote_number as quote_number,
+              q.valid_until as quote_valid_until,
+              q.revision_number as quote_revision_number,
+              q.rejected_at as quote_rejected_at,
+              q.rejection_reason as quote_rejection_reason,
+              q.cancellation_reason as quote_cancellation_reason,
               ep.quote_po_count,
               ep.rfq_po_count,
               po.id as po_id,
               po.po_number as po_number,
               po.vendor_id as vendor_id,
               po.pdf_url as pdf_url,
-              po.total_paise as total_paise
+              po.total_paise as total_paise,
+              $5::text as fallback_po_number
        from locked_rfq r
        left join locked_req req on true
        left join locked_quote q on true
@@ -335,7 +526,18 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
       throw new PurchaseAwardError(400, "This quotation has already been awarded.");
     }
     if (["rejected", "cancelled", "withdrawn"].includes(qStatus)) {
-      throw new PurchaseAwardError(400, `Quotation in status '${result.quote_status}' cannot be awarded.`);
+      const reason = result.quote_rejection_reason || result.quote_cancellation_reason;
+      throw new PurchaseAwardError(
+        400,
+        reason
+          ? `Quotation in status '${result.quote_status}' cannot be awarded (${String(reason).slice(0, 200)}).`
+          : `Quotation in status '${result.quote_status}' cannot be awarded.`
+      );
+    }
+    const validUntil = result.quote_valid_until ? String(result.quote_valid_until).slice(0, 10) : "";
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    if (validUntil && validUntil < todayUtc) {
+      throw new PurchaseAwardError(400, `This quotation expired on ${validUntil} and cannot be awarded.`);
     }
     if (rfqStatus === "awarded" || num(result.rfq_po_count) > 0) {
       throw new PurchaseAwardError(400, "This RFQ has already been awarded.");
@@ -345,6 +547,28 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
     if (rfqStatus === "expired") throw new PurchaseAwardError(400, "Cannot award an expired RFQ.");
     if (!OPEN_RFQ_STATUSES.has(rfqStatus)) {
       throw new PurchaseAwardError(400, `This RFQ (${rfqStatus || "inactive"}) is not open for award.`);
+    }
+    const newer = await sqlOne<any>(
+      `select newer.quote_number
+       from quotes newer
+       join quotes current on current.id = $3
+       where newer.rfq_id = $1
+         and newer.vendor_id = $2
+         and newer.id <> $3
+         and lower(coalesce(newer.status, '')) not in ('rejected', 'cancelled', 'withdrawn', 'draft')
+         and (
+           (coalesce(newer.revision_number, 1), newer.created_at, newer.id)
+           > (coalesce(current.revision_number, 1), current.created_at, current.id)
+         )
+       order by newer.created_at desc, newer.id desc
+       limit 1`,
+      [result.rfq_id, result.quote_vendor_id, result.quote_id]
+    );
+    if (newer?.quote_number) {
+      throw new PurchaseAwardError(
+        400,
+        `This quotation has been superseded by newer revision ${newer.quote_number}. Award the latest quotation instead.`
+      );
     }
     throw new PurchaseAwardError(400, "This RFQ or quotation is no longer eligible to be awarded.");
   }
@@ -371,8 +595,8 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
     }
   }
 
-  // Preserve the initial revision snapshot. Best-effort so an older database that has
-  // not yet applied migration 0018 cannot block a valid award.
+  // Preserve the initial revision snapshot and persistent delivery/order history.
+  // Best-effort so older databases or additive tables cannot block a valid award.
   try {
     const poRow = await sqlOne<any>(`select * from purchase_orders where id = $1`, [result.po_id]);
     if (poRow) {
@@ -394,9 +618,10 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
         ],
         { readOnly: false }
       );
+      await recordInitialDeliveryAndEvents(poRow, actorUserId, poStatus);
     }
   } catch {
-    // Revision history is additive; never roll back an award because the table is absent.
+    // Revision/delivery history is additive; never roll back an award because a table is absent.
   }
 
   await audit(

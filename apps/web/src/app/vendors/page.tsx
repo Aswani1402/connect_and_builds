@@ -7,14 +7,11 @@ interface Vendor {
   id: string;
   name: string;
   phone: string;
-  contact_person: string | null;
   address: string | null;
   town: string;
   pincode: string;
   products_summary: string | null;
   is_verified: boolean;
-  verification_status: string;
-  whatsapp_opt_in: boolean;
 }
 
 interface MaterialOption {
@@ -68,7 +65,7 @@ export default function VendorsDirectoryPage() {
   const [claimVendorId, setClaimVendorId] = useState<string | null>(null);
   const [claimName, setClaimName] = useState<string>("");
   const [claimPhone, setClaimPhone] = useState<string>("");
-  const [claimConsent, setClaimConsent] = useState<boolean>(true);
+  const [claimConsent, setClaimConsent] = useState<boolean>(false);
   const [claimSuccess, setClaimSuccess] = useState<boolean>(false);
 
   // Material / service quick-pick search boxes
@@ -290,7 +287,7 @@ export default function VendorsDirectoryPage() {
         <div>
           <div className="inline-flex items-center gap-2 border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-1.5 text-[10px] font-black uppercase tracking-wider text-[#2C2624]">
             <span aria-hidden="true">📍</span>
-            <span>Kanyakumari District</span>
+            <span>India</span>
           </div>
           <h1 className="mt-2 text-3xl font-black uppercase tracking-tight text-[#2C2624] sm:text-4xl">
             Vendor Directory
@@ -511,7 +508,16 @@ export default function VendorsDirectoryPage() {
                 </p>
 
                 <div className="text-xs font-mono text-[#2C2624]/60 border-t-2 border-[#2C2624] pt-2">
-                  📞 {v.phone || "—"}
+                  {v.phone ? (
+                    <a
+                      href={`tel:${String(v.phone).replace(/[^0-9+]/g, "")}`}
+                      className={`font-black text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}
+                    >
+                      📞 {v.phone}
+                    </a>
+                  ) : (
+                    "📞 —"
+                  )}
                 </div>
               </div>
 

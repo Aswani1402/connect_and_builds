@@ -1,8 +1,10 @@
+import { rankMaterials } from "./catalogue-search";
 import catalogueJson from "../data/catalogue.json";
 import vendorsJson from "../data/vendors.json";
 import servicesJson from "../data/services.json";
 import serviceCategoriesJson from "../data/service-categories.json";
 import { num } from "@/lib/neon";
+import { maskVendorPhone } from "@/lib/public-vendor";
 
 /**
  * Read-only bundled directory used only when the deployment database is not
@@ -45,8 +47,10 @@ function paginate<T>(items: T[], page: number, limit: number) {
   };
 }
 
-function maskPhone(phone: unknown, _verified: boolean) {
-  return String(phone || "");
+function isPublicSnapshotRow(vendor: AnyRecord) {
+  // The bundled snapshot predates the visibility flags, so only explicit
+  // negatives are excluded here.
+  return vendor.is_active !== false && vendor.is_public_directory !== false;
 }
 
 function serializeMaterial(material: AnyRecord) {
@@ -114,20 +118,19 @@ export function fallbackMaterials(params: URLSearchParams) {
   const q = (params.get("q") || "").trim().toLowerCase();
   const categoryId = (params.get("category_id") || "").trim();
   const subcategoryId = (params.get("subcategory_id") || "").trim();
-  const page = Math.max(1, parseInt(params.get("page") || "1", 10));
-  const limit = Math.min(200, Math.max(1, parseInt(params.get("limit") || "30", 10)));
+  const page = Math.max(1, parseInt(params.get("page") || "1", 10) || 1);
+  const limit = Math.min(200, Math.max(1, parseInt(params.get("limit") || "30", 10) || 30));
 
-  const filtered = materials.filter((material) => {
-    if (categoryId && String(material.category_id) !== categoryId) return false;
-    if (subcategoryId && String(material.subcategory_id) !== subcategoryId) return false;
-    if (!q) return true;
-    const aliases = Array.isArray(material.aliases) ? material.aliases.join(" ") : "";
-    return [material.name, material.spec, material.material_code, material.grade_variant, aliases].some(
-      (value) => includesTerm(value, q)
-    );
-  });
-
-  return paginate(filtered.map(serializeMaterial), page, limit);
+  // The public snapshot has no product links. Never silently ignore a product filter.
+  const productFilter = ["brand_id", "product_id", "brand"].some(key => params.get(key)?.trim());
+  const filtered = productFilter ? [] : materials.filter(material =>
+    material.is_active !== false &&
+    (!categoryId || String(material.category_id) === categoryId) &&
+    (!subcategoryId || String(material.subcategory_id) === subcategoryId)
+  );
+  const rows = filtered.map(serializeMaterial);
+  const result = paginate(q ? rankMaterials(q, rows) : rows, page, limit);
+  return { ...result, pages: Math.ceil(result.total / limit) };
 }
 
 export function fallbackMaterialDetail(materialRef: string) {
@@ -152,8 +155,6 @@ function serializeVendor(vendor: AnyRecord) {
   return {
     id: vendor.id,
     name: vendor.name,
-    phone: maskPhone(vendor.phone, Boolean(vendor.is_verified)),
-    contact_person: vendor.contact_person || null,
     address: vendor.address || null,
     town: vendor.town || null,
     pincode: vendor.pincode || null,
@@ -161,10 +162,7 @@ function serializeVendor(vendor: AnyRecord) {
     state: vendor.state || null,
     products_summary: vendor.products_summary || null,
     is_verified: Boolean(vendor.is_verified),
-    verification_status: vendor.verification_status || "unverified",
-    whatsapp_opt_in: Boolean(vendor.whatsapp_opt_in),
-    lead_origin: vendor.lead_origin || "bundled_directory",
-    duplicate_review_status: vendor.duplicate_review_status || "clear",
+    phone: maskVendorPhone(vendor.phone),
   };
 }
 
@@ -177,6 +175,7 @@ export function fallbackVendors(params: URLSearchParams) {
 
   const filtered = vendors
     .filter((vendor) => {
+      if (!isPublicSnapshotRow(vendor)) return false;
       if (verifiedOnly && !vendor.is_verified) return false;
       if (town && !includesTerm(vendor.town, town)) return false;
       if (!q) return true;
@@ -190,16 +189,12 @@ export function fallbackVendors(params: URLSearchParams) {
 }
 
 export function fallbackVendorDetail(vendorId: string) {
-  const vendor = vendors.find((item) => String(item.id) === String(vendorId));
+  const vendor = vendors.find(
+    (item) => String(item.id) === String(vendorId) && isPublicSnapshotRow(item)
+  );
   if (!vendor) return null;
   return {
     ...serializeVendor(vendor),
-    org_id: null,
-    source_url: vendor.source_url || null,
-    is_active: true,
-    claimed_by_user_id: null,
-    claimed_at: null,
-    latest_verification: null,
     categories: [],
     material_mappings: [],
     service_mappings: [],

@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 from fastapi.testclient import TestClient
 from apps.api.src.main import app
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -16,14 +17,14 @@ client = TestClient(app)
 def _reg_vendor(name: str, phone: str):
     reg = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"imp_{uuid.uuid4().hex[:8]}@example.com",
             "password": "VendorPass@2026",
             "full_name": f"{name} Owner",
             "phone": phone,
             "business_name": name,
             "org_type": "vendor",
-        },
+        }),
     ).json()
     return reg["vendor_id"], {"Authorization": f"Bearer {reg['access_token']}"}
 

@@ -10,7 +10,7 @@ from typing import Optional
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.orm import Session
 
 from apps.api.src.core.config import settings
@@ -19,17 +19,42 @@ from apps.api.src.core.security import (
     get_current_user, log_audit_event,
     check_login_rate_limit, register_login_failure, clear_login_failures,
     bump_token_version, get_jwt_signing_secret,
+    active_org_for_user, role_allowed_for_org, verify_otp_proof,
 )
+from apps.api.src.core.whatsapp import OTPError, normalize_phone, verify_otp
 from packages.db.session import get_db
 from packages.db.models import (
-    User, Organization, Vendor, VendorVerification,
-    PasswordResetToken, AdminTwoFactorChallenge,
+    User, Organization, Vendor, VendorVerification, BuilderBusinessProfile,
+    PasswordResetToken, AdminTwoFactorChallenge, WhatsAppOTP,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 PASSWORD_RESET_TTL_MINUTES = 30
 ADMIN_2FA_TTL_SECONDS = 600
+
+# India GSTIN (15-char) and 6-digit PIN validation shared by registration.
+GSTIN_RE = re.compile(r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$")
+PIN_RE = re.compile(r"^\d{6}$")
+BUSINESS_EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
+
+def _blank_to_none(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _normalize_gstin(value):
+    """Return normalized GSTIN, None when blank; raise 400 when malformed."""
+    text = _blank_to_none(value)
+    if text is None:
+        return None
+    normalized = re.sub(r"\s+", "", text).upper()
+    if not GSTIN_RE.fullmatch(normalized):
+        raise HTTPException(status_code=400, detail="Invalid GSTIN format.")
+    return normalized
 
 
 class RegisterRequest(BaseModel):
@@ -45,7 +70,22 @@ class RegisterRequest(BaseModel):
     town: Optional[str] = None
     pincode: Optional[str] = None
     products_summary: Optional[str] = None
+    description: Optional[str] = None
+    logo_url: Optional[str] = None
     whatsapp_opt_in: bool = False
+    # Builder business profile (Step 3.2). All optional; identity stays in
+    # users/organizations and the OTP auth phone is distinct from business_phone.
+    legal_name: Optional[str] = None
+    contact_person: Optional[str] = None
+    business_phone: Optional[str] = None
+    business_email: Optional[str] = None
+    whatsapp_number: Optional[str] = None
+    district: Optional[str] = None
+    state: Optional[str] = None
+    gstin: Optional[str] = None
+    otp_proof: Optional[str] = None
+    otp_token: Optional[str] = None
+    otp_code: Optional[str] = None
 
 class TokenResponse(BaseModel):
     access_token: str
@@ -53,6 +93,7 @@ class TokenResponse(BaseModel):
     user_id: str
     email: str
     full_name: str
+    phone: Optional[str] = None
     role: str
     org_id: str
     org_name: str
@@ -109,6 +150,7 @@ def _build_token_response(user: User, org: Optional[Organization], vendor_id: Op
         user_id=user.id,
         email=user.email,
         full_name=user.full_name,
+        phone=user.phone,
         role=user.role,
         org_id=user.org_id,
         org_name=org.name if org else "",
@@ -175,7 +217,10 @@ def login(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db
         db.commit()
 
     clear_login_failures(rate_key)
-    org = db.query(Organization).filter(Organization.id == user.org_id).first()
+    org = active_org_for_user(db, user)
+    if org is None:
+        register_login_failure(rate_key)
+        raise HTTPException(status_code=403, detail="Account is not active.")
 
     # Administrator two-factor authentication (mock OTP delivery; no external message).
     if user.role in {"admin", "platform_admin"} and settings.ADMIN_2FA_ENABLED:
@@ -227,7 +272,9 @@ def login_two_factor(req: TwoFactorVerifyRequest, request: Request, db: Session 
     user = db.query(User).filter(User.id == challenge.user_id, User.is_active == True).first()
     if not user:
         raise HTTPException(status_code=401, detail="Account is not active.")
-    org = db.query(Organization).filter(Organization.id == user.org_id).first()
+    org = active_org_for_user(db, user)
+    if org is None:
+        raise HTTPException(status_code=403, detail="Account is not active.")
     log_audit_event(db, "ADMIN_2FA_SUCCESS", "user", user.id, user=user)
     return _build_token_response(user, org)
 
@@ -324,9 +371,16 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
     if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", normalized_email):
         raise HTTPException(status_code=400, detail="Please enter a valid email address")
 
+    cleaned_phone = normalize_phone(req.phone)
+    if not cleaned_phone or not re.match(r"^\+\d{10,15}$", cleaned_phone):
+        raise HTTPException(status_code=400, detail="A verified mobile number is required for registration.")
+
     existing = db.query(User).filter(func.lower(User.email) == normalized_email).first()
     if existing:
-        raise HTTPException(status_code=400, detail="Email is already registered")
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to complete registration with these details. Please sign in or try a different email.",
+        )
 
     # Determine role & org name if omitted
     assigned_role = req.role or ("vendor_admin" if effective_org_type == "vendor" else "buyer")
@@ -335,12 +389,109 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
     if effective_org_type == "builder" and assigned_role not in {"buyer", "approver", "viewer"}:
         assigned_role = "buyer"
 
+    # --- Builder business profile: normalize + validate (builder only) ---
+    legal_name_b = contact_person_b = None
+    business_phone_b = business_email_b = whatsapp_number_b = None
+    district_b = state_b = gstin_b = address_b = town_b = pincode_b = None
+    whatsapp_opt_in_b = False
+
+    # --- Vendor public business profile: persistent registration fields ---
+    contact_person_v = _blank_to_none(req.contact_person) or req.full_name.strip()
+    business_phone_v = _blank_to_none(req.business_phone)
+    whatsapp_number_v = _blank_to_none(req.whatsapp_number)
+    district_v = state_v = pincode_v = gstin_v = None
+    description_v = products_summary_v = logo_url_v = None
+    if effective_org_type == "vendor":
+        if business_phone_v:
+            bp_digits = "".join(ch for ch in business_phone_v if ch.isdigit())
+            if not (10 <= len(bp_digits) <= 15):
+                raise HTTPException(status_code=400, detail="Enter a valid vendor business phone number (10-15 digits).")
+        if whatsapp_number_v:
+            wa_digits = "".join(ch for ch in whatsapp_number_v if ch.isdigit())
+            if not (10 <= len(wa_digits) <= 15):
+                raise HTTPException(status_code=400, detail="Enter a valid vendor WhatsApp number (10-15 digits).")
+        business_phone_v = business_phone_v or cleaned_phone
+        whatsapp_number_v = whatsapp_number_v or business_phone_v
+        district_v = _blank_to_none(req.district)
+        state_v = _blank_to_none(req.state)
+        pincode_v = _blank_to_none(req.pincode)
+        if pincode_v and not PIN_RE.match(pincode_v):
+            raise HTTPException(status_code=400, detail="PIN code must be 6 digits.")
+        gstin_v = _normalize_gstin(req.gstin)
+        description_v = _blank_to_none(req.description) or _blank_to_none(req.products_summary)
+        products_summary_v = _blank_to_none(req.products_summary) or description_v
+        logo_url_v = _blank_to_none(req.logo_url)
+        if logo_url_v:
+            if not (
+                logo_url_v.startswith("http://")
+                or logo_url_v.startswith("https://")
+                or logo_url_v.startswith("data:image/")
+            ):
+                raise HTTPException(status_code=400, detail="Logo must be an http(s) URL or an uploaded image.")
+            if len(logo_url_v) > 1_500_000:
+                raise HTTPException(status_code=400, detail="Logo image is too large; use an image under 1 MB.")
+    if effective_org_type == "builder":
+        legal_name_b = _blank_to_none(req.legal_name) or _blank_to_none(req.business_name) or _blank_to_none(req.org_name)
+        contact_person_b = _blank_to_none(req.contact_person) or _blank_to_none(req.full_name)
+        # Distinct from the OTP auth phone: never copy the private login mobile.
+        business_phone_b = _blank_to_none(req.business_phone)
+        business_email_b = _blank_to_none(req.business_email)
+        if business_email_b:
+            business_email_b = business_email_b.lower()
+            if not BUSINESS_EMAIL_RE.match(business_email_b):
+                raise HTTPException(status_code=400, detail="Invalid business email address.")
+        whatsapp_number_b = _blank_to_none(req.whatsapp_number)
+        whatsapp_opt_in_b = bool(req.whatsapp_opt_in)  # default false; explicit checkbox only
+        address_b = _blank_to_none(req.address)
+        town_b = _blank_to_none(req.town)
+        district_b = _blank_to_none(req.district)
+        state_b = _blank_to_none(req.state)
+        pincode_b = _blank_to_none(req.pincode)
+        if pincode_b and not PIN_RE.match(pincode_b):
+            raise HTTPException(status_code=400, detail="PIN code must be 6 digits.")
+        gstin_b = _normalize_gstin(req.gstin)
+
+    # Registration is only allowed after a verified, single-use phone OTP proof.
+    proof_token = (req.otp_proof or req.otp_token or "").strip()
+    if proof_token:
+        proof_payload = verify_otp_proof(proof_token, cleaned_phone, expected_purpose=None)
+        if not proof_payload:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+        otp_row = db.query(WhatsAppOTP).filter(WhatsAppOTP.id == proof_payload.get("otp_id")).first()
+        if not otp_row or otp_row.phone != cleaned_phone or otp_row.purpose not in {"registration", "phone_verification"}:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+        if proof_payload.get("purpose") != otp_row.purpose:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+        if otp_row.delivery_status != "verified" or otp_row.consumed_at is None:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+    else:
+        code = (req.otp_code or "").strip()
+        if not code:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+        try:
+            otp_row = verify_otp(db, cleaned_phone, code, purpose="registration")
+        except OTPError:
+            raise HTTPException(status_code=400, detail="Phone verification is required before registration.")
+        proof_payload = {"otp_id": otp_row.id}
+    consumed = db.execute(
+        update(WhatsAppOTP)
+        .where(
+            WhatsAppOTP.id == otp_row.id,
+            WhatsAppOTP.phone == cleaned_phone,
+            WhatsAppOTP.delivery_status == "verified",
+            WhatsAppOTP.consumed_at.isnot(None),
+        )
+        .values(delivery_status="registration_used")
+    )
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Phone verification has already been used.")
+
     effective_org_name = (
         (req.business_name or "").strip()
         or (req.org_name or "").strip()
         or f"{req.full_name.strip()}'s {effective_org_type.capitalize()} Group"
     )
-    cleaned_phone = (req.phone or "").strip()
 
     if effective_org_type == "vendor" and cleaned_phone:
         dup_vendor = (
@@ -391,12 +542,18 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
         new_vendor = Vendor(
             org_id=org_id,
             name=effective_org_name,
-            phone=cleaned_phone or "Pending update",
-            contact_person=req.full_name.strip(),
+            phone=business_phone_v or cleaned_phone or "Pending update",
+            contact_person=contact_person_v,
             address=(req.address or "").strip() or None,
             town=(req.town or "").strip() or "Nagercoil",
-            pincode=(req.pincode or "").strip() or "629001",
-            products_summary=(req.products_summary or "").strip() or None,
+            pincode=pincode_v or "629001",
+            district=district_v or "Kanyakumari",
+            state=state_v or "Tamil Nadu",
+            gstin=gstin_v,
+            products_summary=products_summary_v,
+            description=description_v,
+            logo_url=logo_url_v,
+            whatsapp_number=whatsapp_number_v,
             verification_status="pending",
             is_verified=False,
             whatsapp_opt_in=bool(req.whatsapp_opt_in),
@@ -419,6 +576,30 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
                 reviewer_notes="Submitted during vendor registration; awaiting admin approval.",
             )
         )
+
+    elif effective_org_type == "builder":
+        # Step 3.2: exactly one 1:1 builder business profile. Identity stays in
+        # users/organizations; no OTP proof, token or password is stored here.
+        # The whole handler is one transaction committed below, so any failure
+        # before commit rolls back the org/user/profile inserts together.
+        db.add(
+            BuilderBusinessProfile(
+                org_id=org_id,
+                legal_name=legal_name_b or effective_org_name,
+                contact_person=contact_person_b,
+                business_phone=business_phone_b,
+                business_email=business_email_b,
+                whatsapp_number=whatsapp_number_b,
+                whatsapp_opt_in=whatsapp_opt_in_b,
+                address=address_b,
+                town=town_b,
+                district=district_b,
+                state=state_b,
+                pincode=pincode_b,
+                gstin=gstin_b,
+            )
+        )
+        db.flush()
 
     db.commit()
     db.refresh(user)

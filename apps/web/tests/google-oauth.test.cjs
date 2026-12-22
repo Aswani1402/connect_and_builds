@@ -198,11 +198,23 @@ function captureConsoleError() {
 }
 
 const okToken = () => ({ ok: true, status: 200, json: async () => ({ access_token: "fake-access-token" }) });
-const okProfile = (email = "google-user@example.com") => ({
+const okProfile = (email = "google-user@example.com", extra = {}) => ({
   ok: true,
   status: 200,
-  json: async () => ({ email, name: "Google User" }),
+  json: async () => ({ email, name: "Google User", email_verified: true, ...extra }),
 });
+
+function assertOpaqueHandoffRedirect(location, expectedNext = null) {
+  assert.equal(`${location.origin}${location.pathname}`, "https://nanjilbuilds.vercel.app/auth/complete");
+  const handoff = location.searchParams.get("code") || "";
+  assert.match(handoff, /^[A-Za-z0-9_-]{32,200}$/);
+  assert.equal(location.searchParams.get("payload"), null);
+  assert.equal(location.searchParams.get("access_token"), null);
+  assert.equal(location.searchParams.get("email"), null);
+  assert.ok(!location.toString().includes("fake-access-token"));
+  if (expectedNext !== null) assert.equal(location.searchParams.get("next") || "", expectedNext);
+  return handoff;
+}
 
 describe("Google OAuth origin and state", () => {
   it("production resolves the canonical origin from platform env and ignores forwarded host headers", () => {
@@ -254,9 +266,9 @@ describe("Google OAuth origin and state", () => {
     }
   });
 
-  it("preview deployments use the deployment URL, never production or forwarded host", () => {
+  it("preview deployments use the deployment URL even when NODE_ENV is production", () => {
     delete process.env.GOOGLE_OAUTH_ORIGIN;
-    process.env.NODE_ENV = "test";
+    process.env.NODE_ENV = "production";
     process.env.VERCEL_ENV = "preview";
     process.env.VERCEL_URL = "nanjilbuilds-git-feature-x.vercel.app";
     const req = fakeRequest("http://internal/api/v1/auth/google/start", {
@@ -269,6 +281,7 @@ describe("Google OAuth origin and state", () => {
         "https://nanjilbuilds-git-feature-x.vercel.app/api/auth/callback/google"
       );
     } finally {
+      process.env.NODE_ENV = "test";
       delete process.env.VERCEL_ENV;
       delete process.env.VERCEL_URL;
     }
@@ -369,6 +382,38 @@ describe("Google OAuth origin and state", () => {
     assert.equal(oauth.verifyGoogleOAuthState(stateFromUrl, stateFromUrl).role, "vendor");
   });
 
+  it("a browser on another domain is redirected to canonical auth before setting state", async () => {
+    setGoogleEnv(true);
+    process.env.GOOGLE_OAUTH_ORIGIN = "https://connectandbuilds.vercel.app";
+    try {
+      const res = await startMod.GET(fakeRequest("https://preview.example/api/v1/auth/google/start?role=vendor&mode=register&next=/portal/vendor&browser_origin=https%3A%2F%2Fpreview.example"));
+      const data = await res.json();
+      assert.equal(data.origin_redirect, true);
+      assert.equal(data.redirect_uri, "https://connectandbuilds.vercel.app/api/auth/callback/google");
+      assert.equal(data.url, "https://connectandbuilds.vercel.app/auth?role=vendor&mode=register&next=%2Fportal%2Fvendor&google_origin_redirect=1");
+      assert.equal(res.cookies.toString(), "");
+      assert.equal(new URL(data.url).searchParams.get("state"), null);
+    } finally {
+      delete process.env.GOOGLE_OAUTH_ORIGIN;
+    }
+  });
+
+  it("loopback browser canonicalizes 127.0.0.1 to localhost then issues its state cookie", async () => {
+    setGoogleEnv(true);
+    delete process.env.GOOGLE_OAUTH_ORIGIN;
+    const first = await startMod.GET(fakeRequest("http://127.0.0.1:3100/api/v1/auth/google/start?role=builder"));
+    const moved = await first.json();
+    assert.equal(moved.origin_redirect, true);
+    assert.equal(moved.url, "http://localhost:3100/auth?role=builder&mode=login&google_origin_redirect=1");
+    assert.equal(first.cookies.toString(), "");
+    const second = await startMod.GET(fakeRequest("http://localhost:3100/api/v1/auth/google/start?role=builder&browser_origin=http%3A%2F%2Flocalhost%3A3100"));
+    const google = await second.json();
+    assert.equal(google.redirect_uri, "http://localhost:3100/api/auth/callback/google");
+    assert.equal(new URL(google.url).hostname, "accounts.google.com");
+    assert.match(second.cookies.toString(), /nb_google_oauth_state=/);
+    assert.doesNotMatch(second.cookies.toString(), /; Secure(?:;|$)/i);
+  });
+
   it("callback rejects missing or mismatched state without creating a session", async () => {
     setGoogleEnv(true);
     const state = oauth.createGoogleOAuthState("builder", "/portal/builder");
@@ -453,7 +498,7 @@ describe("Google OAuth origin and state", () => {
       if (target.includes("oauth2.googleapis.com/token")) {
         return { ok: true, json: async () => ({ access_token: "fake-access-token" }) };
       }
-      return { ok: true, json: async () => ({ email: "new-user@example.com", name: "New User" }) };
+      return { ok: true, json: async () => ({ email: "new-user@example.com", name: "New User", email_verified: true }) };
     };
     try {
       const req = fakeRequest(
@@ -672,6 +717,8 @@ describe("Google OAuth origin and state", () => {
     const restoreFetch = mockGoogleFetch({ token: okToken, userinfo: () => okProfile() });
     const originalDbConfigured = neonMod.dbConfigured;
     const originalSqlOne = neonMod.sqlOne;
+    const originalSql = neonMod.sql;
+    const handoffStatements = [];
     neonMod.dbConfigured = () => true;
     neonMod.sqlOne = async () => ({
       id: "usr_existing",
@@ -683,20 +730,25 @@ describe("Google OAuth origin and state", () => {
       org_name: "Builder Group",
       org_type: "builder",
     });
+    neonMod.sql = async (query, params) => {
+      handoffStatements.push({ query, params });
+      return [];
+    };
     try {
       const res = await callbackMod.GET(callbackRequest(state));
       assert.equal(res.status, 302);
       const location = new URL(res.headers.get("location"));
-      assert.equal(`${location.origin}${location.pathname}`, "https://nanjilbuilds.vercel.app/auth/complete");
-      assert.equal(location.searchParams.get("next"), "/portal/builder");
-      const payload = JSON.parse(Buffer.from(location.searchParams.get("payload"), "base64url").toString("utf8"));
-      assert.equal(payload.user_id, "usr_existing");
-      assert.equal(payload.role, "buyer");
-      assert.equal(payload.org_type, "builder");
-      assert.ok(payload.access_token.split(".").length === 3);
+      const handoff = assertOpaqueHandoffRedirect(location, "/portal/builder");
+      assert.ok(handoff.length >= 32);
+      const insert = handoffStatements.find((entry) => entry.query.includes("insert into auth_handoffs"));
+      assert.ok(insert);
+      const ciphertext = String(insert.params[2]);
+      assert.ok(!ciphertext.includes("fake-access-token"));
+      assert.ok(ciphertext.split(".").length === 3);
     } finally {
       neonMod.dbConfigured = originalDbConfigured;
       neonMod.sqlOne = originalSqlOne;
+      neonMod.sql = originalSql;
       restoreFetch();
     }
   });
@@ -719,13 +771,13 @@ describe("Google OAuth origin and state", () => {
       const res = await callbackMod.GET(callbackRequest(state));
       assert.equal(res.status, 302);
       const location = new URL(res.headers.get("location"));
-      const payload = JSON.parse(Buffer.from(location.searchParams.get("payload"), "base64url").toString("utf8"));
-      assert.equal(payload.role, "buyer");
-      assert.equal(payload.org_type, "builder");
+      assertOpaqueHandoffRedirect(location);
       const orgInsert = statements.find((entry) => entry.query.includes("insert into organizations"));
       const userInsert = statements.find((entry) => entry.query.includes("insert into users"));
+      const handoffInsert = statements.find((entry) => entry.query.includes("insert into auth_handoffs"));
       assert.ok(orgInsert);
       assert.ok(userInsert);
+      assert.ok(handoffInsert);
       assert.equal(orgInsert.params[3], "builder");
       assert.equal(userInsert.params[5], "buyer");
       assert.ok(!userInsert.params.includes("admin"));
@@ -812,6 +864,7 @@ describe("Google OAuth origin and state", () => {
     const restoreFetch = mockGoogleFetch({ token: okToken, userinfo: () => okProfile("vendor-user@example.com") });
     const originalDbConfigured = neonMod.dbConfigured;
     const originalSqlOne = neonMod.sqlOne;
+    const originalSql = neonMod.sql;
     neonMod.dbConfigured = () => true;
     neonMod.sqlOne = async () => ({
       id: "usr_vendor",
@@ -823,16 +876,16 @@ describe("Google OAuth origin and state", () => {
       org_name: "Vendor Group",
       org_type: "vendor",
     });
+    neonMod.sql = async () => [];
     try {
       const res = await callbackMod.GET(callbackRequest(state));
       const location = new URL(res.headers.get("location"));
-      assert.equal(location.pathname, "/auth/complete");
-      const payload = JSON.parse(Buffer.from(location.searchParams.get("payload"), "base64url").toString("utf8"));
-      assert.equal(payload.org_type, "vendor");
-      assert.equal(payload.role, "vendor_admin");
+      assertOpaqueHandoffRedirect(location);
+      assert.equal(location.searchParams.get("code").length >= 32, true);
     } finally {
       neonMod.dbConfigured = originalDbConfigured;
       neonMod.sqlOne = originalSqlOne;
+      neonMod.sql = originalSql;
       restoreFetch();
     }
   });

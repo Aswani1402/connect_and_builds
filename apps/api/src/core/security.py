@@ -17,8 +17,38 @@ from sqlalchemy.orm import Session
 from apps.api.src.core.config import settings
 from packages.db.session import get_db
 from packages.db.models import User, Organization, AuditLog
+from packages.db.models.auth_org import Organization as OrganizationModel
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")
+JWT_ALGORITHM = "HS256"
+MAX_TOKEN_LENGTH = 8192
+BUILDER_ROLES = {"buyer", "approver", "builder", "viewer"}
+VENDOR_ROLES = {"vendor", "vendor_admin"}
+
+
+def role_allowed_for_org(role: Optional[str], org_type: Optional[str]) -> bool:
+    if role == "admin" or role == "platform_admin":
+        return org_type == "admin"
+    if role in BUILDER_ROLES:
+        return org_type == "builder"
+    if role in VENDOR_ROLES:
+        return org_type == "vendor"
+    return False
+
+
+def active_org_for_user(db: Session, user: User) -> Optional[Organization]:
+    if not user or not getattr(user, "org_id", None):
+        return None
+    org = (
+        db.query(OrganizationModel)
+        .filter(OrganizationModel.id == user.org_id, OrganizationModel.is_active == True)  # noqa: E712
+        .first()
+    )
+    if org is None:
+        return None
+    if not role_allowed_for_org(getattr(user, "role", None), getattr(org, "org_type", None)):
+        return None
+    return org
 
 INSECURE_PLACEHOLDER_SECRETS = {
     "nanjilbuilds_super_secure_secret_key_kanyakumari_2026",
@@ -145,8 +175,18 @@ def create_vendor_invite_token(rfq_id: str, vendor_id: str, ttl_seconds: int = 6
 
 def verify_vendor_invite_token(token: str, expected_rfq_id: Optional[str] = None) -> Optional[dict]:
     key = get_vendor_invite_signing_key()
-    parts = (token or "").split(".")
+    if not token or len(token) > MAX_TOKEN_LENGTH:
+        return None
+    parts = token.split(".")
     if len(parts) != 3:
+        return None
+    try:
+        header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
+        if not isinstance(header, dict) or header.get("alg") != JWT_ALGORITHM:
+            return None
+        if header.get("typ") not in (None, "JWT"):
+            return None
+    except Exception:
         return None
     segment = f"{parts[0]}.{parts[1]}"
     expected = _b64url(hmac.new(key, segment.encode("utf-8"), hashlib.sha256).digest())
@@ -154,18 +194,58 @@ def verify_vendor_invite_token(token: str, expected_rfq_id: Optional[str] = None
         return None
     try:
         payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
-        if not payload or payload.get("kind") != "vendor_invite":
+        if not isinstance(payload, dict) or payload.get("kind") != "vendor_invite":
             return None
         exp = payload.get("exp")
-        if exp is not None and datetime.now(timezone.utc).timestamp() > float(exp):
+        if isinstance(exp, bool) or not isinstance(exp, (int, float)):
             return None
-        if not payload.get("rfq_id") or not payload.get("vendor_id"):
+        if datetime.now(timezone.utc).timestamp() > float(exp):
+            return None
+        if not isinstance(payload.get("rfq_id"), str) or not payload.get("rfq_id"):
+            return None
+        if not isinstance(payload.get("vendor_id"), str) or not payload.get("vendor_id"):
             return None
         if expected_rfq_id and payload.get("rfq_id") != expected_rfq_id:
             return None
-        return {"rfq_id": str(payload["rfq_id"]), "vendor_id": str(payload["vendor_id"])}
+        return {"rfq_id": payload["rfq_id"], "vendor_id": payload["vendor_id"]}
     except Exception:
         return None
+
+
+def _decode_session_payload(token: str) -> Optional[dict]:
+    if not token or len(token) > MAX_TOKEN_LENGTH:
+        return None
+    secret = get_jwt_signing_secret()
+    try:
+        payload = jwt.decode(
+            token,
+            secret,
+            algorithms=[JWT_ALGORITHM],
+            options={
+                "require": ["sub", "exp", "iat", "role", "org_id"],
+                "verify_signature": True,
+                "verify_exp": True,
+                "verify_iat": True,
+            },
+        )
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if not isinstance(payload.get("sub"), str) or not payload["sub"].strip():
+        return None
+    if not isinstance(payload.get("role"), str) or not payload["role"]:
+        return None
+    if not isinstance(payload.get("org_id"), str) or not payload["org_id"]:
+        return None
+    exp = payload.get("exp")
+    iat = payload.get("iat")
+    now = datetime.now(timezone.utc).timestamp()
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)) or now > float(exp):
+        return None
+    if isinstance(iat, bool) or not isinstance(iat, (int, float)) or float(iat) > now + 60:
+        return None
+    return payload
 
 
 def get_optional_current_user(request: Request, db: Session = Depends(get_db)) -> Optional[User]:
@@ -175,16 +255,16 @@ def get_optional_current_user(request: Request, db: Session = Depends(get_db)) -
     token = auth_header[7:].strip()
     if not token:
         return None
-    secret = get_jwt_signing_secret()
-    try:
-        payload = jwt.decode(token, secret, algorithms=[settings.ALGORITHM])
-        user_id: Optional[str] = payload.get("sub")
-        if not user_id:
-            return None
-    except jwt.PyJWTError:
+    payload = _decode_session_payload(token)
+    if payload is None:
         return None
-    user = db.query(User).filter(User.id == user_id, User.is_active == True).first()
+    user_id = payload.get("sub")
+    user = db.query(User).filter(User.id == user_id, User.is_active == True).first()  # noqa: E712
     if user is None or not token_version_matches(user, payload):
+        return None
+    if str(payload.get("org_id")) != str(user.org_id) or str(payload.get("role")) != str(user.role):
+        return None
+    if active_org_for_user(db, user) is None:
         return None
     return user
 
@@ -209,9 +289,11 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     secret = get_jwt_signing_secret()
     to_encode = data.copy()
-    expire = datetime.now(timezone.utc) + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
-    to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, secret, algorithm=settings.ALGORITHM)
+    now = datetime.now(timezone.utc)
+    expire = now + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
+    to_encode.update({"iat": now, "exp": expire})
+    return jwt.encode(to_encode, secret, algorithm=JWT_ALGORITHM)
+
 
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> User:
     credentials_exception = HTTPException(
@@ -219,30 +301,91 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    secret = get_jwt_signing_secret()
-    try:
-        payload = jwt.decode(token, secret, algorithms=[settings.ALGORITHM])
-        user_id: str = payload.get("sub")
-        if user_id is None:
-            raise credentials_exception
-    except jwt.PyJWTError:
+    payload = _decode_session_payload(token)
+    if payload is None:
         raise credentials_exception
-
-    user = db.query(User).filter(User.id == user_id, User.is_active == True).first()
+    user_id: str = payload.get("sub")
+    user = db.query(User).filter(User.id == user_id, User.is_active == True).first()  # noqa: E712
     if user is None or not token_version_matches(user, payload):
         raise credentials_exception
+    if str(payload.get("org_id")) != str(user.org_id) or str(payload.get("role")) != str(user.role):
+        raise credentials_exception
+    if active_org_for_user(db, user) is None:
+        raise credentials_exception
     return user
+
 
 def require_roles(*allowed_roles):
     """Role-based access control dependency"""
     def role_checker(current_user: User = Depends(get_current_user)):
-        if current_user.role not in allowed_roles and current_user.role != "admin":
+        is_admin = current_user.role in {"admin", "platform_admin"}
+        if current_user.role not in allowed_roles and not is_admin:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Operation not permitted for role: {current_user.role}"
             )
         return current_user
     return role_checker
+
+
+OTP_PROOF_TTL_SECONDS = 300
+
+
+def _otp_proof_key() -> bytes:
+    base = get_jwt_signing_secret().encode("utf-8")
+    return hmac.new(base, b"nanjilbuilds:registration_otp_proof:v1", hashlib.sha256).digest()
+
+
+def create_otp_proof(otp_id: str, phone: str, purpose: str, ttl_seconds: int = OTP_PROOF_TTL_SECONDS) -> str:
+    now = int(datetime.now(timezone.utc).timestamp())
+    header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
+    payload = _b64url(json.dumps({
+        "kind": "registration_otp_proof",
+        "otp_id": str(otp_id),
+        "phone": str(phone),
+        "purpose": str(purpose),
+        "iat": now,
+        "exp": now + ttl_seconds,
+    }, separators=(",", ":")).encode("utf-8"))
+    segment = f"{header}.{payload}"
+    sig = _b64url(hmac.new(_otp_proof_key(), segment.encode("utf-8"), hashlib.sha256).digest())
+    return f"{segment}.{sig}"
+
+
+def verify_otp_proof(token: str, expected_phone: str, expected_purpose: Optional[str] = "registration") -> Optional[dict]:
+    if not token or len(token) > MAX_TOKEN_LENGTH:
+        return None
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
+        if not isinstance(header, dict) or header.get("alg") != JWT_ALGORITHM:
+            return None
+    except Exception:
+        return None
+    segment = f"{parts[0]}.{parts[1]}"
+    expected = _b64url(hmac.new(_otp_proof_key(), segment.encode("utf-8"), hashlib.sha256).digest())
+    if not hmac.compare_digest(expected, parts[2]):
+        return None
+    try:
+        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+        if not isinstance(payload, dict) or payload.get("kind") != "registration_otp_proof":
+            return None
+        exp = payload.get("exp")
+        if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+            return None
+        if datetime.now(timezone.utc).timestamp() > float(exp):
+            return None
+        if payload.get("phone") != expected_phone:
+            return None
+        if expected_purpose is not None and payload.get("purpose") != expected_purpose:
+            return None
+        if not isinstance(payload.get("otp_id"), str) or not payload.get("otp_id"):
+            return None
+        return payload
+    except Exception:
+        return None
 
 def log_audit_event(
     db: Session,

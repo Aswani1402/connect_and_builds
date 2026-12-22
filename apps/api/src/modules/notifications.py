@@ -14,12 +14,13 @@ from packages.db.models import (
     WhatsAppOTP,
     WhatsAppTemplate,
 )
-from apps.api.src.core.security import get_current_user, require_roles, log_audit_event
+from apps.api.src.core.security import create_otp_proof, get_current_user, require_roles, log_audit_event
 from apps.api.src.core.whatsapp import (
     ConsentError,
     OTPError,
     OTP_PURPOSE_PHONE_VERIFICATION,
     WhatsAppError,
+    check_and_record_webhook_replay,
     check_otp_rate_limit,
     ensure_default_templates,
     get_active_consent,
@@ -30,6 +31,7 @@ from apps.api.src.core.whatsapp import (
     record_consent,
     revoke_consent,
     send_template_message,
+    validate_meta_webhook_timestamp,
     verify_meta_challenge,
     verify_meta_webhook_signature,
     verify_otp,
@@ -308,8 +310,9 @@ def send_whatsapp_otp(
 ):
     """Issue a hashed, expiring OTP and deliver it through the provider.
 
-    In mock mode the code is returned as ``debug_code`` so local development and
-    tests can complete the flow without any paid service or real message.
+    In mock mode the code is returned as ``debug_code`` outside production so
+    local development and tests can complete the flow without any paid service
+    or real message.
     """
     phone = normalize_phone(req.phone)
     if not phone:
@@ -347,11 +350,14 @@ def verify_whatsapp_otp(
         if exc.remaining_attempts is not None:
             detail["remaining_attempts"] = exc.remaining_attempts
         raise HTTPException(status_code=400, detail=detail)
+    proof = create_otp_proof(row.id, row.phone, row.purpose)
     return {
         "status": "success",
         "verified": True,
         "phone": row.phone,
         "purpose": row.purpose,
+        "otp_proof": proof,
+        "registration_token": proof,
     }
 
 
@@ -411,6 +417,10 @@ async def handle_whatsapp_webhook(request: Request, db: Session = Depends(get_db
     signature = request.headers.get("x-hub-signature-256")
     if not verify_meta_webhook_signature(raw_body, signature):
         raise HTTPException(status_code=401, detail="Invalid WhatsApp webhook signature")
+    import hashlib
+    replay_key = f"{signature}:{hashlib.sha256(raw_body).hexdigest()}"
+    if not check_and_record_webhook_replay(replay_key):
+        raise HTTPException(status_code=409, detail="Replayed WhatsApp webhook delivery")
 
     try:
         payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
@@ -452,6 +462,8 @@ async def handle_whatsapp_webhook(request: Request, db: Session = Depends(get_db
 
     if not isinstance(payload, dict) or "entry" not in payload:
         raise HTTPException(status_code=400, detail="Unsupported WhatsApp webhook payload")
+    if not validate_meta_webhook_timestamp(payload):
+        raise HTTPException(status_code=400, detail="Stale or invalid WhatsApp webhook timestamp")
     handled = process_meta_webhook_payload(db, payload)
     return {"status": "success", "handled": handled}
 

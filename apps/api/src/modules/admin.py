@@ -1,30 +1,122 @@
 from datetime import datetime, timezone
 import json
 from typing import Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, case, and_, or_
 
 from packages.db.session import get_db
 from packages.db.models import (
     Material, MaterialAlias, Category, Subcategory, ServiceCategory, Service,
     Vendor, VendorVerification, VendorMaterialMapping, VendorServiceMapping,
     VendorProductListing,
-    RFQ, Quote, PurchaseOrder, AuditLog, Organization, User
+    RFQ, Quote, PurchaseOrder, AuditLog, Organization, User, Requirement,
+    Integration, IntegrationCredential, WebhookEndpoint, WebhookDelivery,
+    WebhookScheduledJob, NotificationLog,
 )
-from apps.api.src.core.security import require_roles, log_audit_event
+from apps.api.src.core.security import require_roles, log_audit_event, role_allowed_for_org
 
 router = APIRouter(prefix="/admin", tags=["Platform Administration & Metrics"])
 
 class VerificationReviewRequest(BaseModel):
-    decision: str # approve, reject
+    decision: str # approve, reject, request_correction
     notes: Optional[str] = None
     reason: Optional[str] = None
+
+
+def _admin_requirement_dict(r: Requirement, org_name: Optional[str] = None) -> dict:
+    """Admin-only requirement view, including the internal builder contact snapshot.
+
+    Explicit allowlist: no password hash, OTP, proof, token or auth credential is
+    ever serialized. Builder contact fields are per-requirement snapshots.
+    """
+    return {
+        "id": r.id,
+        "requirement_code": r.requirement_code or r.id,
+        "title": r.title,
+        "description": r.instructions,
+        "status": r.status,
+        "org_id": r.org_id,
+        "org_name": org_name,
+        "project_id": r.project_id,
+        "delivery_address": r.delivery_address,
+        "delivery_date": r.delivery_date.isoformat() if r.delivery_date else None,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "contact_name": r.contact_name,
+        "contact_phone": r.contact_phone,
+    }
+
+
+@router.get("/requirements")
+def admin_list_requirements(
+    limit: int = Query(100, ge=1, le=500),
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Cross-tenant requirement list for the admin console. Admin role enforced."""
+    rows = (
+        db.query(Requirement, Organization.name)
+        .outerjoin(Organization, Organization.id == Requirement.org_id)
+        .order_by(Requirement.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return {"requirements": [_admin_requirement_dict(r, name) for r, name in rows]}
+
+
+@router.get("/requirements/{requirement_id}")
+def admin_requirement_detail(
+    requirement_id: str,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Cross-tenant requirement detail for the admin console. Admin role enforced."""
+    r = db.query(Requirement).filter(Requirement.id == requirement_id).first()
+    if r is None:
+        r = db.query(Requirement).filter(Requirement.requirement_code == requirement_id).first()
+    if r is None:
+        raise HTTPException(status_code=404, detail="Requirement not found")
+    org = db.query(Organization).filter(Organization.id == r.org_id).first()
+    return _admin_requirement_dict(r, org.name if org else None)
+
 
 class CatalogueReviewActionRequest(BaseModel):
     action: str # approve, reject, request_verification
     reason: Optional[str] = None
+
+def _admin_open_rfqs():
+    return func.lower(RFQ.status).in_(["open", "issued", "active", "submitted"])
+
+
+def _admin_overdue_rfqs():
+    return or_(RFQ.collection_deadline < func.now(),
+               and_(RFQ.collection_deadline.is_(None), RFQ.submission_deadline < func.current_date()))
+
+
+@router.get("/rfqs")
+def admin_list_rfqs(status: str = Query("all"), q: str = Query(""), limit: int = Query(50, ge=1, le=200),
+                    offset: int = Query(0, ge=0), user=Depends(require_roles("admin")), db: Session = Depends(get_db)):
+    """Admin-only read-only RFQ monitor including unawarded RFQs."""
+    rows = db.query(RFQ, Organization.name, Requirement.requirement_code, Requirement.title).outerjoin(
+        Organization, Organization.id == RFQ.org_id).outerjoin(Requirement, Requirement.id == RFQ.requirement_id)
+    status = status.strip().lower()
+    if status in ("active", "overdue"):
+        rows = rows.filter(_admin_open_rfqs())
+        if status == "overdue": rows = rows.filter(_admin_overdue_rfqs())
+    elif status != "all": rows = rows.filter(func.lower(RFQ.status) == status)
+    term = q.strip().lower()[:200]
+    if term: rows = rows.filter(or_(*[func.lower(col).contains(term, autoescape=True) for col in (RFQ.rfq_number, RFQ.title, Organization.name, Requirement.requirement_code)]))
+    total = rows.count()
+    now = datetime.now(timezone.utc)
+    records = []
+    for rfq, name, code, title in rows.order_by(RFQ.created_at.desc(), RFQ.id.desc()).offset(offset).limit(limit):
+        deadline = rfq.collection_deadline
+        if deadline and deadline.tzinfo is None: deadline = deadline.replace(tzinfo=timezone.utc)
+        overdue = rfq.status.lower() in ("open", "issued", "active", "submitted") and (deadline < now if deadline else bool(rfq.submission_deadline and rfq.submission_deadline < now.date()))
+        records.append({"id": rfq.id, "rfq_number": rfq.rfq_number, "title": rfq.title or title, "status": rfq.status, "org_id": rfq.org_id, "builder_name": name, "requirement_code": code, "created_at": rfq.created_at, "submission_deadline": rfq.submission_deadline, "collection_deadline": deadline, "overdue": overdue, "quotes_count": db.query(Quote).filter(Quote.rfq_id == rfq.id).count(), "purchase_orders_count": db.query(PurchaseOrder).filter(PurchaseOrder.rfq_id == rfq.id).count()})
+    return {"rfqs": records, "total": total, "limit": limit, "offset": offset}
+
 
 @router.get("/overview")
 def get_admin_overview(user = Depends(require_roles("admin")), db: Session = Depends(get_db)):
@@ -45,6 +137,15 @@ def get_admin_overview(user = Depends(require_roles("admin")), db: Session = Dep
     total_pos = db.query(PurchaseOrder).count()
 
     return {
+        "accounts": {
+            "users": db.query(User).count(), "active_users": db.query(User).filter(User.is_active == True).count(),
+            "organizations": db.query(Organization).count(), "active_organizations": db.query(Organization).filter(Organization.is_active == True).count(),
+        },
+        "integrations": {
+            "enabled": db.query(Integration).filter(Integration.is_enabled == True).count(),
+            "retrying_deliveries": db.query(WebhookDelivery).filter(WebhookDelivery.status == "retrying").count(),
+            "failed_deliveries": db.query(WebhookDelivery).filter(WebhookDelivery.status.in_(["failed", "failed_permanent", "dead_letter"])).count(),
+        },
         "catalogue": {
             "categories": total_categories,
             "subcategories": total_subcategories,
@@ -61,6 +162,10 @@ def get_admin_overview(user = Depends(require_roles("admin")), db: Session = Dep
             "duplicate_review_flagged": duplicate_flagged_vendors,
         },
         "procurement": {
+            "requirements": db.query(Requirement).count(),
+            "active_rfqs": db.query(RFQ).filter(_admin_open_rfqs()).count(),
+            "overdue_rfqs": db.query(RFQ).filter(_admin_open_rfqs(), _admin_overdue_rfqs()).count(),
+            "pending_purchase_orders": db.query(PurchaseOrder).filter(PurchaseOrder.status == "pending_approval").count(),
             "rfqs": total_rfqs,
             "quotes": total_quotes,
             "purchase_orders": total_pos
@@ -248,12 +353,12 @@ def transition_catalogue_review(
 
 @router.get("/verifications")
 def list_pending_verifications(
-    status: Optional[str] = Query(None, description="Filter by status: pending, approved, rejected"),
+    status: Optional[str] = Query(None, description="Filter by status: pending, approved, rejected, correction_requested"),
     user = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
     q = db.query(VendorVerification)
-    if status and status in {"pending", "approved", "rejected"}:
+    if status and status in {"pending", "approved", "rejected", "correction_requested"}:
         q = q.filter(VendorVerification.status == status)
     verifs = q.order_by(VendorVerification.created_at.desc()).all()
     results = []
@@ -287,38 +392,37 @@ def review_verification(
     user = Depends(require_roles("admin")),
     db: Session = Depends(get_db)
 ):
-    v = db.query(VendorVerification).filter(VendorVerification.id == verification_id).first()
+    v = db.query(VendorVerification).filter(VendorVerification.id == verification_id).with_for_update().first()
     if not v:
         raise HTTPException(status_code=404, detail="Verification request not found")
-
-    vendor = db.query(Vendor).filter(Vendor.id == v.vendor_id).first()
-    now_utc = datetime.now(timezone.utc)
+    if v.status != "pending":
+        raise HTTPException(status_code=409, detail="Verification request has already been reviewed")
+    vendor = db.query(Vendor).filter(Vendor.id == v.vendor_id).with_for_update().first()
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Vendor not found")
     decision = (req.decision or "").strip().lower()
     reason_text = (req.reason or req.notes or "").strip() or None
-
-    if decision == "approve":
-        v.status = "approved"
-        v.reviewed_by = user.id
-        v.reviewed_at = now_utc
-        v.reviewer_notes = reason_text or req.notes
-        v.rejection_reason = None
-        if vendor:
-            vendor.is_verified = True
-            vendor.verification_status = "verified"
-            vendor.is_public_directory = True
-    elif decision == "reject":
-        if not reason_text:
-            raise HTTPException(status_code=400, detail="A rejection reason or reviewer note is required when rejecting.")
-        v.status = "rejected"
-        v.reviewed_by = user.id
-        v.reviewed_at = now_utc
-        v.reviewer_notes = reason_text
-        v.rejection_reason = reason_text
-        if vendor:
-            vendor.is_verified = False
-            vendor.verification_status = "rejected"
+    if decision not in {"approve", "reject", "request_correction"}:
+        raise HTTPException(status_code=400, detail="Decision must be approve, reject or request_correction")
+    if decision != "approve" and not reason_text:
+        raise HTTPException(status_code=400, detail="A reviewer reason is required for rejection or correction")
+    if reason_text and len(reason_text) > 2000:
+        raise HTTPException(status_code=400, detail="Review reason is too long")
+    approved = decision == "approve"
+    next_status = "approved" if approved else ("rejected" if decision == "reject" else "correction_requested")
+    v.status = next_status
+    v.reviewed_by = user.id
+    v.reviewed_at = datetime.now(timezone.utc)
+    v.reviewer_notes = reason_text
+    v.rejection_reason = reason_text if decision == "reject" else None
+    vendor.is_verified = approved
+    vendor.verification_status = "verified" if approved else next_status
+    if approved:
+        if not vendor.trust_level or vendor.trust_level == "unverified":
+            vendor.trust_level = "basic"
+        vendor.is_public_directory = True
     else:
-        raise HTTPException(status_code=400, detail="Decision must be 'approve' or 'reject'")
+        vendor.trust_level = "unverified"
 
     db.commit()
     db.refresh(v)
@@ -339,6 +443,7 @@ def review_verification(
         "reviewed_by": v.reviewed_by,
         "reviewed_at": v.reviewed_at.isoformat() if v.reviewed_at else None,
         "rejection_reason": v.rejection_reason,
+        "reviewer_notes": v.reviewer_notes,
     }
 
 @router.get("/audit-logs")
@@ -365,7 +470,7 @@ def list_audit_logs(
 class AddMaterialRequest(BaseModel):
     name: str
     category_id: str
-    subcategory_id: Optional[str] = None
+    subcategory_id: str
     unit: str = "Unit"
     spec: Optional[str] = None
 
@@ -417,10 +522,43 @@ def toggle_vendor_verification(
     if not vendor:
         raise HTTPException(status_code=404, detail="Vendor not found")
     vendor.is_verified = not vendor.is_verified
-    vendor.verification_status = "verified" if vendor.is_verified else "pending"
+    vendor.verification_status = "verified" if vendor.is_verified else "unverified"
+    if vendor.is_verified and (not vendor.trust_level or vendor.trust_level == "unverified"):
+        vendor.trust_level = "basic"
+    elif not vendor.is_verified:
+        vendor.trust_level = "unverified"
     db.commit()
     log_audit_event(db, "VENDOR_STATUS_TOGGLED", "vendor", vendor.id, user=user, details={"is_verified": vendor.is_verified})
     return {"id": vendor.id, "name": vendor.name, "is_verified": vendor.is_verified, "verification_status": vendor.verification_status}
+
+class VendorVerificationDecision(BaseModel):
+    is_verified: StrictBool
+    reason: str
+
+
+@router.post("/vendors/{vendor_id}/verification")
+def set_vendor_verification(vendor_id: str, req: VendorVerificationDecision, user=Depends(require_roles("admin")), db: Session=Depends(get_db)):
+    reason = req.reason.strip()
+    if not reason or len(reason) > 2000:
+        raise HTTPException(status_code=400, detail="A verification decision reason is required (maximum 2,000 characters)")
+    vendor = db.query(Vendor).filter(Vendor.id == vendor_id).with_for_update().first()
+    if not vendor:
+        raise HTTPException(status_code=404, detail="Vendor not found")
+    previous = bool(vendor.is_verified)
+    if previous != req.is_verified:
+        vendor.is_verified = req.is_verified
+        vendor.verification_status = "verified" if req.is_verified else "unverified"
+        if req.is_verified:
+            if not vendor.trust_level or vendor.trust_level == "unverified":
+                vendor.trust_level = "basic"
+        else:
+            vendor.trust_level = "unverified"
+        db.commit()
+        log_audit_event(db, "VENDOR_VERIFICATION_TOGGLED", "vendor", vendor.id, user=user,
+                        details={"previous_is_verified": previous, "is_verified": req.is_verified, "reason": reason})
+    return {"id": vendor.id, "is_verified": bool(vendor.is_verified),
+            "verification_status": vendor.verification_status, "trust_level": vendor.trust_level}
+
 
 @router.post("/materials")
 def add_admin_material(
@@ -428,30 +566,31 @@ def add_admin_material(
     user = Depends(require_roles("admin")),
     db: Session = Depends(get_db)
 ):
-    cat = db.query(Category).filter(Category.id == req.category_id).first()
-    if not cat:
-        raise HTTPException(status_code=400, detail="Invalid Category ID")
-    
-    subcat_id = req.subcategory_id
-    if not subcat_id:
-        subcat = db.query(Subcategory).filter(Subcategory.category_id == cat.id).first()
-        subcat_id = subcat.id if subcat else None
-    
-    if not subcat_id:
-        raise HTTPException(status_code=400, detail="Category has no subcategories. Please create a subcategory first.")
-
-    mat = Material(
-        category_id=cat.id,
-        subcategory_id=subcat_id,
-        name=req.name.strip(),
-        spec=req.spec.strip() if req.spec else None,
-        unit=req.unit.strip() or "Unit"
-    )
+    name = req.name.strip()
+    unit = req.unit.strip() or "Unit"
+    spec = req.spec.strip() if req.spec else None
+    if not name or len(name) > 255 or len(unit) > 50:
+        raise HTTPException(status_code=400, detail="Invalid material name or unit")
+    subcat = db.query(Subcategory).filter(
+        Subcategory.id == req.subcategory_id, Subcategory.category_id == req.category_id
+    ).first()
+    if not subcat:
+        raise HTTPException(status_code=400, detail="Subcategory does not belong to the selected category")
+    existing = db.query(Material).filter(
+        Material.subcategory_id == subcat.id,
+        func.lower(func.trim(Material.name)) == name.lower(),
+        func.lower(func.trim(func.coalesce(Material.spec, ""))) == (spec or "").lower(),
+        func.lower(func.trim(Material.unit)) == unit.lower(),
+    ).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="An identical material already exists in this subcategory")
+    mat = Material(category_id=req.category_id, subcategory_id=subcat.id, name=name, spec=spec, unit=unit)
     db.add(mat)
     db.commit()
     db.refresh(mat)
-    log_audit_event(db, "MATERIAL_CREATED", "material", mat.id, user=user)
+    log_audit_event(db, "MATERIAL_CREATED", "material", mat.id, user=user, details={"category_id": mat.category_id, "subcategory_id": mat.subcategory_id})
     return {"id": mat.id, "name": mat.name, "category_id": mat.category_id, "subcategory_id": mat.subcategory_id, "unit": mat.unit}
+
 
 @router.get("/builders")
 def list_admin_builders(
@@ -686,8 +825,9 @@ def list_duplicate_reviews(
 
 
 class ListingReviewRequest(BaseModel):
-    decision: str # approved / approve / rejected / reject
+    decision: str # approved / approve / rejected / reject / request_correction
     notes: Optional[str] = None
+    reason: Optional[str] = None
 
 
 @router.get("/listings")
@@ -750,18 +890,28 @@ def review_admin_product_listing(
         raise HTTPException(status_code=404, detail="Product listing not found")
 
     dec = (req.decision or "").strip().lower()
+    decided_action = dec
     if dec in {"approve", "approved"}:
         next_status = "approved"
+        decided_action = "approved"
     elif dec in {"reject", "rejected"}:
         next_status = "rejected"
+        decided_action = "rejected"
+    elif dec in {"request_correction", "request-correction", "corrections", "correction_requested"}:
+        next_status = "rejected"
+        decided_action = "correction_requested"
     else:
-        raise HTTPException(status_code=400, detail="Decision must be approve/approved or reject/rejected")
+        raise HTTPException(status_code=400, detail="Decision must be approve/approved, reject/rejected or request_correction")
+
+    reason = (req.reason or req.notes or "").strip()
+    if decided_action in {"rejected", "correction_requested"} and not reason:
+        raise HTTPException(status_code=400, detail="A rejection/correction reason is required")
 
     now_utc = datetime.now(timezone.utc)
     pl.listing_status = next_status
     pl.reviewed_by = user.id
     pl.reviewed_at = now_utc
-    pl.review_notes = (req.notes or "").strip() or None
+    pl.review_notes = (req.reason or req.notes or "").strip() or None
 
     if next_status == "approved" and pl.material_id:
         existing_map = (
@@ -798,14 +948,16 @@ def review_admin_product_listing(
         "vendor_product_listing",
         pl.id,
         user=user,
-        details={"decision": next_status, "vendor_id": pl.vendor_id, "material_id": pl.material_id},
+        details={"decision": next_status, "action": decided_action, "reason": reason or None, "vendor_id": pl.vendor_id, "material_id": pl.material_id},
     )
     return {
         "id": pl.id,
         "listing_status": pl.listing_status,
+        "decision": decided_action,
         "reviewed_by": pl.reviewed_by,
         "reviewed_at": pl.reviewed_at.isoformat() if pl.reviewed_at else None,
         "review_notes": pl.review_notes,
+        "rejection_reason": pl.review_notes if next_status == "rejected" else None,
     }
 
 # ---------------------------------------------------------------------------
@@ -860,7 +1012,7 @@ def set_vendor_trust_level(
 
 class UserAdminUpdateRequest(BaseModel):
     role: Optional[str] = None
-    is_active: Optional[bool] = None
+    is_active: Optional[StrictBool] = None
     full_name: Optional[str] = None
     phone: Optional[str] = None
 
@@ -871,7 +1023,7 @@ class OrganizationUpdateRequest(BaseModel):
     second_approval_above_paise: Optional[int] = None
 
 
-ALLOWED_USER_ROLES = {"admin", "buyer", "approver", "vendor", "vendor_admin", "viewer", "platform_admin"}
+ALLOWED_USER_ROLES = {"admin", "buyer", "approver", "builder", "vendor", "vendor_admin", "viewer"}
 
 
 @router.get("/users")
@@ -918,39 +1070,26 @@ def update_admin_user(
     db: Session = Depends(get_db),
 ):
     """Update role, active status, name or phone for a user. Guards the last active admin."""
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
-
-    if req.role is not None:
-        role = req.role.strip().lower()
-        if role not in ALLOWED_USER_ROLES:
-            raise HTTPException(status_code=400, detail=f"role must be one of {sorted(ALLOWED_USER_ROLES)}")
-        if target.role == "admin" and role != "admin":
-            remaining = (
-                db.query(User)
-                .filter(User.role == "admin", User.is_active == True, User.id != target.id)
-                .count()
-            )
-            if remaining == 0:
-                raise HTTPException(status_code=400, detail="Cannot demote the last active administrator")
-        target.role = role
-
-    if req.is_active is not None:
-        if not req.is_active and target.id == caller.id:
-            raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
-        if not req.is_active and target.role == "admin":
-            remaining = (
-                db.query(User)
-                .filter(User.role == "admin", User.is_active == True, User.id != target.id)
-                .count()
-            )
-            if remaining == 0:
-                raise HTTPException(status_code=400, detail="Cannot deactivate the last active administrator")
-        target.is_active = bool(req.is_active)
-        if not target.is_active:
-            # Revoke all existing JWTs for the deactivated account.
-            target.token_version = int(target.token_version or 0) + 1
+    org = db.query(Organization).filter(Organization.id == target.org_id).first()
+    if not org:
+        raise HTTPException(status_code=400, detail="Organisation missing")
+    previous_role, previous_active = target.role, target.is_active
+    role = req.role.strip().lower() if req.role is not None else target.role
+    active = req.is_active if req.is_active is not None else bool(target.is_active)
+    if req.role is not None and (role not in ALLOWED_USER_ROLES or not role_allowed_for_org(role, org.org_type)):
+        raise HTTPException(status_code=400, detail="Role is not permitted for this organisation type")
+    if target.role == "admin" and (role != "admin" or not active):
+        raise HTTPException(status_code=400, detail="Platform administrators cannot be deactivated or demoted through general user management")
+    if role == "admin" and target.role != "admin":
+        raise HTTPException(status_code=400, detail="Use secure administrator provisioning for administrator access")
+    if req.is_active is True and not org.is_active:
+        raise HTTPException(status_code=400, detail="Activate the organisation before activating its users")
+    if role != previous_role or active != bool(previous_active):
+        target.token_version = int(target.token_version or 0) + 1
+    target.role, target.is_active = role, active
 
     if req.full_name is not None:
         name = req.full_name.strip()
@@ -968,7 +1107,7 @@ def update_admin_user(
         "user",
         target.id,
         user=caller,
-        details={"role": target.role, "is_active": target.is_active},
+        details={"role": target.role, "is_active": target.is_active, "previous_role": previous_role, "previous_active": previous_active},
     )
     return {
         "id": target.id,
@@ -1018,18 +1157,29 @@ def list_admin_organizations(
     }
 
 
+class OrganizationStatusRequest(BaseModel):
+    is_active: Optional[StrictBool] = None
+
+
 @router.post("/organizations/{org_id}/toggle-active")
 def toggle_admin_organization(
     org_id: str,
+    req: Optional[OrganizationStatusRequest] = None,
     caller=Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    org = db.query(Organization).filter(Organization.id == org_id).first()
+    org = db.query(Organization).filter(Organization.id == org_id).with_for_update().first()
     if not org:
         raise HTTPException(status_code=404, detail="Organisation not found")
-    if org.id == caller.org_id:
-        raise HTTPException(status_code=400, detail="You cannot deactivate your own organisation")
-    org.is_active = not org.is_active
+    next_active = req.is_active if req and req.is_active is not None else not org.is_active
+    if not next_active and (org.id == caller.org_id or org.org_type == "admin"):
+        raise HTTPException(status_code=400, detail="Platform administrator organisations cannot be deactivated here")
+    if bool(org.is_active) == next_active:
+        return {"id": org.id, "is_active": org.is_active}
+    org.is_active = next_active
+    if not next_active:
+        db.query(User).filter(User.org_id == org.id).update(
+            {User.token_version: func.coalesce(User.token_version, 0) + 1}, synchronize_session=False)
     db.commit()
     log_audit_event(
         db,
@@ -1079,3 +1229,683 @@ def update_admin_organization(
         "auto_approve_under_paise": int(org.auto_approve_under_paise or 0),
         "second_approval_above_paise": int(org.second_approval_above_paise or 0),
     }
+
+
+# ---------------------------------------------------------------------------
+# Stage 9: Admin integration dashboard (read + containment actions)
+# Reuses the live integration/outbox/notification tables; no new monitoring
+# tables. Secrets (API key plaintext/hash, webhook signing secret) are never
+# serialized. Mirrors the Next.js adminIntegrationOverview contract.
+# ---------------------------------------------------------------------------
+
+_ADMIN_INTEGRATION_STATUSES = {"all", "connected", "disconnected", "disabled", "attention", "healthy", "inactive"}
+
+
+def _ai_iso(value) -> Optional[str]:
+    if not value:
+        return None
+    try:
+        return value.isoformat()
+    except Exception:
+        return str(value)
+
+
+def _ai_max_iso(values) -> Optional[str]:
+    latest_raw = None
+    latest_iso = None
+    for value in values:
+        if not value:
+            continue
+        iso_v = _ai_iso(value)
+        if not iso_v:
+            continue
+        raw_key = str(value)
+        if latest_iso is None or raw_key > str(latest_raw):
+            latest_raw = value
+            latest_iso = iso_v
+    return latest_iso
+
+
+def _ai_safe_url(url: Optional[str]) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(raw)
+        suffix = "?…" if parts.query else ""
+        return f"{parts.scheme}://{parts.netloc}{parts.path}{suffix}"
+    except Exception:
+        return raw.split("?")[0][:300]
+
+
+def _ai_truncate(value: Optional[str], limit: int = 300) -> Optional[str]:
+    if not value:
+        return None
+    text = str(value)
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _ai_mask_recipient(value: Optional[str]) -> str:
+    raw = str(value or "").strip()
+    if len(raw) <= 2:
+        return "***"
+    return "***" + raw[-2:]
+
+
+def _ai_subscribed_events(raw: Optional[str]) -> list:
+    try:
+        parsed = json.loads(raw or "[]")
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
+def _ai_credential_matches(cred: IntegrationCredential, intg: Integration) -> bool:
+    if cred.integration_id:
+        return str(cred.integration_id) == str(intg.id)
+    return str(cred.org_id or "") == str(intg.org_id or "")
+
+
+def _ai_credential_dict(cred: IntegrationCredential) -> dict:
+    revoked = (not bool(cred.is_active)) or cred.revoked_at is not None
+    return {
+        "id": cred.id,
+        "key_label": cred.key_label,
+        "key_prefix": cred.key_prefix,
+        "status": "revoked" if revoked else "active",
+        "is_active": not revoked,
+        "last_used_at": _ai_iso(cred.last_used_at),
+        "revoked_at": _ai_iso(cred.revoked_at),
+        "created_at": _ai_iso(cred.created_at),
+    }
+
+
+def _ai_endpoint_dict(ep: WebhookEndpoint) -> dict:
+    return {
+        "id": ep.id,
+        "url": _ai_safe_url(ep.url),
+        "is_enabled": bool(ep.is_enabled),
+        "subscribed_events": _ai_subscribed_events(ep.subscribed_events),
+        "secret_prefix": ep.secret_prefix,
+        "last_verified_at": _ai_iso(ep.last_verified_at),
+        "created_at": _ai_iso(ep.created_at),
+        "updated_at": _ai_iso(ep.updated_at),
+    }
+
+
+def _ai_delivery_dict(d: WebhookDelivery) -> dict:
+    return {
+        "id": d.id,
+        "webhook_endpoint_id": d.webhook_endpoint_id,
+        "event_id": d.event_id,
+        "event_type": d.event_type,
+        "entity_type": d.entity_type,
+        "entity_id": d.entity_id,
+        "status": d.status,
+        "attempt_count": int(d.attempt_count or 0),
+        "last_http_status": d.last_http_status,
+        "last_error": _ai_truncate(d.last_error),
+        "next_retry_at": _ai_iso(d.next_retry_at),
+        "delivered_at": _ai_iso(d.delivered_at),
+        "created_at": _ai_iso(d.created_at),
+    }
+
+
+def _ai_job_dict(j: WebhookScheduledJob) -> dict:
+    return {
+        "id": j.id,
+        "rfq_id": j.rfq_id,
+        "event_type": j.event_type,
+        "status": j.status,
+        "scheduled_for": _ai_iso(j.scheduled_for),
+        "dispatched_at": _ai_iso(j.dispatched_at),
+        "attempts": int(j.attempts or 0),
+        "last_error": _ai_truncate(j.last_error),
+        "created_at": _ai_iso(j.created_at),
+    }
+
+
+def _admin_get_integration_or_404(db: Session, integration_id: str) -> Integration:
+    intg = db.query(Integration).filter(Integration.id == integration_id).first()
+    if not intg:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    return intg
+
+
+class AdminIntegrationReasonRequest(BaseModel):
+    reason: Optional[str] = None
+
+
+@router.get("/integrations")
+def admin_integration_overview(
+    status_filter: Optional[str] = Query(None, alias="status"),
+    provider: Optional[str] = Query(None),
+    org_id: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Cross-tenant integration health, webhook delivery history and scheduled
+    job/notification status for platform admins. Filterable and secret-free."""
+    status_norm = (status_filter or "all").strip().lower()
+    if status_norm not in _ADMIN_INTEGRATION_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"status must be one of {', '.join(sorted(_ADMIN_INTEGRATION_STATUSES))}",
+        )
+
+    integrations = db.query(Integration).order_by(Integration.created_at.desc()).all()
+    org_names = {oid: name for oid, name in db.query(Organization.id, Organization.name).all()}
+
+    creds_by_id: dict = {}
+    creds_by_org: dict = {}
+    for cred in db.query(IntegrationCredential).order_by(IntegrationCredential.created_at.desc()).all():
+        if cred.integration_id:
+            creds_by_id.setdefault(cred.integration_id, []).append(cred)
+        else:
+            creds_by_org.setdefault(cred.org_id, []).append(cred)
+
+    endpoints_by_id: dict = {}
+    for ep in db.query(WebhookEndpoint).order_by(WebhookEndpoint.created_at.desc()).all():
+        endpoints_by_id.setdefault(ep.integration_id, []).append(ep)
+
+    delivery_counts: dict = {}
+    for iid, st, cnt in (
+        db.query(WebhookDelivery.integration_id, WebhookDelivery.status, func.count(WebhookDelivery.id))
+        .group_by(WebhookDelivery.integration_id, WebhookDelivery.status)
+        .all()
+    ):
+        delivery_counts.setdefault(iid, {})[str(st or "unknown").strip().lower()] = int(cnt or 0)
+
+    delivery_retries = {
+        iid: int(total or 0)
+        for iid, total in (
+            db.query(
+                WebhookDelivery.integration_id,
+                func.coalesce(
+                    func.sum(case((WebhookDelivery.attempt_count > 1, WebhookDelivery.attempt_count - 1), else_=0)),
+                    0,
+                ),
+            )
+            .group_by(WebhookDelivery.integration_id)
+            .all()
+        )
+    }
+
+    last_delivered: dict = {}
+    for iid, delivered_at in (
+        db.query(WebhookDelivery.integration_id, func.max(WebhookDelivery.delivered_at))
+        .filter(WebhookDelivery.delivered_at.isnot(None))
+        .group_by(WebhookDelivery.integration_id)
+        .all()
+    ):
+        last_delivered[iid] = delivered_at
+
+    recent_deliveries: dict = {}
+    for d in db.query(WebhookDelivery).order_by(WebhookDelivery.created_at.desc()).limit(1000).all():
+        bucket = recent_deliveries.setdefault(d.integration_id, [])
+        if len(bucket) < 20:
+            bucket.append(d)
+
+    job_counts: dict = {}
+    job_retry_attempts: dict = {}
+    for iid, st, cnt, attempts in (
+        db.query(
+            WebhookScheduledJob.integration_id,
+            WebhookScheduledJob.status,
+            func.count(WebhookScheduledJob.id),
+            func.coalesce(func.sum(WebhookScheduledJob.attempts), 0),
+        )
+        .group_by(WebhookScheduledJob.integration_id, WebhookScheduledJob.status)
+        .all()
+    ):
+        st_norm = str(st or "unknown").strip().lower()
+        job_counts.setdefault(iid, {})[st_norm] = int(cnt or 0)
+        job_retry_attempts[iid] = int(job_retry_attempts.get(iid, 0)) + int(attempts or 0)
+
+    recent_jobs: dict = {}
+    for j in db.query(WebhookScheduledJob).order_by(WebhookScheduledJob.scheduled_for.desc()).limit(1000).all():
+        bucket = recent_jobs.setdefault(j.integration_id, [])
+        if len(bucket) < 20:
+            bucket.append(j)
+
+    notif_status_counts: dict = {}
+    for st, cnt in db.query(NotificationLog.status, func.count(NotificationLog.id)).group_by(NotificationLog.status).all():
+        notif_status_counts[str(st or "unknown").strip().lower()] = int(cnt or 0)
+    notif_recent = db.query(NotificationLog).order_by(NotificationLog.created_at.desc()).limit(20).all()
+
+    rows = []
+    for intg in integrations:
+        creds = list(creds_by_id.get(intg.id, [])) + list(creds_by_org.get(intg.org_id, []))
+        endpoints = endpoints_by_id.get(intg.id, [])
+        cred_dicts = [_ai_credential_dict(c) for c in creds]
+        active_creds = [c for c in creds if c.is_active and c.revoked_at is None]
+        endpoint_dicts = [_ai_endpoint_dict(ep) for ep in endpoints]
+        active_endpoints = [ep for ep in endpoints if ep.is_enabled]
+
+        d_status_counts = dict(delivery_counts.get(intg.id, {}))
+        terminal_failures = sum(
+            cnt for st, cnt in d_status_counts.items()
+            if st in {"failed", "failed_permanent", "dead_letter"}
+        )
+        retrying_count = int(d_status_counts.get("retrying", 0))
+        failed_or_retrying = terminal_failures + retrying_count
+        retry_attempts_total = int(delivery_retries.get(intg.id, 0))
+
+        sched_counts = dict(job_counts.get(intg.id, {}))
+        sched_failed = int(sched_counts.get("failed", 0))
+        sched_pending = int(sched_counts.get("pending", 0))
+
+        is_enabled = bool(intg.is_enabled)
+        active_key = len(active_creds) > 0
+        active_webhook = len(active_endpoints) > 0
+        if not is_enabled:
+            connection_status = "disabled"
+        elif active_key and active_webhook:
+            connection_status = "connected"
+        else:
+            connection_status = "disconnected"
+
+        if creds and not active_key:
+            api_key_status = "revoked"
+        elif active_key:
+            api_key_status = "active"
+        else:
+            api_key_status = "not_configured"
+        if active_webhook:
+            webhook_status = "active"
+        elif endpoints:
+            webhook_status = "disabled"
+        else:
+            webhook_status = "not_configured"
+
+        attention_reasons = []
+        if is_enabled:
+            if terminal_failures > 0:
+                attention_reasons.append("terminal_delivery_failures")
+            if retrying_count > 0:
+                attention_reasons.append("delivery_retries_pending")
+            if sched_failed > 0:
+                attention_reasons.append("scheduled_jobs_failed")
+            if endpoints and not active_webhook:
+                attention_reasons.append("webhook_disabled")
+            if not active_key:
+                attention_reasons.append("no_active_api_key")
+        if not is_enabled:
+            health_status = "disabled"
+        elif attention_reasons:
+            health_status = "attention"
+        elif active_key and active_webhook:
+            health_status = "healthy"
+        else:
+            health_status = "inactive"
+
+        last_api_request = _ai_max_iso([c.last_used_at for c in creds])
+        last_webhook_success = _ai_iso(last_delivered.get(intg.id))
+        if not last_webhook_success:
+            last_webhook_success = _ai_max_iso(
+                [d.delivered_at or d.created_at for d in recent_deliveries.get(intg.id, [])
+                 if str(d.status or "").lower() == "delivered"]
+            )
+        last_delivery_activity = _ai_max_iso([d.created_at for d in recent_deliveries.get(intg.id, [])])
+        last_activity = _ai_max_iso([
+            intg.updated_at,
+            last_api_request,
+            last_webhook_success,
+            last_delivery_activity,
+            _ai_max_iso([ep.updated_at for ep in endpoints]),
+        ])
+
+        webhook_primary = endpoint_dicts[0] if endpoint_dicts else None
+        row = {
+            "integration_id": intg.id,
+            "integration_identifier": intg.provider,
+            "display_name": intg.display_name,
+            "builder_name": org_names.get(intg.org_id) or "Builder organisation",
+            "org_id": intg.org_id,
+            "is_active": is_enabled,
+            "connection_status": connection_status,
+            "health_status": health_status,
+            "attention_reasons": attention_reasons,
+            "api_key_status": api_key_status,
+            "webhook_status": webhook_status,
+            "created_at": _ai_iso(intg.created_at),
+            "updated_at": _ai_iso(intg.updated_at),
+            "last_activity": last_activity,
+            "last_successful_api_request": last_api_request,
+            "last_successful_webhook_delivery": last_webhook_success,
+            "failed_delivery_count": failed_or_retrying,
+            "terminal_failure_count": terminal_failures,
+            "retrying_delivery_count": retrying_count,
+            "credentials": {
+                "active_count": len(active_creds),
+                "revoked_count": len(creds) - len(active_creds),
+                "total_count": len(creds),
+                "items": cred_dicts,
+            },
+            "webhook": {
+                "configured": bool(endpoint_dicts),
+                "endpoint_id": webhook_primary["id"] if webhook_primary else None,
+                "url": webhook_primary["url"] if webhook_primary else None,
+                "is_enabled": bool(webhook_primary["is_enabled"]) if webhook_primary else False,
+                "subscribed_events": webhook_primary["subscribed_events"] if webhook_primary else [],
+                "secret_prefix": webhook_primary["secret_prefix"] if webhook_primary else None,
+                "last_verified_at": webhook_primary["last_verified_at"] if webhook_primary else None,
+                "updated_at": webhook_primary["updated_at"] if webhook_primary else None,
+                "status": webhook_status,
+                "endpoints": endpoint_dicts,
+            },
+            "deliveries": {
+                "total_count": sum(d_status_counts.values()),
+                "status_counts": d_status_counts,
+                "failed_count": failed_or_retrying,
+                "terminal_failure_count": terminal_failures,
+                "retrying_count": retrying_count,
+                "retry_attempts_total": retry_attempts_total,
+                "recent": [_ai_delivery_dict(d) for d in recent_deliveries.get(intg.id, [])],
+            },
+            "scheduled_jobs": {
+                "total_count": sum(sched_counts.values()),
+                "pending_count": sched_pending,
+                "processing_count": int(sched_counts.get("processing", 0)),
+                "dispatched_count": int(sched_counts.get("dispatched", 0)),
+                "cancelled_count": int(sched_counts.get("cancelled", 0)),
+                "failed_count": sched_failed,
+                "retry_attempts_total": int(job_retry_attempts.get(intg.id, 0)),
+                "status_counts": sched_counts,
+                "recent": [_ai_job_dict(j) for j in recent_jobs.get(intg.id, [])],
+            },
+        }
+        rows.append(row)
+
+    filtered = []
+    provider_norm = (provider or "").strip().lower()
+    org_norm = (org_id or "").strip()
+    q_norm = (q or "").strip().lower()
+    for row in rows:
+        if status_norm != "all":
+            if status_norm in {"connected", "disconnected", "disabled"}:
+                if row["connection_status"] != status_norm:
+                    continue
+            elif row["health_status"] != status_norm:
+                continue
+        if provider_norm and str(row["integration_identifier"] or "").lower() != provider_norm:
+            continue
+        if org_norm and str(row["org_id"] or "") != org_norm:
+            continue
+        if q_norm:
+            haystack = " ".join([
+                str(row["builder_name"] or ""),
+                str(row["display_name"] or ""),
+                str(row["integration_identifier"] or ""),
+                str(row["integration_id"] or ""),
+            ]).lower()
+            if q_norm not in haystack:
+                continue
+        filtered.append(row)
+
+    summary = {
+        "total": len(filtered),
+        "total_configured": len(rows),
+        "connected": sum(1 for r in filtered if r["connection_status"] == "connected"),
+        "disconnected": sum(1 for r in filtered if r["connection_status"] == "disconnected"),
+        "disabled": sum(1 for r in filtered if r["connection_status"] == "disabled"),
+        "attention": sum(1 for r in filtered if r["health_status"] == "attention"),
+        "healthy": sum(1 for r in filtered if r["health_status"] == "healthy"),
+        "terminal_delivery_failures": sum(r["terminal_failure_count"] for r in filtered),
+        "retrying_deliveries": sum(r["retrying_delivery_count"] for r in filtered),
+        "scheduled_jobs_failed": sum(r["scheduled_jobs"]["failed_count"] for r in filtered),
+        "scheduled_jobs_pending": sum(r["scheduled_jobs"]["pending_count"] for r in filtered),
+        "notifications_failed": int(notif_status_counts.get("failed", 0)),
+    }
+
+    log_audit_event(
+        db,
+        "ADMIN_INTEGRATIONS_VIEWED",
+        "integration",
+        "overview",
+        user=user,
+        details={
+            "integrations_count": len(filtered),
+            "filters": {
+                "status": status_norm,
+                "provider": provider_norm or None,
+                "org_id": org_norm or None,
+                "q": q_norm or None,
+            },
+        },
+    )
+
+    return {
+        "integrations": filtered,
+        "filters_applied": {
+            "status": status_norm,
+            "provider": provider_norm or None,
+            "org_id": org_norm or None,
+            "q": q_norm or None,
+        },
+        "summary": summary,
+        "notifications": {
+            "status_counts": notif_status_counts,
+            "recent": [
+                {
+                    "id": n.id,
+                    "channel": n.channel,
+                    "template_name": n.template_name,
+                    "status": n.status,
+                    "recipient_masked": _ai_mask_recipient(n.recipient),
+                    "created_at": _ai_iso(n.created_at),
+                }
+                for n in notif_recent
+            ],
+        },
+    }
+
+
+@router.post("/integrations/{integration_id}/disable")
+def admin_disable_integration(
+    integration_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Contain a compromised integration: disables inbound API access and all
+    of its webhook endpoints. Outbound delivery stops immediately."""
+    intg = _admin_get_integration_or_404(db, integration_id)
+    intg.is_enabled = False
+    endpoints = db.query(WebhookEndpoint).filter(WebhookEndpoint.integration_id == intg.id).all()
+    disabled_endpoints = 0
+    for ep in endpoints:
+        if ep.is_enabled:
+            ep.is_enabled = False
+            disabled_endpoints += 1
+    db.commit()
+    reason = (req.reason.strip()[:300] if req and req.reason else None)
+    log_audit_event(
+        db,
+        "ADMIN_INTEGRATION_DISABLED",
+        "integration",
+        intg.id,
+        user=user,
+        org_id=intg.org_id,
+        details={"reason": reason, "webhook_endpoints_disabled": disabled_endpoints},
+    )
+    return {
+        "status": "success",
+        "integration_id": intg.id,
+        "is_enabled": False,
+        "webhook_endpoints_disabled": disabled_endpoints,
+    }
+
+
+@router.post("/integrations/{integration_id}/enable")
+def admin_enable_integration(
+    integration_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Re-enable a previously disabled integration. Webhook endpoints stay
+    disabled until explicitly re-enabled or reconfigured by the builder."""
+    intg = _admin_get_integration_or_404(db, integration_id)
+    intg.is_enabled = True
+    db.commit()
+    reason = (req.reason.strip()[:300] if req and req.reason else None)
+    log_audit_event(
+        db,
+        "ADMIN_INTEGRATION_ENABLED",
+        "integration",
+        intg.id,
+        user=user,
+        org_id=intg.org_id,
+        details={"reason": reason},
+    )
+    return {"status": "success", "integration_id": intg.id, "is_enabled": True}
+
+
+@router.post("/integrations/{integration_id}/credentials/{credential_id}/revoke")
+def admin_revoke_integration_credential(
+    integration_id: str,
+    credential_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Revoke one API credential belonging to the integration. Never returns
+    the key plaintext, hash or encrypted copy."""
+    intg = _admin_get_integration_or_404(db, integration_id)
+    cred = db.query(IntegrationCredential).filter(IntegrationCredential.id == credential_id).first()
+    if not cred or not _ai_credential_matches(cred, intg):
+        raise HTTPException(status_code=404, detail="Credential not found for this integration")
+    already_revoked = (not bool(cred.is_active)) or cred.revoked_at is not None
+    if not already_revoked:
+        cred.is_active = False
+        cred.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+        reason = (req.reason.strip()[:300] if req and req.reason else None)
+        log_audit_event(
+            db,
+            "ADMIN_INTEGRATION_CREDENTIAL_REVOKED",
+            "integration_credential",
+            cred.id,
+            user=user,
+            org_id=intg.org_id,
+            details={
+                "integration_id": intg.id,
+                "key_label": cred.key_label,
+                "key_prefix": cred.key_prefix,
+                "reason": reason,
+            },
+        )
+    meta = _ai_credential_dict(cred)
+    meta["status"] = "revoked"
+    meta["is_active"] = False
+    return {
+        "status": "success",
+        "integration_id": intg.id,
+        "already_revoked": already_revoked,
+        "credential": meta,
+    }
+
+
+@router.post("/integrations/{integration_id}/credentials/revoke-all")
+def admin_revoke_all_integration_credentials(
+    integration_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Bulk-revoke every active API credential for a compromised integration."""
+    intg = _admin_get_integration_or_404(db, integration_id)
+    creds = db.query(IntegrationCredential).filter(IntegrationCredential.is_active == True).all()
+    targets = [c for c in creds if _ai_credential_matches(c, intg) and c.revoked_at is None]
+    now_utc = datetime.now(timezone.utc)
+    for c in targets:
+        c.is_active = False
+        c.revoked_at = now_utc
+    if targets:
+        db.commit()
+        reason = (req.reason.strip()[:300] if req and req.reason else None)
+        log_audit_event(
+            db,
+            "ADMIN_INTEGRATION_CREDENTIALS_REVOKED_ALL",
+            "integration",
+            intg.id,
+            user=user,
+            org_id=intg.org_id,
+            details={
+                "revoked_count": len(targets),
+                "credential_ids": [c.id for c in targets],
+                "reason": reason,
+            },
+        )
+    return {
+        "status": "success",
+        "integration_id": intg.id,
+        "revoked_count": len(targets),
+        "credentials": [_ai_credential_dict(c) for c in targets],
+    }
+
+
+@router.post("/integrations/{integration_id}/webhooks/{endpoint_id}/disable")
+def admin_disable_integration_webhook(
+    integration_id: str,
+    endpoint_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    intg = _admin_get_integration_or_404(db, integration_id)
+    ep = (
+        db.query(WebhookEndpoint)
+        .filter(WebhookEndpoint.id == endpoint_id, WebhookEndpoint.integration_id == intg.id)
+        .first()
+    )
+    if not ep:
+        raise HTTPException(status_code=404, detail="Webhook endpoint not found for this integration")
+    ep.is_enabled = False
+    db.commit()
+    reason = (req.reason.strip()[:300] if req and req.reason else None)
+    log_audit_event(
+        db,
+        "ADMIN_INTEGRATION_WEBHOOK_DISABLED",
+        "webhook_endpoint",
+        ep.id,
+        user=user,
+        org_id=intg.org_id,
+        details={"integration_id": intg.id, "reason": reason},
+    )
+    return {"status": "success", "integration_id": intg.id, "endpoint_id": ep.id, "is_enabled": False}
+
+
+@router.post("/integrations/{integration_id}/webhooks/{endpoint_id}/enable")
+def admin_enable_integration_webhook(
+    integration_id: str,
+    endpoint_id: str,
+    req: Optional[AdminIntegrationReasonRequest] = None,
+    user=Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    intg = _admin_get_integration_or_404(db, integration_id)
+    ep = (
+        db.query(WebhookEndpoint)
+        .filter(WebhookEndpoint.id == endpoint_id, WebhookEndpoint.integration_id == intg.id)
+        .first()
+    )
+    if not ep:
+        raise HTTPException(status_code=404, detail="Webhook endpoint not found for this integration")
+    ep.is_enabled = True
+    db.commit()
+    reason = (req.reason.strip()[:300] if req and req.reason else None)
+    log_audit_event(
+        db,
+        "ADMIN_INTEGRATION_WEBHOOK_ENABLED",
+        "webhook_endpoint",
+        ep.id,
+        user=user,
+        org_id=intg.org_id,
+        details={"integration_id": intg.id, "reason": reason},
+    )
+    return {"status": "success", "integration_id": intg.id, "endpoint_id": ep.id, "is_enabled": True}

@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import NanjilBuildsLogo from "@/components/brand/NanjilBuildsLogo";
+import ConnectAndBuildsLogo from "@/components/brand/ConnectAndBuildsLogo";
 import { fetchApi } from "@/lib/api";
 
 export default function AdminLoginPage() {
@@ -65,7 +65,7 @@ export default function AdminLoginPage() {
     <div className="mx-auto flex min-h-[70vh] w-full max-w-md items-center px-4 py-16">
       <div className="w-full border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624] sm:p-8">
         <div className="mb-6 flex flex-col items-center text-center">
-          <NanjilBuildsLogo size="md" variant="onLight" showTagline={false} />
+          <ConnectAndBuildsLogo size="md" variant="onLight" showTagline={false} />
           <span className="mt-5 inline-block border border-[#2C2624] bg-[#2C2624] px-2.5 py-1 text-xs font-black uppercase tracking-wider text-white">
             Restricted Access
           </span>
@@ -95,7 +95,7 @@ export default function AdminLoginPage() {
               autoComplete="username"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="admin@nanjilbuilds.in"
+              placeholder="Admin email address"
               className="w-full border-2 border-[#2C2624] bg-white p-2.5 text-xs font-bold text-[#2C2624] shadow-[2px_2px_0px_#2C2624] focus:outline-none focus:ring-2 focus:ring-[#B94D24]"
             />
           </div>

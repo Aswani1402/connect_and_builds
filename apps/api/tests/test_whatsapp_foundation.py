@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from apps.api.src.core import security as sec
 from apps.api.src.core import whatsapp as wa
+from apps.api.tests.security_test_helpers import whatsapp_webhook_headers
 from apps.api.src.main import app
 from packages.db.models import Organization, User, Vendor, WhatsAppMessage, WhatsAppOTP
 from packages.db.session import SessionLocal
@@ -33,6 +34,7 @@ def _create_claimed_vendor(suffix: str) -> dict:
             name=f"WhatsApp Vendor {suffix}",
             slug=f"whatsapp-vendor-{suffix}",
             org_type="vendor",
+            is_active=True,
         )
         db.add(org)
         db.flush()
@@ -307,7 +309,8 @@ def test_meta_webhook_challenge_and_stop_opt_out(monkeypatch):
                 }
             ],
         }
-        resp = client.post("/api/v1/notifications/whatsapp/webhook", json=stop_payload)
+        raw_stop = json.dumps(stop_payload).encode("utf-8")
+        resp = client.post("/api/v1/notifications/whatsapp/webhook", content=raw_stop, headers=whatsapp_webhook_headers(raw_stop))
         assert resp.status_code == 200, resp.text
         assert resp.json()["handled"]["opt_outs"] == 1
 

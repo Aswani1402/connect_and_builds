@@ -1,6 +1,6 @@
 """Add normalized catalogue hierarchy and additive procurement references
 
-Revision ID: 0027_catalogue_hierarchy
+Revision ID: 0037_catalogue_hierarchy
 Revises: 0023_api_key_encrypted
 Create Date: 2026-12-17
 
@@ -10,8 +10,8 @@ from typing import Sequence, Union
 from alembic import op
 import sqlalchemy as sa
 
-revision: str = '0027_catalogue_hierarchy'
-down_revision: Union[str, None] = "0023_api_key_encrypted"
+revision: str = '0037_catalogue_hierarchy'
+down_revision: Union[str, None] = "0036_digest_id_lengths"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

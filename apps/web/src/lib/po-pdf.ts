@@ -1,6 +1,6 @@
 /**
  * Pure TypeScript PDF 1.4 Purchase Order generator (no native binaries or external font files).
- * Renders an official printable A4 GST Purchase Order document for NanjilBuilds.in.
+ * Renders an official printable A4 GST Purchase Order document for Connect and Builds.
  */
 
 export interface PurchaseOrderPdfItem {
@@ -96,10 +96,10 @@ export function buildPurchaseOrderPdf(data: PurchaseOrderPdfData): Buffer {
   let y = 795;
 
   // Header Banner
-  rect(40, y - 42, 515, 52, [0.07, 0.09, 0.13], true);
+  rect(40, y - 42, 515, 52, [0.49, 0.19, 0.10], true);
   ops.push("1 1 1 rg");
-  text(54, y - 12, "NANJILBUILDS.IN", 16, "F2");
-  text(54, y - 28, "CONSTRUCTION MATERIALS PROCUREMENT PLATFORM  |  KANYAKUMARI, TAMIL NADU", 8, "F1");
+  text(54, y - 12, "CONNECT AND BUILDS", 16, "F2");
+  text(54, y - 28, "CONSTRUCTION PROCUREMENT PLATFORM  |  INDIA", 8, "F1");
   text(385, y - 14, "PURCHASE ORDER", 15, "F2");
   text(385, y - 29, data.po_number, 10, "F3");
   ops.push("0 0 0 rg");
@@ -134,7 +134,7 @@ export function buildPurchaseOrderPdf(data: PurchaseOrderPdfData): Buffer {
   text(315, y - 34, data.vendor_name.slice(0, 40), 10, "F2");
   text(315, y - 48, `Contact: ${(data.vendor_contact || data.vendor_name).slice(0, 35)}`, 8, "F1");
   text(315, y - 60, `Phone: ${data.vendor_phone || "-"}`, 8, "F1");
-  text(315, y - 72, `Town: ${data.vendor_town || "Kanyakumari"}`, 8, "F1");
+  text(315, y - 72, `Town: ${data.vendor_town || "-"}`, 8, "F1");
   if (data.vendor_address) {
     text(315, y - 84, data.vendor_address.slice(0, 42), 7.5, "F1");
   }
@@ -198,7 +198,7 @@ export function buildPurchaseOrderPdf(data: PurchaseOrderPdfData): Buffer {
 
   // Footer Signatory
   line(40, 86, 555, 86, 0.8);
-  text(40, 70, "Authorized Electronic Purchase Order - NanjilBuilds Procurement Platform", 8, "F2");
+  text(40, 70, "Authorized Electronic Purchase Order - Connect and Builds Procurement Platform", 8, "F2");
   text(40, 56, "This document is system-generated from awarded quote totals stored in integer paise.", 7.5, "F1");
   text(410, 70, "Authorized Signatory", 8.5, "F2");
 

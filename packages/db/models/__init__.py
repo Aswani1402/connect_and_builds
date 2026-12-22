@@ -1,6 +1,14 @@
 from packages.db.models.base import Base, TimestampMixin, generate_ulid
 from packages.db.models.auth_org import Organization, User, AuditLog
-from packages.db.models.security import PasswordResetToken, AdminTwoFactorChallenge, VendorContactEnquiry
+from packages.db.models.builder_profile import BuilderBusinessProfile
+from packages.db.models.security import (
+    PasswordResetToken,
+    AdminTwoFactorChallenge,
+    VendorContactEnquiry,
+    AuthHandoff,
+    AuthOtpCode,
+    AuthOtpEvent,
+)
 from packages.db.models.catalogue import Category, Subcategory, Material, MaterialAlias, ServiceCategory, Service
 
 from packages.db.models.catalogue_hierarchy import (
@@ -13,11 +21,19 @@ from packages.db.models.vendor import (
     VendorMaterialMapping, VendorServiceMapping, VendorProductListing,
     VendorImportBatch, VendorImportRow,
 )
-from packages.db.models.procurement import Project, Requirement, RequirementLineItem, RFQ, RFQLineItem, RFQVendorInvitation, ActiveRFQLineItemClaim
+from packages.db.models.catalogue_workflow import (
+    CatalogueSubmission,
+    CatalogueSubmissionRow,
+    CatalogueApprovalHistory,
+    CatalogueCategoryProposal,
+    CataloguePublicationRecord,
+)
+from packages.db.models.procurement import Project, Requirement, RequirementLineItem, RFQ, RFQLineItem, RFQVendorInvitation, RFQCollectionExtension, ActiveRFQLineItemClaim, RFQDigestCheckpoint
 from packages.db.models.commercial import (
     DocumentCounter, Quote, QuoteLineItem, PurchaseOrder, PurchaseOrderItem,
     PurchaseOrderApproval, PurchaseOrderRevision,
     GoodsReceiptNote, GoodsReceiptItem, POInvoice, POPayment,
+    PurchaseOrderDelivery, PurchaseOrderDeliveryEvent, PurchaseOrderEvent,
 )
 from packages.db.models.integrations import (
     Integration,
@@ -42,9 +58,13 @@ __all__ = [
     "Organization",
     "User",
     "AuditLog",
+    "BuilderBusinessProfile",
     "PasswordResetToken",
     "AdminTwoFactorChallenge",
     "VendorContactEnquiry",
+    "AuthHandoff",
+    "AuthOtpCode",
+    "AuthOtpEvent",
     "Category",
     "Subcategory",
     "Material",
@@ -71,13 +91,20 @@ __all__ = [
     "VendorProductListing",
     "VendorImportBatch",
     "VendorImportRow",
+    "CatalogueSubmission",
+    "CatalogueSubmissionRow",
+    "CatalogueApprovalHistory",
+    "CatalogueCategoryProposal",
+    "CataloguePublicationRecord",
     "Project",
     "Requirement",
     "RequirementLineItem",
     "RFQ",
     "RFQLineItem",
     "RFQVendorInvitation",
+    "RFQCollectionExtension",
     "ActiveRFQLineItemClaim",
+    "RFQDigestCheckpoint",
     "DocumentCounter",
     "Quote",
     "QuoteLineItem",
@@ -89,6 +116,9 @@ __all__ = [
     "GoodsReceiptItem",
     "POInvoice",
     "POPayment",
+    "PurchaseOrderDelivery",
+    "PurchaseOrderDeliveryEvent",
+    "PurchaseOrderEvent",
     "Integration",
     "IntegrationCredential",
     "WebhookEndpoint",

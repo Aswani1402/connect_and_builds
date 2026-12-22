@@ -15,7 +15,7 @@ export default function VendorServiceListings({ token }: VendorServiceListingsPr
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [serviceId, setServiceId] = useState("");
-  const [serviceArea, setServiceArea] = useState("Kanyakumari District");
+  const [serviceArea, setServiceArea] = useState("");
   const [serviceUnit, setServiceUnit] = useState("");
   const [notes, setNotes] = useState("");
   const [query, setQuery] = useState("");

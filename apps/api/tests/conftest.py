@@ -66,6 +66,8 @@ _alembic_cfg = Config(
     os.path.join(REPO_ROOT, "packages", "db", "alembic.ini"),
     attributes={"configure_logger": False},
 )
+# Fix script_location to absolute path since alembic.ini is loaded from tests directory
+_alembic_cfg.set_main_option("script_location", os.path.join(REPO_ROOT, "packages", "db", "alembic"))
 _alembic_cfg.set_main_option("sqlalchemy.url", _ISOLATED_DB_URL)
 
 alembic_command.upgrade(_alembic_cfg, "head")
@@ -230,6 +232,7 @@ os.environ["UPLOAD_STORAGE_SIGNING_SECRET"] = "pytest_private_upload_signing_sec
 os.environ.setdefault("JWT_SECRET_KEY", "pytest_isolated_session_signing_secret")
 os.environ.setdefault("SECRET_KEY", os.environ["JWT_SECRET_KEY"])
 os.environ.setdefault("RFQ_INVITE_SECRET", "pytest_isolated_rfq_invite_hmac")
+os.environ.setdefault("WHATSAPP_APP_SECRET", "pytest_isolated_whatsapp_app_secret")
 
 
 def _get_test_db():
@@ -267,3 +270,4 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 atexit.register(_cleanup)
+

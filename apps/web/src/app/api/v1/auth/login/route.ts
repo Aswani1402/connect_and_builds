@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbConfigured, sqlOne } from "@/lib/neon";
-import { signToken, verifyPassword } from "@/lib/server-auth";
+import { roleMatchesOrgType, signToken, verifyPassword } from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -86,12 +86,16 @@ export async function POST(request: NextRequest) {
     const user = await sqlOne<any>(
       `select u.id, u.email, u.full_name, u.role, u.org_id, u.hashed_password, u.token_version,
               o.name as org_name, o.org_type
-       from users u left join organizations o on o.id = u.org_id
-       where lower(u.email) = $1 and u.is_active = true`,
+       from users u join organizations o on o.id = u.org_id
+       where lower(u.email) = $1 and u.is_active = true and o.is_active = true`,
       [email]
     );
 
     if (!user || !verifyPassword(password, user.hashed_password)) {
+      recordFailure(throttleKey);
+      return NextResponse.json({ detail: "Incorrect email or password." }, { status: 401 });
+    }
+    if (!roleMatchesOrgType(user.role, user.org_type)) {
       recordFailure(throttleKey);
       return NextResponse.json({ detail: "Incorrect email or password." }, { status: 401 });
     }
@@ -118,9 +122,9 @@ export async function POST(request: NextRequest) {
       org_type: user.org_type,
     });
   } catch (error: any) {
-    return NextResponse.json(
-      { detail: error?.message || "Authentication error" },
-      { status: 500 }
-    );
+    if (error?.name === "SigningConfigError" || error?.message?.includes("signing secret")) {
+      return NextResponse.json({ detail: "Server signing configuration error." }, { status: 500 });
+    }
+    return NextResponse.json({ detail: "Authentication error" }, { status: 500 });
   }
 }

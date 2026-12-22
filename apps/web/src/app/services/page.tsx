@@ -72,7 +72,7 @@ export default function ServicesPage() {
           Services, Contractors &amp; Equipment Rental
         </h1>
         <p className="text-sm sm:text-base font-bold text-[#2C2624] max-w-4xl leading-relaxed">
-          Browse persisted engineering services, testing labs, scaffolding, transport fleets, and earthmoving equipment rentals across Kanyakumari District — each linked directly to RFQ workflows and local providers.
+          Browse persisted engineering services, testing labs, scaffolding, transport fleets, and earthmoving equipment rentals across India — each linked directly to RFQ workflows and service providers.
         </p>
 
         {/* Search & Provider-Type Filter */}

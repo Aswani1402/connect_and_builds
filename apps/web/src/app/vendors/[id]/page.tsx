@@ -8,6 +8,12 @@ import { fetchApi } from "@/lib/api";
 const focusRing =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]";
 
+function telHref(phone: unknown): string {
+  const raw = String(phone ?? "").trim();
+  const digits = raw.replace(/[^0-9+]/g, "");
+  return digits ? `tel:${digits}` : "";
+}
+
 export default function VendorDetailPage() {
   const params = useParams();
   const vendorId = params.id as string;
@@ -17,7 +23,7 @@ export default function VendorDetailPage() {
   const [claimOpen, setClaimOpen] = useState<boolean>(false);
   const [claimName, setClaimName] = useState<string>("");
   const [claimPhone, setClaimPhone] = useState<string>("");
-  const [claimConsent, setClaimConsent] = useState<boolean>(true);
+  const [claimConsent, setClaimConsent] = useState<boolean>(false);
   const [claimedSuccess, setClaimedSuccess] = useState<boolean>(false);
   const [authToken, setAuthToken] = useState<string>("");
   const [canClaimAuth, setCanClaimAuth] = useState<boolean>(false);
@@ -103,13 +109,23 @@ export default function VendorDetailPage() {
 
       <div className="border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624] space-y-6 sm:p-8">
         <div className="flex justify-between items-start flex-wrap gap-3">
-          <div>
-            <h1 className="text-3xl font-black uppercase tracking-tight text-[#2C2624]">
-              {vendor.name}
-            </h1>
-            <p className="text-sm font-bold text-[#2C2624]/70 mt-1">
-              {vendor.town}, Kanyakumari District • PIN {vendor.pincode}
-            </p>
+          <div className="flex items-start gap-3">
+            {vendor.logo_url && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={vendor.logo_url}
+                alt={`${vendor.name} logo`}
+                className="h-16 w-16 object-contain border-2 border-[#2C2624] bg-white p-1"
+              />
+            )}
+            <div>
+              <h1 className="text-3xl font-black uppercase tracking-tight text-[#2C2624]">
+                {vendor.name}
+              </h1>
+              <p className="text-sm font-bold text-[#2C2624]/70 mt-1">
+                {[vendor.town, vendor.district, vendor.state].filter(Boolean).join(", ") || "India"}{vendor.pincode ? ` • PIN ${vendor.pincode}` : ""}
+              </p>
+            </div>
           </div>
           {vendor.is_verified ? (
             <span className="px-3 py-1.5 border-2 border-[#2C2624] bg-[#FFE1C3] text-[#2C2624] text-xs font-black uppercase whitespace-nowrap">
@@ -125,6 +141,42 @@ export default function VendorDetailPage() {
         <div className="space-y-4 pt-4 border-t-2 border-[#2C2624] text-sm">
           <div>
             <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
+              Public Business Phone
+            </span>
+            <p className="mt-1">
+              {vendor.phone && telHref(vendor.phone) ? (
+                <a
+                  href={telHref(vendor.phone)}
+                  className={`inline-flex items-center gap-1.5 font-mono font-black text-[#B94D24] underline decoration-2 underline-offset-2 hover:text-[#7D301A] ${focusRing}`}
+                >
+                  📞 {vendor.phone}
+                </a>
+              ) : (
+                <span className="font-medium text-[#2C2624]/70">Not published</span>
+              )}
+            </p>
+          </div>
+
+          {vendor.whatsapp_number && String(vendor.whatsapp_number).replace(/[^0-9]/g, "").length >= 10 && (
+            <div>
+              <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
+                WhatsApp Business Contact
+              </span>
+              <p className="mt-1">
+                <a
+                  href={`https://wa.me/${String(vendor.whatsapp_number).replace(/[^0-9]/g, "")}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`inline-flex items-center gap-1.5 font-mono font-black text-[#B94D24] underline decoration-2 underline-offset-2 hover:text-[#7D301A] ${focusRing}`}
+                >
+                  💬 {vendor.whatsapp_number}
+                </a>
+              </p>
+            </div>
+          )}
+
+          <div>
+            <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
               Operational Address
             </span>
             <p className="text-[#2C2624]/80 mt-0.5 font-medium">
@@ -134,10 +186,10 @@ export default function VendorDetailPage() {
 
           <div>
             <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-              Products & Specialties
+              About This Business
             </span>
-            <p className="text-[#2C2624]/80 mt-0.5 font-medium">
-              {vendor.products_summary || "General construction supplies"}
+            <p className="text-[#2C2624]/80 mt-0.5 font-medium whitespace-pre-line">
+              {vendor.description || vendor.products_summary || "General construction supplies"}
             </p>
           </div>
 
@@ -159,43 +211,51 @@ export default function VendorDetailPage() {
             </div>
           )}
 
-          {Array.isArray(vendor.material_mappings) && vendor.material_mappings.length > 0 && (
-            <div>
-              <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-                Mapped Materials ({vendor.material_mappings.length})
-              </span>
-              <div className="flex flex-wrap gap-2 mt-2">
-                {vendor.material_mappings.slice(0, 12).map((m: any) => (
-                  <Link
-                    key={m.material_id}
-                    href={`/catalogue/${m.material_id}`}
-                    className={`text-xs font-bold text-[#2C2624] px-2.5 py-1 border-2 border-[#2C2624] bg-white shadow-[2px_2px_0px_#2C2624] hover:bg-[#FFE1C3] ${focusRing}`}
-                  >
-                    {m.material_name}
-                  </Link>
-                ))}
+          {(() => {
+            const materials = vendor.mapped_materials || vendor.material_mappings || [];
+            if (!Array.isArray(materials) || materials.length === 0) return null;
+            return (
+              <div>
+                <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
+                  Mapped Materials ({materials.length})
+                </span>
+                <div className="flex flex-wrap gap-2 mt-2">
+                  {materials.slice(0, 12).map((m: any) => (
+                    <Link
+                      key={m.material_id}
+                      href={`/catalogue/${m.material_id}`}
+                      className={`text-xs font-bold text-[#2C2624] px-2.5 py-1 border-2 border-[#2C2624] bg-white shadow-[2px_2px_0px_#2C2624] hover:bg-[#FFE1C3] ${focusRing}`}
+                    >
+                      {m.material_name || m.name}
+                    </Link>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
-          {Array.isArray(vendor.service_mappings) && vendor.service_mappings.length > 0 && (
-            <div>
-              <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-                Mapped Services & Rentals ({vendor.service_mappings.length})
-              </span>
-              <div className="flex flex-wrap gap-2 mt-2">
-                {vendor.service_mappings.slice(0, 12).map((s: any) => (
-                  <Link
-                    key={s.service_id}
-                    href={`/services/${s.service_id}`}
-                    className={`text-xs font-bold text-[#2C2624] px-2.5 py-1 border-2 border-[#2C2624] bg-white shadow-[2px_2px_0px_#2C2624] hover:bg-[#FFE1C3] ${focusRing}`}
-                  >
-                    {s.service_name}
-                  </Link>
-                ))}
+          {(() => {
+            const services = vendor.mapped_services || vendor.service_mappings || [];
+            if (!Array.isArray(services) || services.length === 0) return null;
+            return (
+              <div>
+                <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
+                  Mapped Services & Rentals ({services.length})
+                </span>
+                <div className="flex flex-wrap gap-2 mt-2">
+                  {services.slice(0, 12).map((s: any) => (
+                    <Link
+                      key={s.service_id}
+                      href={`/services/${s.service_id}`}
+                      className={`text-xs font-bold text-[#2C2624] px-2.5 py-1 border-2 border-[#2C2624] bg-white shadow-[2px_2px_0px_#2C2624] hover:bg-[#FFE1C3] ${focusRing}`}
+                    >
+                      {s.service_name || s.name}
+                    </Link>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
 
         <div className="pt-4 border-t-2 border-[#2C2624] flex justify-between items-center flex-wrap gap-3">

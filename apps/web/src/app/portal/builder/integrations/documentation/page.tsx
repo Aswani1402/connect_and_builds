@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 export const metadata = {
-  title: "Builder API Documentation | NanjilBuilds",
+  title: "Builder API Documentation | Connect and Builds",
 };
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -41,10 +41,21 @@ export default function BuilderIntegrationDocumentationPage() {
         </p>
       </Section>
 
+      <Section title="API key creation and management">
+        <ul className="list-disc space-y-1 pl-5">
+          <li><strong>API Key Name</strong> (required): a label you choose, for example <code>My ERP Integration</code>. It identifies the key&apos;s purpose.</li>
+          <li><strong>Generated API key</strong> (secret): returned once. The displayed prefix depends on environment configuration (for example <code>nb_test_...</code> or <code>nb_live_...</code>).</li>
+          <li>The key name and secret are different values. The name is metadata; the secret authenticates requests.</li>
+          <li>Each key shows name, masked prefix, created time, last used time, status, and Regenerate/Revoke actions.</li>
+          <li>Multiple named keys can exist for the same builder organisation; revoking one does not revoke others.</li>
+          <li>Regenerating creates a new secret and revokes the previous key immediately. Revoked keys cannot authenticate.</li>
+        </ul>
+      </Section>
+
       <Section title="Inbound endpoints">
         <ul className="space-y-1.5">
           <li><code>POST /integrations/requirements</code> — create a requirement and RFQ from your purchase requirement.</li>
-          <li><code>GET /integrations/requirements/&#123;ref&#125;</code> — fetch by NanjilBuilds reference or your external reference.</li>
+          <li><code>GET /integrations/requirements/&#123;ref&#125;</code> — fetch by Connect and Builds reference or your external reference.</li>
           <li><code>GET /integrations/rfqs/&#123;ref&#125;</code> — RFQ details plus signed vendor quotation links.</li>
           <li><code>POST /integrations/rfqs/&#123;ref&#125;/revise</code> — create the next RFQ revision.</li>
           <li><code>GET /integrations/rfqs/&#123;ref&#125;/quotes</code> — quotations and the comparison matrix.</li>
@@ -64,12 +75,12 @@ Content-Type: application/json
 
 {
   "builder_reference": "ER-IND-1042",
-  "project": { "code": "PRJ-001", "name": "Vadasery Complex" },
+  "project": { "code": "PRJ-001", "name": "Site A Project" },
   "title": "Cement and steel indent",
-  "delivery_location": "Vadasery, Nagercoil",
+  "delivery_location": "Project site address",
   "required_by": "2026-12-20",
   "submission_deadline": "2026-12-18",
-  "comparison_window_minutes": 30,
+  "comparison_window_minutes": 60,
   "items": [
     { "material": "OPC 53 Cement", "quantity": 100, "unit": "Bags", "specifications": "50kg fresh stock" }
   ],
@@ -80,7 +91,7 @@ Content-Type: application/json
 }`}
         </pre>
         <p>
-          The response contains <code>nanjil_requirement_id</code>, <code>nanjil_rfq_id</code>, and the created status.
+          The response uses legacy integration field names for backward compatibility: <code>nanjil_requirement_id</code>, <code>nanjil_rfq_id</code>, and the created status.
           Validation errors return HTTP 422 with a specific item-level message; duplicate builder references or
           idempotency replays return the existing record rather than creating a second RFQ.
         </p>
@@ -88,20 +99,20 @@ Content-Type: application/json
 
       <Section title="Vendor invitation and quotation flow">
         <p>
-          NanjilBuilds hosts the vendor quotation form. Each invited vendor receives an unguessable, expiring signed
+          Connect and Builds hosts the vendor quotation form. Each invited vendor receives an unguessable, expiring signed
           link that shows the RFQ materials, quantities, units, specifications, delivery location and deadline. Vendors
           enter rate, quoted quantity, taxes, delivery charges, availability, delivery timeline and remarks, review the
-          values, and submit. NanjilBuilds validates the submission, records the response time, and rejects duplicate or
+          values, and submit. Connect and Builds validates the submission, records the response time, and rejects duplicate or
           unauthorized submissions. Vendors never gain access to the builder&apos;s database.
         </p>
       </Section>
 
       <Section title="Quotation window and comparison">
         <p>
-          The default quotation window is 30 minutes and can be overridden per RFQ. Each submitted quotation produces an
+          Quotation collection starts at issue and defaults to 60 minutes. A saved integration setting or a per-RFQ override takes precedence. Each submitted quotation produces an
           immediate <code>quote.received</code> webhook. When the window ends, the comparison becomes ready and a{" "}
           <code>rfq.comparison_ready</code> webhook summarises each vendor&apos;s unit rate, total, taxes, charges,
-          timeline and availability. NanjilBuilds never selects the cheapest quotation automatically.
+          timeline and availability. Connect and Builds never selects the cheapest quotation automatically.
         </p>
       </Section>
 
@@ -123,13 +134,13 @@ Content-Type: application/json
       </Section>
 
       <Section title="Outbound webhooks">
-        <p>Events: <code>rfq.created</code>, <code>quote.received</code>, <code>rfq.comparison_ready</code>, <code>rfq.completed</code>, <code>purchase_order.created</code>, <code>purchase_order.status_updated</code>, plus the on-demand <code>webhook.test</code>.</p>
-        <p>Every delivery is a JSON POST with these headers:</p>
+        <p>Supported events: <code>rfq.created</code>, <code>quote.received</code>, <code>quotation.submitted</code>, <code>quotation.revised</code>, <code>rfq.comparison_ready</code>, <code>rfq.comparison.ready</code>, <code>rfq.completed</code>, <code>rfq.collection_extended</code>, <code>purchase_order.created</code>, <code>purchase_order.status_updated</code>, plus on-demand <code>webhook.test</code>. Event availability depends on the workflow action; treat unknown fields as forward-compatible.</p>
+        <p>Every delivery is a JSON POST with the Connect and Builds headers below. The legacy X-Nanjil headers are still sent with identical values to support existing clients.</p>
         <ul className="space-y-1">
-          <li><code>X-Nanjil-Event</code> — event name</li>
-          <li><code>X-Nanjil-Event-Id</code> — stable event id (deduplicate on this)</li>
-          <li><code>X-Nanjil-Timestamp</code> — Unix seconds</li>
-          <li><code>X-Nanjil-Signature: sha256=…</code> — HMAC-SHA256 of <code>&#123;timestamp&#125;.&#123;raw body&#125;</code></li>
+          <li><code>X-ConnectAndBuilds-Event</code> — event name</li>
+          <li><code>X-ConnectAndBuilds-Event-Id</code> — stable event id (deduplicate on this)</li>
+          <li><code>X-ConnectAndBuilds-Timestamp</code> — Unix seconds</li>
+          <li><code>X-ConnectAndBuilds-Signature: sha256=…</code> — HMAC-SHA256 of <code>&#123;timestamp&#125;.&#123;raw body&#125;</code></li>
         </ul>
         <p>
           Compute the expected signature with your signing secret, compare it in constant time, and reject timestamps
@@ -143,7 +154,7 @@ Content-Type: application/json
   "timestamp": "2026-12-12T10:31:00.000Z",
   "builder_reference": "ER-IND-1042",
   "nanjil_rfq_id": "RFQ-NGL-2026-0001",
-  "comparison_window_minutes": 30,
+  "comparison_window_minutes": 60,
   "comparison": { "quotes_count": 3, "comparison_matrix": [ ... ] },
   "scheduled_job_id": "whj_...",
   "scheduled_for": "2026-12-12T10:30:00.000Z"
@@ -154,7 +165,7 @@ Content-Type: application/json
       <Section title="Data-sharing boundaries">
         <p>
           Only procurement data listed above is exchanged: requirements, RFQ materials and quantities, quotations,
-          Purchase Order status, and permitted vendor contact details needed for a decision. NanjilBuilds never exposes
+          Purchase Order status, and permitted vendor contact details needed for a decision. Connect and Builds never exposes
           its database credentials, passwords, API keys, other builders&apos; records, unrelated users or internal
           analytics. Vendor records from another organisation are represented only by the references you supplied.
         </p>

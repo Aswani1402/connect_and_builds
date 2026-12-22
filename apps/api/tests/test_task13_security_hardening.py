@@ -14,6 +14,7 @@ from apps.api.src.main import app
 from apps.api.src.core.config import settings
 from apps.api.src.modules import auth as auth_module
 from apps.api.src.core import webhooks as wh
+from apps.api.tests.security_test_helpers import registration_payload
 
 client = TestClient(app)
 
@@ -31,13 +32,13 @@ def _admin_headers():
 def _register_builder(suffix: str):
     res = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": f"sec_{suffix}@example.com",
             "password": "BuilderPass!2026",
             "full_name": "Security Builder",
             "org_type": "builder",
             "org_name": f"Security Builders {suffix}",
-        },
+        }),
     )
     assert res.status_code == 200, res.text
     return res.json()
@@ -109,13 +110,13 @@ def test_password_reset_mock_flow():
     email = f"sec_reset_{suffix}@example.com"
     reg = client.post(
         "/api/v1/auth/register",
-        json={
+        json=registration_payload({
             "email": email,
             "password": "BuilderPass!2026",
             "full_name": "Reset Builder",
             "org_type": "builder",
             "org_name": f"Reset Builders {suffix}",
-        },
+        }),
     )
     assert reg.status_code == 200, reg.text
 
@@ -172,7 +173,7 @@ def test_admin_2fa_flow_when_enabled(monkeypatch):
     assert replay.status_code == 401
 
 
-def test_verified_vendor_phone_stays_masked_publicly_and_enquiry_discloses():
+def test_vendor_phone_is_public_and_enquiry_discloses():
     admin_h = _admin_headers()
     # Ensure vnd_0002 is verified.
     toggled = client.post("/api/v1/admin/vendors/vnd_0002/toggle-verify", headers=admin_h)
@@ -181,13 +182,14 @@ def test_verified_vendor_phone_stays_masked_publicly_and_enquiry_discloses():
 
     public_detail = client.get("/api/v1/vendors/vnd_0002")
     assert public_detail.status_code == 200
-    assert "******" in public_detail.json()["phone"]
+    assert public_detail.json()["phone"]
+    assert "******" not in public_detail.json()["phone"]
 
     public_list = client.get("/api/v1/vendors", params={"limit": 100})
     assert public_list.status_code == 200
     for item in public_list.json()["items"]:
         phone = item.get("phone") or ""
-        assert phone == "" or "******" in phone, f"unmasked public phone for {item['id']}: {phone}"
+        assert phone == "" or "******" not in phone, f"unexpected masked phone for {item['id']}: {phone}"
 
     buyer = _login("buyer@kbuilders.in", "Buyer@Kbuild2026")
     buyer_h = {"Authorization": f"Bearer {buyer.json()['access_token']}"}
@@ -268,3 +270,31 @@ def test_auth_me_valid_invalid_missing_and_inactive():
     assert deactivated.status_code == 200, deactivated.text
     assert deactivated.json()["is_active"] is False
     assert client.get("/api/v1/auth/me", headers=user_h).status_code == 401
+
+
+def test_admin_role_org_and_session_reactivation_guards():
+    suffix = "admin_guard_" + uuid.uuid4().hex[:8]
+    reg = _register_builder(suffix)
+    old_h = {"Authorization": f"Bearer {reg['access_token']}"}
+    profile = client.get("/api/v1/auth/me", headers=old_h).json()
+    admin_h = _admin_headers()
+    uid = profile["id"]
+    org_id = profile["organization"]["id"]
+    url = f"/api/v1/admin/users/{uid}"
+    assert client.patch(url, headers=admin_h, json={"role": "admin"}).status_code == 400
+    assert client.patch(url, headers=admin_h, json={"role": "vendor"}).status_code == 400
+    assert client.patch(url, headers=admin_h, json={"is_active": "false"}).status_code == 422
+    changed = client.patch(url, headers=admin_h, json={"role": "viewer"})
+    assert changed.status_code == 200, changed.text
+    assert client.get("/api/v1/auth/me", headers=old_h).status_code == 401
+    login = _login(f"sec_{suffix}@example.com", "BuilderPass!2026")
+    assert login.status_code == 200, login.text
+    fresh_h = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert client.get("/api/v1/auth/me", headers=fresh_h).status_code == 200
+    toggle = f"/api/v1/admin/organizations/{org_id}/toggle-active"
+    suspended = client.post(toggle, headers=admin_h, json={"is_active": False})
+    assert suspended.status_code == 200 and suspended.json()["is_active"] is False
+    restored = client.post(toggle, headers=admin_h, json={"is_active": True})
+    assert restored.status_code == 200 and restored.json()["is_active"] is True
+    assert client.get("/api/v1/auth/me", headers=fresh_h).status_code == 401
+    assert _login(f"sec_{suffix}@example.com", "BuilderPass!2026").status_code == 200

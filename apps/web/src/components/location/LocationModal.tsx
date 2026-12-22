@@ -9,7 +9,22 @@ interface LocationModalProps {
   onSelectLocation: (loc: string) => void;
 }
 
-const KANYAKUMARI_LOCALITIES = [
+const LOCATION_SUGGESTIONS = [
+  "Chennai",
+  "Coimbatore",
+  "Madurai",
+  "Tiruchirappalli",
+  "Salem",
+  "Tirunelveli",
+  "Bengaluru",
+  "Hyderabad",
+  "Kochi",
+  "Thiruvananthapuram",
+  "Mumbai",
+  "Pune",
+  "New Delhi",
+  "Ahmedabad",
+  "Kolkata",
   "Nagercoil (District HQ)",
   "Kanyakumari",
   "Thuckalay & Padmanabhapuram",
@@ -46,10 +61,20 @@ export default function LocationModal({
 
   if (!isOpen) return null;
 
+  const applyManualLocation = () => {
+    const cleaned = search.trim().replace(/\s+/g, " ");
+    if (cleaned.length < 2) {
+      setGpsError("Enter a town, city, district or PIN code to use as your location.");
+      return;
+    }
+    onSelectLocation(cleaned);
+    onClose();
+  };
+
   const handleGpsDetect = () => {
     setGpsError(null);
     if (!navigator.geolocation) {
-      setGpsError("GPS Geolocation is not supported by your browser.");
+      setGpsError("GPS is not supported by this browser. Enter your town, city or PIN code below.");
       return;
     }
 
@@ -58,35 +83,34 @@ export default function LocationModal({
       (pos) => {
         setIsDetecting(false);
         const { latitude, longitude } = pos.coords;
-        // In Kanyakumari district bounds: ~8.08N - 8.55N, ~77.1E - 77.6E
-        if (latitude >= 8.0 && latitude <= 8.6 && longitude >= 77.0 && longitude <= 77.7) {
-          const detected = "Nagercoil (District HQ)";
-          onSelectLocation(detected);
-          onClose();
-        } else {
-          onSelectLocation(`GPS: ${latitude.toFixed(2)}°N, ${longitude.toFixed(2)}°E`);
-          onClose();
-        }
+        onSelectLocation(`GPS (${latitude.toFixed(2)}°N, ${longitude.toFixed(2)}°E)`);
+        onClose();
       },
       (err) => {
         setIsDetecting(false);
         if (err.code === err.PERMISSION_DENIED) {
-          setGpsError("Location permission was denied. Please select your town manually below.");
+          setGpsError("Location permission was denied. You can search or enter your town, city or PIN code below.");
         } else {
-          setGpsError("GPS signal could not be acquired. Please choose from the list below.");
+          setGpsError("GPS location could not be detected. Please enter your town, city or PIN code below.");
         }
       },
-      { timeout: 10000, enableHighAccuracy: true }
+      { timeout: 10000, enableHighAccuracy: false }
     );
   };
 
-  const filteredLocalities = KANYAKUMARI_LOCALITIES.filter((l) =>
+  const filteredLocalities = LOCATION_SUGGESTIONS.filter((l) =>
     l.toLowerCase().includes(search.toLowerCase())
   );
+  const showCustomOption =
+    search.trim().length >= 2 &&
+    !LOCATION_SUGGESTIONS.some((l) => l.toLowerCase() === search.trim().toLowerCase());
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#2C2624]/60  animate-in fade-in duration-150">
-      <div 
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#2C2624]/60" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Select location"
         className="relative w-full max-w-lg bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-6 max-h-[90vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
@@ -100,7 +124,7 @@ export default function LocationModal({
               Select Your Location
             </h2>
             <p className="text-xs font-bold text-[#2C2624]">
-              Default: <span className="text-[#2C2624] font-black">Kanyakumari, Tamil Nadu, India</span>
+              Default: <span className="text-[#2C2624] font-black">India (nationwide)</span>
             </p>
           </div>
           <button
@@ -117,7 +141,7 @@ export default function LocationModal({
           <div className="p-3 bg-[#FEF7EC] border-2 border-[#2C2624] flex items-center justify-between">
             <span className="text-xs font-bold text-[#2C2624]">Active Location:</span>
             <span className="text-xs font-black text-[#2C2624] bg-white px-2 py-1 border border-[#2C2624] shadow-[1px_1px_0px_#2C2624]">
-              📍 {currentLocation || "Kanyakumari, Tamil Nadu"}
+              📍 {currentLocation || "India"}
             </span>
           </div>
 
@@ -137,28 +161,62 @@ export default function LocationModal({
           </button>
 
           {gpsError && (
-            <div className="p-2.5 bg-[#B94D24] border-2 border-[#2C2624] text-[#7D301A] text-xs font-bold">
-              ⚠️ {gpsError}
+            <div className="p-2.5 bg-[#FEF7EC] border-2 border-[#B94D24] text-[#7D301A] text-xs font-bold">
+              {gpsError}
             </div>
           )}
         </div>
 
-        {/* Search Input */}
-        <div className="mb-3">
-          <input
-            type="text"
-            placeholder="Search Kanyakumari town or locality..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full p-2.5 text-xs font-bold border-2 border-[#2C2624] focus:outline-none focus:ring-2 focus:ring-[#B94D24] shadow-[2px_2px_0px_#2C2624]"
-          />
+        {/* Search / Manual Location Input */}
+        <div className="mb-3 space-y-2">
+          <label htmlFor="location-search" className="block text-[11px] font-black uppercase tracking-wide text-[#2C2624]">
+            Town, city, district or PIN code
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="location-search"
+              type="text"
+              placeholder="e.g. Coimbatore, Chennai, 600001..."
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setGpsError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  applyManualLocation();
+                }
+              }}
+              className="flex-1 p-2.5 text-xs font-bold border-2 border-[#2C2624] focus:outline-none focus:ring-2 focus:ring-[#B94D24] shadow-[2px_2px_0px_#2C2624]"
+            />
+            <button
+              type="button"
+              onClick={applyManualLocation}
+              className="px-3 py-2 bg-[#B94D24] text-white text-xs font-black uppercase border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] hover:bg-[#7D301A]"
+            >
+              Use
+            </button>
+          </div>
+          <p className="text-[11px] font-bold text-[#2C2624]/70">
+            Nationwide search: enter any Indian town, city, district or 6-digit PIN code, or pick a quick option below.
+          </p>
         </div>
 
         {/* Localities List */}
         <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+          {showCustomOption && (
+            <button
+              type="button"
+              onClick={applyManualLocation}
+              className="w-full text-left p-2.5 text-xs font-black border-2 border-[#2C2624] bg-[#FFE1C3] text-[#2C2624] hover:bg-white shadow-[2px_2px_0px_#2C2624]"
+            >
+              Use &ldquo;{search.trim()}&rdquo; as my location
+            </button>
+          )}
           <div>
             <div className="text-[10px] font-black uppercase tracking-widest text-[#2C2624] mb-2">
-              KANYAKUMARI DISTRICT LOCALITIES ({filteredLocalities.length})
+              POPULAR LOCALITIES (QUICK PICKS)
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {filteredLocalities.map((loc) => (
@@ -182,7 +240,7 @@ export default function LocationModal({
 
           <div>
             <div className="text-[10px] font-black uppercase tracking-widest text-[#2C2624] mb-2">
-              NEIGHBOURING REGIONS (SOUTHERN TAMIL NADU & KERALA)
+              NEARBY REGIONS (QUICK PICKS)
             </div>
             <div className="grid grid-cols-1 gap-1.5">
               {NEIGHBOURING_REGIONS.map((loc) => (
@@ -207,7 +265,7 @@ export default function LocationModal({
 
         {/* Footer Note */}
         <div className="pt-3 border-t-2 border-[#2C2624] text-[11px] font-bold text-[#2C2624] text-center mt-3">
-          No continuous tracking. GPS is only queried on your explicit request.
+          GPS is optional and only requested when you tap the button. Your manually selected location is never overwritten automatically.
         </div>
       </div>
     </div>

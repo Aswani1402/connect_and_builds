@@ -1,3 +1,5 @@
+> Historical design. The [current external API contract](AMAL_API.md) supersedes the proposed endpoints and status codes below.
+
 # NanjilBuilds — Builder Integration Framework Specification
 
 **Document Status:** Proposed Architecture & Product Specification (Not Yet Implemented)  

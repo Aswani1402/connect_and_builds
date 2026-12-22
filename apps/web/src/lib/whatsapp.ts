@@ -22,6 +22,20 @@ export const DEFAULT_CONSENT_VERSION = "2026-12";
 export const OTP_PURPOSE_PHONE_VERIFICATION = "phone_verification";
 export const OTP_TTL_MINUTES = 10;
 export const OTP_MAX_ATTEMPTS = 5;
+export const OTP_RATE_WINDOW_SECONDS = 900;
+export const OTP_RATE_MAX_SENDS = 5;
+export const OTP_RESEND_COOLDOWN_SECONDS = 5;
+export const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300;
+
+function isProductionRuntime(): boolean {
+  const explicit = String(
+    process.env.ENVIRONMENT || process.env.VERCEL_ENV || process.env.VERCEL_TARGET_ENV || ""
+  )
+    .trim()
+    .toLowerCase();
+  if (explicit) return explicit === "production" || explicit === "prod";
+  return process.env.NODE_ENV === "production";
+}
 
 export interface TemplateSpec {
   name: string;
@@ -38,7 +52,7 @@ export const DEFAULT_TEMPLATES: TemplateSpec[] = [
     display_name: "Phone Verification OTP",
     category: "authentication",
     body_template:
-      "Your NanjilBuilds verification code is {{code}}. It expires in {{minutes}} minutes. Do not share this code.",
+      "Your Connect and Builds verification code is {{code}}. It expires in {{minutes}} minutes. Do not share this code.",
     variables_json: '["code", "minutes"]',
     meta_template_name: "nanjil_otp_verification",
   },
@@ -65,7 +79,7 @@ export const DEFAULT_TEMPLATES: TemplateSpec[] = [
     display_name: "RFQ Comparison Ready",
     category: "utility",
     body_template:
-      "Comparison for {{rfq_title}} is ready. {{quotes_count}} quotes were received. Review the comparison in your NanjilBuilds portal.",
+      "Comparison for {{rfq_title}} is ready. {{quotes_count}} quotes were received. Review the comparison in your Connect and Builds portal.",
     variables_json: '["rfq_title", "quotes_count"]',
     meta_template_name: "nanjil_rfq_comparison_ready",
   },
@@ -74,7 +88,7 @@ export const DEFAULT_TEMPLATES: TemplateSpec[] = [
     display_name: "Purchase Order Issued",
     category: "utility",
     body_template:
-      "Purchase order {{po_number}} has been issued for {{rfq_title}}. Please acknowledge it in your NanjilBuilds portal.",
+      "Purchase order {{po_number}} has been issued for {{rfq_title}}. Please acknowledge it in your Connect and Builds portal.",
     variables_json: '["po_number", "rfq_title"]',
     meta_template_name: "nanjil_purchase_order_issued",
   },
@@ -83,7 +97,7 @@ export const DEFAULT_TEMPLATES: TemplateSpec[] = [
     display_name: "Purchase Order Status Updated",
     category: "utility",
     body_template:
-      "Purchase order {{po_number}} is now {{status}}. Open your NanjilBuilds portal for details.",
+      "Purchase order {{po_number}} is now {{status}}. Open your Connect and Builds portal for details.",
     variables_json: '["po_number", "status"]',
     meta_template_name: "nanjil_purchase_order_status",
   },
@@ -498,6 +512,24 @@ export async function issueOtp(
   const ttlMinutes = Math.max(1, opts.ttlMinutes || OTP_TTL_MINUTES);
   const maxAttempts = opts.maxAttempts || OTP_MAX_ATTEMPTS;
   await ensureDefaultTemplates();
+  if (isProductionRuntime() && getWhatsAppProvider().name === "mock") {
+    throw new OTPError("Verification service is not configured.");
+  }
+  const recentRows = await sql<any>(
+    `select created_at from whatsapp_otps
+      where phone = $1 and purpose = $2 and created_at >= now() - interval '${OTP_RATE_WINDOW_SECONDS} seconds'
+      order by created_at desc`,
+    [normalized, purpose]
+  );
+  if (recentRows.length >= OTP_RATE_MAX_SENDS) {
+    throw new OTPError("Too many verification code requests. Please try again later.");
+  }
+  if (recentRows.length > 0) {
+    const latestMs = new Date(recentRows[0].created_at).getTime();
+    if (Number.isFinite(latestMs) && Date.now() - latestMs < OTP_RESEND_COOLDOWN_SECONDS * 1000) {
+      throw new OTPError("Please wait before requesting another verification code.");
+    }
+  }
 
   await sql(
     `update whatsapp_otps set consumed_at = now(), updated_at = now()
@@ -519,6 +551,8 @@ export async function issueOtp(
   if (!template) throw new OTPError("OTP template is not configured.");
   const parameters = { code, minutes: ttlMinutes };
   const rendered = renderTemplate(template.body_template, parameters);
+  const storedParameters = { code: "[redacted]", minutes: ttlMinutes };
+  const storedRendered = renderTemplate(template.body_template, storedParameters);
   const provider = getWhatsAppProvider();
   const result = await provider.sendTemplate(normalized, template, [code, String(ttlMinutes)]);
 
@@ -537,8 +571,8 @@ export async function issueOtp(
       newId("wms"),
       template.name,
       normalized,
-      JSON.stringify(parameters),
-      rendered,
+      JSON.stringify(storedParameters),
+      storedRendered,
       result.provider,
       result.messageId,
       result.status,
@@ -562,7 +596,7 @@ export async function issueOtp(
     message_id: result.messageId,
     max_attempts: maxAttempts,
   };
-  if (result.provider === "mock") payload.debug_code = code;
+  if (result.provider === "mock" && !isProductionRuntime()) payload.debug_code = code;
   if (result.error) payload.provider_error = result.error;
   return payload;
 }
@@ -707,8 +741,8 @@ export async function sendTemplateMessage(opts: {
 
 export function verifyMetaSignature(rawBody: string, signatureHeader: string | null | undefined): boolean {
   const secret = String(process.env.WHATSAPP_APP_SECRET || "").trim();
-  if (!secret) return true; // local/mock mode: nothing configured to verify
-  if (!signatureHeader) return false;
+  if (!secret) return false;
+  if (!signatureHeader || !rawBody) return false;
   const expected =
     "sha256=" + crypto.createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
   const a = Buffer.from(expected, "utf8");
@@ -722,8 +756,39 @@ export function verifyMetaChallenge(
   challenge: string | null | undefined
 ): string | null {
   const expected = String(process.env.WHATSAPP_VERIFY_TOKEN || "").trim();
-  if (mode === "subscribe" && expected && token === expected) return challenge || null;
-  return null;
+  if (!expected || !token || !challenge) return null;
+  if (mode !== "subscribe") return null;
+  const a = Buffer.from(token, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return challenge;
+}
+
+const WEBHOOK_REPLAY_SEEN: Map<string, number> = new Map();
+
+export function checkAndRecordWebhookReplay(replayKey: string, nowMs = Date.now()): boolean {
+  const cutoff = nowMs - WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS * 1000;
+  for (const [key, seenAt] of WEBHOOK_REPLAY_SEEN.entries()) {
+    if (seenAt < cutoff) WEBHOOK_REPLAY_SEEN.delete(key);
+  }
+  if (WEBHOOK_REPLAY_SEEN.has(replayKey)) return false;
+  WEBHOOK_REPLAY_SEEN.set(replayKey, nowMs);
+  return true;
+}
+
+export function validateMetaWebhookTimestamp(payload: any, nowSec = Math.floor(Date.now() / 1000)): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  const entries = payload?.entry;
+  if (!Array.isArray(entries)) return false;
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") return false;
+    if (entry.timestamp !== undefined && entry.timestamp !== null) {
+      const ts = typeof entry.timestamp === "number" ? entry.timestamp : Number(entry.timestamp);
+      if (!Number.isFinite(ts)) return false;
+      if (Math.abs(nowSec - ts) > WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS) return false;
+    }
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------

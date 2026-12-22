@@ -15,7 +15,7 @@ FastAPI (`apps/api/`) remains available for local development, testing, and futu
 The frontend `src/lib/api.ts` `getApiBaseUrl()` function returns `/api/v1` by default. This causes all browser requests to go to the same Vercel deployment (same-origin). **Do not set `NEXT_PUBLIC_API_URL` to an external FastAPI server in production.**
 
 ```
-Browser → https://nanjilbuilds.in/api/v1/...  (Vercel Next.js serverless)
+Browser → https://connectandbuilds.vercel.app/api/v1/...  (Vercel Next.js serverless)
                ↓
          Next.js API routes (catch-all + individual)
                ↓
@@ -41,7 +41,7 @@ Set these in the Vercel project dashboard → Settings → Environment Variables
 | `DATABASE_URL` | Server | **Required.** Neon connection string (pooled). Not exposed to browser. |
 | `DATABASE_URL_UNPOOLED` | Server | Neon unpooled connection string for Alembic operations. |
 | `NEXT_PUBLIC_API_URL` | Both | **Leave unset.** Defaults to `/api/v1` (same-origin Vercel). |
-| `NEXT_PUBLIC_APP_URL` | Both | Your Vercel deployment domain, e.g. `https://nanjilbuilds.vercel.app` |
+| `NEXT_PUBLIC_APP_URL` | Both | Your Vercel deployment domain, e.g. `https://connectandbuilds.vercel.app` |
 | `RFQ_INVITE_SECRET` | Server | Optional. Falls back to a derived key from `JWT_SECRET_KEY`. |
 
 **Critical: Never set `JWT_SECRET_KEY` or `DATABASE_URL` as `NEXT_PUBLIC_*`.** Those prefixes are bundled into browser JavaScript. Only server-side environment variables keep secrets server-side.
