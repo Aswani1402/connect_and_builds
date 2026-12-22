@@ -344,7 +344,8 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
                 q.subtotal_paise, q.tax_paise, q.delivery_paise, q.total_paise,
                 q.payment_terms, q.notes,
                 q.other_charges_paise, q.delivery_timeline, q.delivery_location,
-                q.delivery_terms, q.valid_until, q.revision_number, q.previous_quote_id
+                q.delivery_terms, q.valid_until, q.revision_number, q.previous_quote_id, q.created_at,
+                q.rejected_at, q.rejection_reason, q.cancellation_reason
          from quotes q
          where q.id = $2 and q.rfq_id = $1
          for update
@@ -404,8 +405,8 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
                and newer.id <> q.id
                and lower(coalesce(newer.status, '')) not in ('rejected', 'cancelled', 'withdrawn', 'draft')
                and (
-                 newer.created_at > q.created_at
-                 or (newer.created_at = q.created_at and newer.id > q.id)
+                 (coalesce(newer.revision_number, 1), newer.created_at, newer.id)
+                 > (coalesce(q.revision_number, 1), q.created_at, q.id)
                )
            )
        ),
@@ -556,8 +557,8 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
          and newer.id <> $3
          and lower(coalesce(newer.status, '')) not in ('rejected', 'cancelled', 'withdrawn', 'draft')
          and (
-           newer.created_at > current.created_at
-           or (newer.created_at = current.created_at and newer.id > current.id)
+           (coalesce(newer.revision_number, 1), newer.created_at, newer.id)
+           > (coalesce(current.revision_number, 1), current.created_at, current.id)
          )
        order by newer.created_at desc, newer.id desc
        limit 1`,

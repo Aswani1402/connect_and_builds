@@ -319,6 +319,7 @@ export async function buildRfqComparisonData(rfq: any) {
 
   const expectedItems = rfqItems.map((it: any) => ({
     requirement_line_item_id: it.id,
+    ...catalogueIds(it),
     material_name: it.material_name,
     requirement_kind: it.requirement_kind || (it.service_id ? "service" : "material"),
     subcategory_name: it.subcategory_name || "General",
@@ -437,7 +438,7 @@ export async function buildRfqComparisonData(rfq: any) {
         variant: li.variant || null,
         sku: li.sku || null,
         remarks: li.remarks || null,
-        material_id: li.material_id || null,
+        ...catalogueIds(li),
         category_id: li.category_id || null,
         subcategory_id: li.subcategory_id || null,
         material_code: li.material_code || null,
@@ -465,7 +466,7 @@ export async function buildRfqComparisonData(rfq: any) {
         variant: li.variant || null,
         sku: li.sku || null,
         remarks: li.remarks || null,
-        material_id: li.material_id || null,
+        ...catalogueIds(li),
         material_code: li.material_code || null,
         requested_quantity: num(li.quantity),
         requested_unit: li.unit,
@@ -1963,12 +1964,12 @@ async function resolveProjectForOrgReadOnly(
     const match = (rows || []).find((p) => String(p.project_code || "") === c || String(p.id || "") === c);
     if (match) return { projectId: match.id };
   }
-  if (projectInput && (projectInput.code || projectInput.name || externalProjectId)) {
-    const code = String(projectInput.code || projectInput.external_id || externalProjectId || `PRJ-${crypto.randomBytes(3).toString("hex").toUpperCase()}`).trim().slice(0, 50);
+  if (projectCode || projectInput?.code || projectInput?.name || projectInput?.external_id || externalProjectId) {
+    const code = String(projectCode || projectInput?.code || projectInput?.external_id || externalProjectId || `PRJ-${crypto.randomBytes(3).toString("hex").toUpperCase()}`).trim().slice(0, 50);
     return {
       project: {
         id: newId("prj"),
-        name: String(projectInput.name || code).slice(0, 255),
+        name: String(projectInput?.name || code).slice(0, 255),
         project_code: code,
         site_address: deliveryLocation.slice(0, 255),
         town: "",
@@ -1976,19 +1977,35 @@ async function resolveProjectForOrgReadOnly(
       },
     };
   }
-  const directRows = await sql<any>(`select * from projects where org_id = $1 and project_code = 'PRJ-DIRECT'`, [orgId]);
-  const direct = (directRows || []).find((p) => String(p.project_code || "") === "PRJ-DIRECT");
+  const code = "PRJ-DIRECT-" + crypto.createHash("sha256").update(orgId).digest("hex").slice(0, 24).toUpperCase();
+  const oldCode = "PRJ-DIRECT-" + (orgId.replace(/[^a-z0-9]/gi, "").slice(-8).toUpperCase() || "ORG");
+  const direct = await sqlOne<any>(
+    `select * from projects where org_id = $1 and project_code in ($2, $3, 'PRJ-DIRECT')
+     order by created_at, id limit 1`, [orgId, code, oldCode]);
   if (direct) return { projectId: direct.id };
   return {
     project: {
       id: newId("prj"),
       name: "Direct Requisitions (No Project)",
-      project_code: "PRJ-DIRECT",
+      project_code: code,
       site_address: deliveryLocation || "India",
       town: "Nagercoil",
       pincode: "629001",
     },
   };
+}
+
+export async function verifiedProductPaths(materialId: string) {
+  return sql<any>(`select p.id product_id, p.name product_name, b.id brand_id, b.name brand_name,
+      v.id variant_id, v.variant_name, o.id orderable_id, o.display_label, o.sku_code
+    from catalogue_products p
+    left join catalogue_brands b on b.id=p.brand_id and b.is_active and lower(b.verification_status)='verified'
+    left join catalogue_product_variants v on v.product_id=p.id and v.is_active and lower(v.verification_status)='verified'
+    left join catalogue_orderable_variants o on o.variant_id=v.id and o.product_id=p.id and o.material_id=p.material_id
+      and o.is_active and o.is_orderable and lower(o.verification_status)='verified'
+    where p.material_id=$1 and p.is_active and lower(p.verification_status)='verified'
+      and (p.brand_id is null or b.id is not null)
+    order by b.name, p.name, v.variant_name, o.display_label`, [materialId]);
 }
 
 async function resolveCatalogRef(item: any) {
@@ -2027,24 +2044,26 @@ async function resolveCatalogRef(item: any) {
     }
   }
 
-  if (!matId && !svcId && resolvedName) {
-    const exact = await sqlOne<any>(
+  if (!matRef && !svcRef && resolvedName) {
+    const names = await sql<any>(
       `select m.*, s.name as subcat_name from materials m
        left join material_subcategories s on s.id = m.subcategory_id
-       where lower(m.name) = lower($1) limit 1`,
+       where lower(m.name) = lower($1) limit 2`,
       [resolvedName]
     );
+    const exact = names.length === 1 ? names[0] : null;
     if (exact) {
       matId = exact.id;
       if (resolvedSubcat === "General" && exact.subcat_name) resolvedSubcat = exact.subcat_name;
-    } else {
-      const alias = await sqlOne<any>(
+    } else if (!names.length) {
+      const aliases = await sql<any>(
         `select m.*, s.name as subcat_name from material_aliases ma
          join materials m on m.id = ma.material_id
          left join material_subcategories s on s.id = m.subcategory_id
-         where lower(ma.alias_name) = lower($1) limit 1`,
+         where lower(ma.alias_name) = lower($1) order by m.id`,
         [resolvedName]
       );
+      const alias = new Set(aliases.map(a => a.id)).size === 1 ? aliases[0] : null;
       if (alias) {
         matId = alias.id;
         if (resolvedSubcat === "General" && alias.subcat_name) resolvedSubcat = alias.subcat_name;
@@ -2052,7 +2071,20 @@ async function resolveCatalogRef(item: any) {
     }
   }
 
-  return { matId, svcId, resolvedName: resolvedName || "Construction Item", resolvedSubcat };
+  const ids = {
+    brand_id: item.brand_id || null, product_id: item.product_id || null,
+    product_variant_id: item.product_variant_id || null, orderable_variant_id: item.orderable_variant_id || null,
+  };
+  if ((matRef && !matId) || (svcRef && !svcId) || (matId && svcId) || !resolvedName) return null;
+  if (Object.values(ids).some(Boolean)) {
+    if (!matId || (ids.product_variant_id && !ids.product_id) || (ids.orderable_variant_id && !ids.product_variant_id)) return null;
+    const matches = await verifiedProductPaths(matId);
+    if (!matches.some(row => (!ids.brand_id || row.brand_id === ids.brand_id)
+        && (!ids.product_id || row.product_id === ids.product_id)
+        && (!ids.product_variant_id || row.variant_id === ids.product_variant_id)
+        && (!ids.orderable_variant_id || row.orderable_id === ids.orderable_variant_id))) return null;
+  }
+  return { matId, svcId, resolvedName, resolvedSubcat, ids };
 }
 
 async function peekNextSeqCode(prefix: string, table: string, column: string, width: number): Promise<string> {
@@ -2090,9 +2122,11 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
 
   const idemKey = String(req.headers.get("idempotency-key") || "").trim();
   if (!idemKey) return errResp(422, "Idempotency-Key header is required.");
+  if (idemKey.length > 128) return errResp(422, "Idempotency-Key exceeds 128 characters.");
 
   const builderRef = String(body?.builder_reference || body?.external_po_id || "").trim();
   if (!builderRef) return errResp(422, "builder_reference (or external_po_id) is required.");
+  if (builderRef.length > 100) return errResp(422, "builder_reference exceeds 100 characters.");
   const delivLoc = String(body?.delivery_location || "").trim();
   if (!delivLoc) return errResp(422, "delivery_location is required.");
   const items = Array.isArray(body?.items) ? body.items : [];
@@ -2122,6 +2156,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
   ]);
   const KNOWN_ITEM_KEYS = new Set([
     "material", "material_name", "material_id", "material_code", "service_id", "service_code",
+    "brand_id", "product_id", "product_variant_id", "orderable_variant_id",
     "subcategory_name", "quantity", "unit", "duration_text", "capacity_or_workers", "target_price_paise",
     "specifications", "spec_notes", "size", "size_dimensions", "dimensions", "grade", "grade_type",
     "type", "material_type", "brand", "manufacturer", "rate", "unit_rate", "unit_rate_paise",
@@ -2210,6 +2245,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
   const resolvedItems: any[] = [];
   for (const item of items) {
     const ref = await resolveCatalogRef(item);
+    if (!ref) return errResp(422, "Missing or incompatible catalogue reference.");
     const baseSpec = formatIncomingVal(item?.specifications ?? item?.spec_notes ?? undefined);
     const specLines: string[] = [];
     if (baseSpec) specLines.push(baseSpec);
@@ -2235,6 +2271,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
         ? Math.round(Number(targetPriceRaw))
         : null;
     resolvedItems.push({
+      ids: ref.ids,
       materialId: ref.matId,
       serviceId: ref.svcId,
       materialName: ref.resolvedName.slice(0, 255),
@@ -2313,6 +2350,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
       comparison_window_minutes: rfqWindow === null ? null : rfqWindow,
       items: resolvedItems.map((it) => ({
         id: newId("rli"),
+        ...it.ids,
         material_id: it.materialId || "",
         service_id: it.serviceId || "",
         material_name: it.materialName,
@@ -2348,7 +2386,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
     try {
       const row = await sqlOne<any>(
         `select nanjil_inbound_create_requirement($1::jsonb) as result`,
-        [JSON.stringify(payload)]
+        [JSON.stringify(payload)], { readOnly: false }
       );
       let parsed = row?.result;
       if (typeof parsed === "string") parsed = JSON.parse(parsed);
@@ -2357,16 +2395,18 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
       break;
     } catch (error: any) {
       if (
-        isUniqueViolation(error, ["requirement_code", "ix_requirements_requirement_code", "rfq_number", "ix_rfqs_rfq_number"]) &&
+        isUniqueViolation(error, ["project_code", "ix_projects_project_code", "requirement_code", "ix_requirements_requirement_code", "rfq_number", "ix_rfqs_rfq_number"]) &&
         attempt < maxAttempts - 1
       ) {
         continue;
       }
+      if (isUniqueViolation(error, ["project_code", "ix_projects_project_code"])) return errResp(409, "Project code unavailable.");
       throw error;
     }
   }
   if (!created) return errResp(503, "Could not allocate a unique requirement/RFQ reference. Retry the request.");
 
+  if (created.outcome === "project_conflict") return errResp(409, "Project code unavailable.");
   if (created.outcome === "existing") {
     const existing = created.existing || {};
     if (existing.request_hash !== reqHash) {
@@ -2424,7 +2464,7 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
     [orgId, rfqRef]
   );
   if (!oldRfq) return errResp(404, "RFQ not found");
-  if (["awarded", "cancelled"].includes(String(oldRfq.status || "").toLowerCase())) {
+  if (["closed", "awarded", "cancelled"].includes(String(oldRfq.status || "").toLowerCase())) {
     return errResp(400, `Cannot create a new revision for RFQ in status '${oldRfq.status}'.`);
   }
 
@@ -2440,10 +2480,12 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
       return errResp(422, `Revised item #${i + 1} requires a positive whole-number quantity.`);
     }
     const ref = await resolveCatalogRef(item);
+    if (!ref) return errResp(422, "Missing or incompatible catalogue reference.");
     const itemName = String(ref.resolvedName || "").trim();
     if (!itemName) return errResp(422, `Revised item #${i + 1} requires a material or service reference.`);
     revisedItems.push({
       id: newId("rli"),
+      ...ref.ids,
       material_id: ref.matId || "",
       service_id: ref.svcId || "",
       material_name: itemName.slice(0, 255),
@@ -2488,7 +2530,7 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
     try {
       const row = await sqlOne<any>(
         `select nanjil_revise_rfq($1::jsonb) as result`,
-        [JSON.stringify(payload)]
+        [JSON.stringify(payload)], { readOnly: false }
       );
       let parsed = row?.result;
       if (typeof parsed === "string") parsed = JSON.parse(parsed);
@@ -2537,6 +2579,26 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
   });
 }
 
+function catalogueIds(row: any) {
+  return {
+    material_id: row.material_id || null, service_id: row.service_id || null,
+    category_id: row.category_id || null, subcategory_id: row.subcategory_id || null,
+    brand_id: row.brand_id || null, product_id: row.product_id || null,
+    product_variant_id: row.product_variant_id || null, orderable_variant_id: row.orderable_variant_id || null,
+  };
+}
+
+async function inboundLines(rfqId: string) {
+  const rows = await sql<any>(
+    `select rfi.id as rfq_line_item_id, rli.* from rfq_line_items rfi
+     join requirement_line_items rli on rli.id = rfi.requirement_line_item_id
+     where rfi.rfq_id = $1 order by rfi.issue_order, rli.id`, [rfqId]);
+  return rows.map(row => ({
+    ...catalogueIds(row), requirement_line_item_id: row.id, rfq_line_item_id: row.rfq_line_item_id,
+    material: row.material_name, quantity: num(row.quantity), unit: row.unit, specifications: row.spec_notes,
+  }));
+}
+
 export async function handleIntegrationGetRequirement(req: NextRequest, reqRef: string) {
   const auth = await authenticateIntegrationRequest(req);
   if (auth instanceof Response) return auth;
@@ -2552,6 +2614,10 @@ export async function handleIntegrationGetRequirement(req: NextRequest, reqRef: 
     requirement_id: row.id,
     nanjil_requirement_id: row.requirement_code,
     builder_reference: row.external_id,
+    project_id: row.project_id,
+    delivery_location: row.delivery_address,
+    required_by: row.delivery_date,
+    items: rfqs.length ? await inboundLines(rfqs[0].id) : [],
     title: row.title,
     status: row.status,
     rfqs: rfqs.map((q) => ({
@@ -2590,6 +2656,11 @@ export async function handleIntegrationGetRfq(req: NextRequest, rfqRef: string) 
     ...collectionFields(rfq),
     status: rfq.status,
     title: rfq.title,
+    delivery_location: rfq.delivery_address,
+    items: await inboundLines(rfq.id),
+    purchase_orders: await sql<any>(
+      `select id as po_id, po_number, status, quote_id from purchase_orders where org_id = $1 and rfq_id = $2 order by created_at`,
+      [orgId, rfq.id]),
     quote_links: buildBoundQuoteLinks(rfq.id, invs),
   });
 }
@@ -3051,6 +3122,7 @@ export async function handleIntegrationSelectQuotation(req: NextRequest, rfqRef:
   const { cred, orgId } = auth;
 
   const idemKey = String(req.headers.get("idempotency-key") || "").trim();
+  if (idemKey.length > 128) return errResp(422, "Idempotency-Key exceeds 128 characters.");
   const requestHash = crypto
     .createHash("sha256")
     .update(JSON.stringify(canonicalSortJson({ rfq: rfqRef, body })), "utf8")

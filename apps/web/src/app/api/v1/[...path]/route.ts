@@ -55,6 +55,7 @@ import {
   scheduleComparisonWindowIfConfigured,
   testIntegrationWebhook,
   updateIntegrationConfig,
+  verifiedProductPaths,
 } from "@/lib/integrations";
 import {
   getServiceDetail,
@@ -2283,19 +2284,6 @@ async function ensureRfqForRequirement(
   );
 
   return rfq;
-}
-
-async function verifiedProductPaths(materialId: string) {
-  return sql<any>(`select p.id product_id, p.name product_name, b.id brand_id, b.name brand_name,
-      v.id variant_id, v.variant_name, o.id orderable_id, o.display_label, o.sku_code
-    from catalogue_products p
-    left join catalogue_brands b on b.id=p.brand_id and b.is_active and lower(b.verification_status)='verified'
-    left join catalogue_product_variants v on v.product_id=p.id and v.is_active and lower(v.verification_status)='verified'
-    left join catalogue_orderable_variants o on o.variant_id=v.id and o.product_id=p.id and o.material_id=p.material_id
-      and o.is_active and o.is_orderable and lower(o.verification_status)='verified'
-    where p.material_id=$1 and p.is_active and lower(p.verification_status)='verified'
-      and (p.brand_id is null or b.id is not null)
-    order by b.name, p.name, v.variant_name, o.display_label`, [materialId]);
 }
 
 async function createRequirement(user: SessionUser, body: any) {

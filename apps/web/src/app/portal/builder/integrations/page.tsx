@@ -588,6 +588,11 @@ export default function BuilderIntegrationsPage() {
           </div>
         ) : (
           <>
+            <p className="mb-3 text-sm leading-6">
+              Use a Bearer key from your server. Send a unique Idempotency-Key (up to 128 characters)
+              for each new requirement. Retry with the same key and payload. Open the RFQ endpoint
+              to retrieve the current line items and purchase order references.
+            </p>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <input
                 type="text"

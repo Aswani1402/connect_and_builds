@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -841,8 +841,13 @@ def _resolve_project_for_org(
         return p
 
     suffix = "".join(ch for ch in org_id if ch.isalnum())[-8:].upper() or "ORG"
-    direct_code = f"PRJ-DIRECT-{suffix}"
-    direct = db.query(Project).filter(Project.org_id == org_id, Project.project_code == direct_code).first()
+    direct_code = "PRJ-DIRECT-" + hashlib.sha256(org_id.encode()).hexdigest()[:24].upper()
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("select pg_advisory_xact_lock(hashtext(:code))"), {"code": direct_code})
+    direct = db.query(Project).filter(
+        Project.org_id == org_id,
+        Project.project_code.in_([direct_code, f"PRJ-DIRECT-{suffix}", "PRJ-DIRECT"]),
+    ).order_by(Project.created_at, Project.id).first()
     if not direct:
         direct = Project(
             org_id=org_id,
