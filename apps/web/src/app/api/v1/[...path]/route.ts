@@ -2285,6 +2285,19 @@ async function ensureRfqForRequirement(
   return rfq;
 }
 
+async function verifiedProductPaths(materialId: string) {
+  return sql<any>(`select p.id product_id, p.name product_name, b.id brand_id, b.name brand_name,
+      v.id variant_id, v.variant_name, o.id orderable_id, o.display_label, o.sku_code
+    from catalogue_products p
+    left join catalogue_brands b on b.id=p.brand_id and b.is_active and lower(b.verification_status)='verified'
+    left join catalogue_product_variants v on v.product_id=p.id and v.is_active and lower(v.verification_status)='verified'
+    left join catalogue_orderable_variants o on o.variant_id=v.id and o.product_id=p.id and o.material_id=p.material_id
+      and o.is_active and o.is_orderable and lower(o.verification_status)='verified'
+    where p.material_id=$1 and p.is_active and lower(p.verification_status)='verified'
+      and (p.brand_id is null or b.id is not null)
+    order by b.name, p.name, v.variant_name, o.display_label`, [materialId]);
+}
+
 async function createRequirement(user: SessionUser, body: any) {
   const title = String(body.title || "").trim();
   const deliveryAddress = String(body.delivery_address || "").trim();
@@ -2303,9 +2316,9 @@ async function createRequirement(user: SessionUser, body: any) {
   const processed: any[] = [];
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    const quantity = Math.trunc(num(item.quantity));
+    const quantity = Number(item.quantity);
     const unit = String(item.unit || "").trim();
-    if (quantity <= 0) fail(400, `Line item #${i + 1} quantity must be greater than zero`);
+    if (!Number.isSafeInteger(quantity) || quantity <= 0) fail(400, `Line item #${i + 1} quantity must be greater than zero`);
     if (!unit) fail(400, `Line item #${i + 1} unit is required`);
 
     let materialName = String(item.material_name || "").trim();
@@ -2315,14 +2328,42 @@ async function createRequirement(user: SessionUser, body: any) {
     let serviceCategoryId = item.service_category_id ? String(item.service_category_id).trim() || null : null;
     let defaultKind = serviceCategoryId ? "service" : "material";
 
+    let categoryId = item.category_id || null;
+    let subcategoryId = item.subcategory_id || null;
+    if (subcategoryId) {
+      const sub = await sqlOne<any>("select category_id, name from material_subcategories where id = $1", [subcategoryId]);
+      if (!sub || (categoryId && categoryId !== sub.category_id)) fail(400, "Check the selected subcategory.");
+      categoryId = sub.category_id;
+      subcategoryName = sub.name;
+    } else if (categoryId && !await sqlOne("select id from material_categories where id = $1", [categoryId])) {
+      fail(400, "Invalid material category.");
+    }
+    if (materialId && serviceId) fail(400, "Choose either a material or a service.");
+    if (item.brand_id || item.product_id || item.product_variant_id || item.orderable_variant_id) {
+      if (!materialId || (item.product_variant_id && !item.product_id) || (item.orderable_variant_id && !item.product_variant_id)) {
+        fail(400, "Select a complete product path.");
+      }
+      const paths = await verifiedProductPaths(materialId);
+      const path = paths.find(row => (!item.brand_id || row.brand_id === item.brand_id)
+        && (!item.product_id || row.product_id === item.product_id)
+        && (!item.product_variant_id || row.variant_id === item.product_variant_id)
+        && (!item.orderable_variant_id || row.orderable_id === item.orderable_variant_id));
+      if (!path) fail(400, "This product selection is unavailable for the material.");
+      item.selected_product_label = item.product_id ? path.product_name : null;
+      item.selected_variant_label = item.product_variant_id ? path.variant_name : null;
+    }
     if (materialId) {
       const mat = await sqlOne<any>(
-        `select m.id, m.name, s.name as subcategory_name from materials m
+        `select m.id, m.name, m.category_id, m.subcategory_id, s.name as subcategory_name from materials m
          left join material_subcategories s on s.id = m.subcategory_id
-         where m.id = $1`,
+         where m.id = $1 and m.is_active`,
         [materialId]
       );
       if (!mat) fail(400, `Invalid material ID: '${materialId}' not found in catalogue`);
+      if ((categoryId && categoryId !== mat.category_id) || (subcategoryId && subcategoryId !== mat.subcategory_id))
+        fail(400, "Material does not match the selected category.");
+      categoryId = mat.category_id;
+      subcategoryId = mat.subcategory_id;
       if (!materialName) materialName = mat.name;
       if (subcategoryName === "General" && mat.subcategory_name) subcategoryName = mat.subcategory_name;
     }
@@ -2341,14 +2382,14 @@ async function createRequirement(user: SessionUser, body: any) {
       if (subcategoryName === "General" && svc.category_name) subcategoryName = svc.category_name;
     }
 
-    const reqKind = ["material", "service", "equipment", "labour"].includes(String(item.requirement_kind || "").toLowerCase())
+    const reqKind = ["material", "equipment_purchase", "spare_part", "service", "equipment", "labour"].includes(String(item.requirement_kind || "").toLowerCase())
       ? String(item.requirement_kind).toLowerCase()
       : defaultKind;
 
     if (!materialName) fail(400, `Line item #${i + 1} material or service name is required`);
 
     processed.push({
-      material_id: materialId,
+      material_id: materialId, category_id: categoryId, subcategory_id: subcategoryId,
       service_id: serviceId,
       service_category_id: serviceCategoryId,
       requirement_kind: reqKind,
@@ -2369,8 +2410,8 @@ async function createRequirement(user: SessionUser, body: any) {
     });
   }
 
-  const hasService = processed.some((p) => p.service_id || p.requirement_kind !== "material");
-  const hasMaterial = processed.some((p) => p.requirement_kind === "material");
+  const hasService = processed.some((p) => p.service_id || ["service", "labour", "equipment"].includes(p.requirement_kind));
+  const hasMaterial = processed.some((p) => ["material", "equipment_purchase", "spare_part"].includes(p.requirement_kind));
   const reqType = body.requirement_type || (hasService && hasMaterial ? "mixed" : hasService ? "service" : "material");
 
   const contactName = builderBlankToNone(body.contact_name);
@@ -2410,8 +2451,8 @@ async function createRequirement(user: SessionUser, body: any) {
     const rliId = newId("rli");
     await sql(
       `insert into requirement_line_items
-        (id, requirement_id, material_id, service_id, service_category_id, requirement_kind, material_name, subcategory_name, quantity, unit, duration_text, capacity_or_workers, target_price_paise, spec_notes, brand_id, product_id, product_variant_id, orderable_variant_id, selected_product_label, selected_variant_label)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+        (id, requirement_id, material_id, service_id, service_category_id, requirement_kind, material_name, subcategory_name, quantity, unit, duration_text, capacity_or_workers, target_price_paise, spec_notes, brand_id, product_id, product_variant_id, orderable_variant_id, selected_product_label, selected_variant_label, category_id, subcategory_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
       [
         rliId,
         requirement.id,
@@ -2433,6 +2474,7 @@ async function createRequirement(user: SessionUser, body: any) {
         item.orderable_variant_id,
         item.selected_product_label,
         item.selected_variant_label,
+        item.category_id, item.subcategory_id,
       ]
     );
     insertedItems.push({ id: rliId, ...item });
@@ -2601,6 +2643,7 @@ async function requirementDetail(user: SessionUser, id: string) {
       service_id: it.service_id || null,
       service_category_id: it.service_category_id || null,
       requirement_kind: it.requirement_kind || "material",
+      category_id: it.category_id, subcategory_id: it.subcategory_id,
       material_name: it.material_name,
       subcategory_name: it.subcategory_name,
       quantity: num(it.quantity),
@@ -9705,6 +9748,9 @@ async function dispatch(req: NextRequest, path: string[]) {
     if (p0 === "catalogue" && p1 === "materials" && !p2) {
       return json(fallbackMaterials(url.searchParams));
     }
+    if (p0 === "catalogue" && p1 === "materials" && p2 && p3 === "options" && method === "GET") {
+      return json([]);
+    }
     if (p0 === "catalogue" && p1 === "materials" && p2 && !p3) {
       return materialDetail(p2).catch(() => {
         const material = fallbackMaterialDetail(p2);
@@ -9838,6 +9884,9 @@ async function dispatch(req: NextRequest, path: string[]) {
     }
     if (p1 === "categories" && p2 && p3 === "subcategories" && method === "GET") {
       return listCategorySubcategories(p2);
+    }
+    if (p1 === "materials" && p2 && p3 === "options" && method === "GET") {
+      return json(await verifiedProductPaths(p2));
     }
     if (p1 === "materials" && p2) {
       if (p3 === "vendors" && method === "GET") return materialVendors(req, p2);

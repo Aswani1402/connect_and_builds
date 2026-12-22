@@ -269,6 +269,8 @@ def generate_po_number(db: Session, year: Optional[int] = None) -> str:
 # --- Schemas ---
 
 class RequirementLineItemSchema(BaseModel):
+    category_id: Optional[str] = None
+    subcategory_id: Optional[str] = None
     material_id: Optional[str] = None
     service_id: Optional[str] = None
     service_category_id: Optional[str] = None
@@ -622,6 +624,14 @@ def create_requirement(
         subcat_name = item.subcategory_name.strip() if item.subcategory_name else "General"
         resolved_service_id = item.service_id.strip() if item.service_id and item.service_id.strip() else None
 
+        category_id, subcategory_id = item.category_id, item.subcategory_id
+        if subcategory_id:
+            sub = db.get(Subcategory, subcategory_id)
+            if not sub or (category_id and category_id != sub.category_id):
+                raise HTTPException(400, "Subcategory does not match category.")
+            category_id, subcat_name = sub.category_id, sub.name
+        elif category_id and not db.get(Category, category_id):
+            raise HTTPException(400, "Invalid category.")
         if item.material_id:
             mat = db.query(Material).filter(Material.id == item.material_id).first()
             if not mat:
@@ -629,6 +639,10 @@ def create_requirement(
                     status_code=400,
                     detail=f"Invalid material ID: '{item.material_id}' not found in catalogue"
                 )
+            if ((category_id and mat.category_id != category_id) or
+                    (subcategory_id and mat.subcategory_id != subcategory_id) or resolved_service_id):
+                raise HTTPException(400, "Incompatible material classification.")
+            category_id, subcategory_id = mat.category_id, mat.subcategory_id
             if not mat_name:
                 mat_name = mat.name
             if subcat_name == "General" and mat.subcategory:
@@ -653,7 +667,7 @@ def create_requirement(
             default_kind = "service" if resolved_svc_cat_id else "material"
 
         req_kind = (item.requirement_kind or default_kind).strip().lower()
-        if req_kind not in {"material", "service", "equipment", "labour"}:
+        if req_kind not in {"material", "equipment_purchase", "spare_part", "service", "equipment", "labour"}:
             req_kind = default_kind
 
         if not mat_name:
@@ -667,6 +681,7 @@ def create_requirement(
             "service_id": resolved_service_id,
             "service_category_id": resolved_svc_cat_id,
             "requirement_kind": req_kind,
+            "category_id": category_id, "subcategory_id": subcategory_id,
             "material_name": mat_name,
             "subcategory_name": subcat_name,
             "quantity": item.quantity,
@@ -684,7 +699,7 @@ def create_requirement(
         })
 
     has_service = any(p["service_id"] or p["requirement_kind"] in {"service", "equipment", "labour"} for p in processed_items)
-    has_material = any(p["requirement_kind"] == "material" for p in processed_items)
+    has_material = any(p["requirement_kind"] in {"material", "equipment_purchase", "spare_part"} for p in processed_items)
     effective_req_type = (req.requirement_type or ("mixed" if (has_service and has_material) else ("service" if has_service else "material"))).strip().lower()
 
     # Builder identification snapshot (internal). Validate supplied edits, then
@@ -744,6 +759,7 @@ def create_requirement(
             service_id=p_item["service_id"],
             service_category_id=p_item["service_category_id"],
             requirement_kind=p_item["requirement_kind"],
+            category_id=p_item["category_id"], subcategory_id=p_item["subcategory_id"],
             material_name=p_item["material_name"],
             subcategory_name=p_item["subcategory_name"],
             quantity=p_item["quantity"],
@@ -860,6 +876,7 @@ def get_requirement_detail(requirement_id: str, user: User = Depends(get_current
             "material_id": it.material_id,
             "service_id": it.service_id,
             "service_category_id": getattr(it, "service_category_id", None),
+            "category_id": it.category_id, "subcategory_id": it.subcategory_id,
             "requirement_kind": getattr(it, "requirement_kind", "material"),
             "material_name": it.material_name,
             "subcategory_name": it.subcategory_name,
