@@ -205,12 +205,12 @@ def test_upload_validation_extraction_preview_and_duplicate_resolution():
     # -- preview CSV with matched, duplicate, invalid, unmatched rows ---------------------------
     csv_text = (
         "product_name,category_name,subcategory_name,material_type,model_name,sku_code,description,specifications,brand,unit,unit_price,gst_rate,gst_included,min_order_qty,availability_status,delivery_locations,vendor_name\n"
-        f'"{h["material_name"]}","{h["category_name"]}","{h["subcategory_name"]}",Cement,ULT-53,SKU-{tag}-1,Premium OPC cement,"{{""grade"":""53"",""pack"":""50kg""}}","{h["brand_name"]}",Bags,395,28,true,25,in_stock,"Nagercoil;Marthandam",Vendor {tag}\n'
-        f'"{h["material_name"]}","{h["category_name"]}","{h["subcategory_name"]}",Cement,,,Duplicate row without sku,,{h["brand_name"]},Bags,395,28,true,25,in_stock,Nagercoil,Vendor {tag}\n'
-        f',"{h["category_name"]}","{h["subcategory_name"]}",Cement,,SKU-{tag}-MISSING,Missing name row,,{h["brand_name"]},Bags,200,18,false,1,in_stock,Nagercoil,Vendor {tag}\n'
-        f'Negative Price Item,{h["category_name"]},{h["subcategory_name"]},Cement,NEG-1,SKU-{tag}-NEG,Negative price row,,{h["brand_name"]},Bags,-100,18,false,1,in_stock,Nagercoil,Vendor {tag}\n'
+        f'"{h["material_name"]}","{h["category_name"]}","{h["subcategory_name"]}",TestType,ULT-53,SKU-{tag}-1,Premium test product,"{{""grade"":""53"",""pack"":""50kg""}}","{h["brand_name"]}",Bags,395,28,true,25,in_stock,"Nagercoil;Marthandam",Vendor {tag}\n'
+        f'"{h["material_name"]}","{h["category_name"]}","{h["subcategory_name"]}",TestType,,,Duplicate row without sku,,{h["brand_name"]},Bags,395,28,true,25,in_stock,Nagercoil,Vendor {tag}\n'
+        f',"{h["category_name"]}","{h["subcategory_name"]}",TestType,,SKU-{tag}-MISSING,Missing name row,,{h["brand_name"]},Bags,200,18,false,1,in_stock,Nagercoil,Vendor {tag}\n'
+        f'Negative Price Item,{h["category_name"]},{h["subcategory_name"]},TestType,NEG-1,SKU-{tag}-NEG,Negative price row,,{h["brand_name"]},Bags,-100,18,false,1,in_stock,Nagercoil,Vendor {tag}\n'
         f'Special Unmatched Product {tag},Unmapped Category {tag},Unmapped Sub {tag},Speciality,SP-1,SKU-{tag}-UNK,Unmatched hierarchy row,,Unknown Brand {tag},Nos,150,12,false,5,limited,Thuckalay,Vendor {tag}\n'
-        f'Bad SKU Item,{h["category_name"]},{h["subcategory_name"]},Cement,BAD-1,bad sku!!,Invalid sku row,,{h["brand_name"]},Bags,250,18,false,1,in_stock,Nagercoil,Vendor {tag}\n'
+        f'Bad SKU Item,{h["category_name"]},{h["subcategory_name"]},TestType,BAD-1,bad sku!!,Invalid sku row,,{h["brand_name"]},Bags,250,18,false,1,in_stock,Nagercoil,Vendor {tag}\n'
     )
     up = _upload_csv(csv_text)
     assert up.status_code == 200, up.text
@@ -227,7 +227,7 @@ def test_upload_validation_extraction_preview_and_duplicate_resolution():
     assert r1["subcategory_name"] == h["subcategory_name"]
     assert r1["model_name"] == "ULT-53"
     assert r1["sku_code"] == f"SKU-{tag}-1"
-    assert r1["description"] == "Premium OPC cement"
+    assert r1["description"] == "Premium test product"
     assert json.loads(r1["specifications_json"]) == {"grade": "53", "pack": "50kg"}
     assert r1["brand"] == h["brand_name"]
     assert r1["vendor_name"] == f"Vendor {tag}"
@@ -366,7 +366,7 @@ def test_upload_validation_extraction_preview_and_duplicate_resolution():
         '<?xml version="1.0"?><Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet><Table>'
         "<Row><Cell><Data ss:Type=\"String\">product_name</Data></Cell><Cell><Data ss:Type=\"String\">brand</Data></Cell>"
         "<Cell><Data ss:Type=\"String\">unit</Data></Cell><Cell><Data ss:Type=\"String\">price</Data></Cell></Row>"
-        "<Row><Cell><Data ss:Type=\"String\">XLS Cement Item</Data></Cell><Cell><Data ss:Type=\"String\">Ramco</Data></Cell>"
+        "<Row><Cell><Data ss:Type=\"String\">XLS Test Item</Data></Cell><Cell><Data ss:Type=\"String\">Ramco</Data></Cell>"
         "<Cell><Data ss:Type=\"String\">Bags</Data></Cell><Cell><Data ss:Type=\"Number\">395</Data></Cell></Row>"
         "</Table></Worksheet></Workbook>"
     ).encode("utf-8")
@@ -377,20 +377,20 @@ def test_upload_validation_extraction_preview_and_duplicate_resolution():
     )
     assert xls_up.status_code == 200, xls_up.text
     xls_row = xls_up.json()["rows"][0]
-    assert xls_row["product_name"] == "XLS Cement Item" and xls_row["unit_price_paise"] == 39500
+    assert xls_row["product_name"] == "XLS Test Item" and xls_row["unit_price_paise"] == 39500
     assert xls_row["source_document"] == "legacy.xls"
 
     pdf_up = client.post(
         "/api/v1/vendors/me/imports/upload",
         files={"file": ("rates.pdf", _make_pdf([
             "product_name | category_name | subcategory_name | brand | unit | price",
-            f"PDF Cement Item | {h['category_name']} | {h['subcategory_name']} | {h['brand_name']} | Bags | 410",
+            f"PDF Test Item | {h['category_name']} | {h['subcategory_name']} | {h['brand_name']} | Bags | 410",
         ]), "application/pdf")},
         headers=vh,
     )
     assert pdf_up.status_code == 200, pdf_up.text
     pr = pdf_up.json()["rows"][0]
-    assert pr["product_name"] == "PDF Cement Item"
+    assert pr["product_name"] == "PDF Test Item"
     assert pr["source_document"] == "rates.pdf"
     assert pr["source_page"] == 1
     assert pr["source_row_ref"] == "2"
@@ -418,7 +418,7 @@ def test_full_approval_rejection_resubmission_and_publication_flow():
 
     csv_text = (
         "product_name,category_name,subcategory_name,material_type,model_name,sku_code,description,specifications,brand,unit,unit_price,gst_rate,gst_included,min_order_qty,availability_status,delivery_locations\n"
-        f'"{h["material_name"]}","{h["category_name"]}","{h["subcategory_name"]}",Cement,M-53,SKU-{tag},Fresh cement,"{{""grade"":""53"",""pack"":""50kg""}}","{h["brand_name"]}",Bags,410,28,true,20,in_stock,"Nagercoil;Marthandam"\n'
+        f'"{h["material_name"]}","{h["category_name"]}","{h["subcategory_name"]}",TestType,M-53,SKU-{tag},Fresh test product,"{{""grade"":""53"",""pack"":""50kg""}}","{h["brand_name"]}",Bags,410,28,true,20,in_stock,"Nagercoil;Marthandam"\n'
     )
     up = client.post(
         "/api/v1/vendors/me/imports/upload",
@@ -527,7 +527,7 @@ def test_full_approval_rejection_resubmission_and_publication_flow():
 
     edit = client.put(
         f"/api/v1/vendors/me/imports/{batch_id}/rows/{row_id}",
-        json={"unit_price_inr": 425, "description": "Fresh cement - price confirmed"},
+        json={"unit_price_inr": 425, "description": "Fresh test product - price confirmed"},
         headers=vh,
     )
     assert edit.status_code == 200, edit.text
@@ -710,7 +710,7 @@ def test_duplicate_update_existing_preserves_catalogue_ids_and_admin_mapping_pro
 
     csv_text = (
         "product_name,category_name,subcategory_name,material_type,model_name,sku_code,description,specifications,brand,unit,unit_price,gst_rate,gst_included,min_order_qty,availability_status\n"
-        f'"{h["material_name"]}","{h["category_name"]}","{h["subcategory_name"]}",Cement,NEW-MODEL,OLD-SKU-{tag},Updated cement,"{{""grade"":""53""}}","{h["brand_name"]}",Bags,450,28,true,20,in_stock\n'
+        f'"{h["material_name"]}","{h["category_name"]}","{h["subcategory_name"]}",TestType,NEW-MODEL,OLD-SKU-{tag},Updated test product,"{{""grade"":""53""}}","{h["brand_name"]}",Bags,450,28,true,20,in_stock\n'
     )
     up = client.post(
         "/api/v1/vendors/me/imports/upload",
