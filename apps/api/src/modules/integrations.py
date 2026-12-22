@@ -2427,3 +2427,46 @@ def get_integration_purchase_order(
             for it in items
         ],
     }
+
+
+@router.get("/purchase-orders/{po_ref}/pdf")
+def download_integration_purchase_order_pdf(
+    po_ref: str,
+    auth=Depends(require_integration_auth),
+    db: Session = Depends(get_db),
+):
+    """Integration-key authorized PO PDF download (org-scoped)."""
+    from fastapi.responses import Response
+    from apps.api.src.modules.procurement import _build_po_pdf_bytes
+
+    _, _, org_id = auth
+    po = (
+        db.query(PurchaseOrder)
+        .filter(PurchaseOrder.org_id == org_id, or_(PurchaseOrder.id == po_ref, PurchaseOrder.po_number == po_ref))
+        .first()
+    )
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    vendor = db.query(Vendor).filter(Vendor.id == po.vendor_id).first()
+    rfq = db.query(RFQ).filter(RFQ.id == po.rfq_id).first()
+    items = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.purchase_order_id == po.id).all()
+    lines = [
+        f"Purchase Order: {po.po_number}",
+        f"Status: {po.status}",
+        f"Vendor: {(vendor.name if vendor else 'Supplier')}",
+        f"RFQ: {(rfq.rfq_number if rfq else po.rfq_id)}",
+        f"Total (paise): {int(po.total_paise)}",
+        f"Delivery address: {po.delivery_address or '-'}",
+        "",
+        "Line items:",
+    ]
+    for it in items:
+        lines.append(
+            f"- {it.material_name} | qty={int(it.quantity)} {it.unit} | unit={int(it.unit_price_paise)} | total={int(it.total_paise)}"
+        )
+    pdf = _build_po_pdf_bytes(lines)
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{po.po_number}.pdf"'},
+    )
