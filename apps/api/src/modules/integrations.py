@@ -15,6 +15,7 @@ from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from apps.api.src.core.rfq_collection import collection_fields, issue_collection
 from apps.api.src.core.security import log_audit_event, require_roles
 from apps.api.src.core.ssrf import OutboundUrlError, validate_outbound_webhook_url
 from apps.api.src.core.webhooks import (
@@ -114,7 +115,6 @@ def _get_or_create_org_integration(db: Session, org: Organization) -> Integratio
             provider="generic",
             display_name=f"{org.name} Builder Integration",
             is_enabled=True,
-            comparison_window_minutes=30,
         )
         db.add(intg)
         db.flush()
@@ -1194,6 +1194,7 @@ def ingest_integration_requirement(
             with db.begin_nested():
                 rfq_num = generate_rfq_number(db)
                 new_rfq = RFQ(
+                    **issue_collection(db, new_req, rfq_window),
                     org_id=org_id,
                     requirement_id=new_req.id,
                     rfq_number=rfq_num,
@@ -1254,6 +1255,7 @@ def ingest_integration_requirement(
     resp_payload = {
         "nanjil_requirement_id": new_req.requirement_code,
         "requirement_id": new_req.id,
+        **collection_fields(new_rfq),
         "nanjil_rfq_id": new_rfq.rfq_number,
         "rfq_id": new_rfq.id,
         "revision": new_rfq.revision,
@@ -1392,6 +1394,7 @@ def revise_integration_rfq(
                 new_items.append(ri.requirement_line_item)
 
     new_rfq = RFQ(
+        **issue_collection(db, req_obj, rev_window),
         org_id=org_id,
         requirement_id=req_obj.id,
         rfq_number=generate_rfq_number(db),
@@ -1429,6 +1432,7 @@ def revise_integration_rfq(
         "status": "revised",
         "previous_rfq_id": old_rfq.id,
         "rfq_id": new_rfq.id,
+        **collection_fields(new_rfq),
         "nanjil_rfq_id": new_rfq.rfq_number,
         "revision": new_rfq.revision,
     }
@@ -2278,7 +2282,7 @@ def get_integration_requirement(
         "delivery_address": req_obj.delivery_address,
         "delivery_date": req_obj.delivery_date.isoformat() if req_obj.delivery_date else None,
         "rfqs": [
-            {"id": r.id, "rfq_number": r.rfq_number, "revision": getattr(r, "revision", 1), "status": r.status}
+            {"id": r.id, "rfq_number": r.rfq_number, "revision": getattr(r, "revision", 1), "status": r.status, **collection_fields(r)}
             for r in rfqs
         ],
     }
@@ -2318,6 +2322,7 @@ def get_integration_rfq(
         "revision": getattr(rfq, "revision", 1),
         "status": rfq.status,
         "delivery_address": rfq.delivery_address,
+        **collection_fields(rfq),
         "submission_deadline": rfq.submission_deadline.isoformat() if rfq.submission_deadline else None,
         "items": items,
         "invitations_count": len(invs),

@@ -35,12 +35,12 @@ from packages.db.models import (
 )
 
 RETRY_DELAYS_SECONDS = [60, 300, 1800, 7200, 43200] # 1m, 5m, 30m, 2h, 12h
-DEFAULT_COMPARISON_WINDOW_MINUTES = 30
+DEFAULT_COMPARISON_WINDOW_MINUTES = 60
 MAX_COMPARISON_WINDOW_MINUTES = 1440
 
 
 def resolve_comparison_window_minutes(intg: Integration, rfq: Optional[RFQ] = None) -> int:
-    """Resolve the quotation window: per-RFQ override, else integration default (30), 0 = immediate."""
+    """Resolve the quotation window: per-RFQ override, else integration default (60), 0 = immediate."""
     override = getattr(rfq, "comparison_window_minutes", None) if rfq is not None else None
     if override is not None:
         try:
@@ -1037,7 +1037,7 @@ def emit_integration_event_best_effort(
 def schedule_comparison_window_if_configured(
     db: Session, *, org_id: str, rfq: Optional[RFQ], start_now: bool = False
 ) -> List[dict]:
-    """Enqueue the delayed comparison summary webhook (30-minute default, per-RFQ override).
+    """Enqueue the delayed comparison summary webhook (60-minute default, per-RFQ override).
 
     ``start_now`` advances an already-pending job when the RFQ closes early so an
     approved early close still delivers the summary immediately.
@@ -1076,7 +1076,11 @@ def schedule_comparison_window_if_configured(
             win = resolve_comparison_window_minutes(intg, rfq)
             if win <= 0:
                 continue
-            due_at = now + timedelta(minutes=win)
+            # A late first quote must not restart collection. Legacy RFQs may
+            # have no stored deadline, so retain their original fallback.
+            due_at = rfq.collection_deadline or now + timedelta(minutes=win)
+            if due_at.tzinfo is None:
+                due_at = due_at.replace(tzinfo=timezone.utc)
             job = WebhookScheduledJob(
                 org_id=org_id,
                 integration_id=intg.id,

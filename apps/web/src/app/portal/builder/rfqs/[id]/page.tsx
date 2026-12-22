@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
+import RfqCollectionWindow from "@/components/procurement/RfqCollectionWindow";
 import { fetchApi } from "@/lib/api";
 import RfqDigestStatusPanel from "@/components/procurement/digest/RfqDigestStatusPanel";
 
@@ -17,29 +18,11 @@ export default function RFQDetailPage() {
   useEffect(() => {
     async function loadRfq() {
       try {
-        let token = localStorage.getItem("nb_token") || "";
-        let isBuilderUser = false;
-        try {
-          const stored = JSON.parse(localStorage.getItem("nb_user") || "null");
-          isBuilderUser = stored ? ["buyer", "approver", "admin"].includes(stored.role) : false;
-        } catch {
-          isBuilderUser = false;
+        const token = localStorage.getItem("nb_token");
+        if (!token) {
+          router.replace("/login?next=" + encodeURIComponent(window.location.pathname));
+          return;
         }
-
-        if (!token || !isBuilderUser) {
-          const formData = new URLSearchParams();
-          formData.append("username", "buyer@kbuilders.in");
-          formData.append("password", "Buyer@Kbuild2026");
-          const tokenData: any = await fetchApi("/auth/login", {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: formData.toString(),
-          });
-          token = tokenData.access_token;
-          localStorage.setItem("nb_token", token);
-          localStorage.setItem("nb_user", JSON.stringify(tokenData));
-        }
-
         const detail = await fetchApi(`/procurement/rfqs/${rfqId}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -90,11 +73,12 @@ export default function RFQDetailPage() {
           <div className="bg-[#FEF7EC] p-4 rounded-xl">
             <span className="text-xs text-[#2C2624]">Submission Deadline</span>
             <div className="text-sm font-semibold text-[#2C2624] mt-1">
-              {rfq.submission_deadline || "Open until fulfilled"}
+              {rfq.submission_deadline || (rfq.collection_deadline ? "No separate date" : "Open until fulfilled")}
             </div>
           </div>
         </div>
 
+        <RfqCollectionWindow rfq={rfq} manage />
         <RfqDigestStatusPanel rfqId={rfq.id} rfqNumber={rfq.rfq_number} />
 
         <div className="pt-6 border-t border-[#2C2624] flex justify-between items-center">

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import RfqCollectionWindow from "@/components/procurement/RfqCollectionWindow";
 import { API_BASE_URL, fetchApi } from "@/lib/api";
 import BuilderProfileSummary from "./BuilderProfileSummary";
 import RequirementFormView from "@/components/procurement/RequirementFormView";
@@ -1504,8 +1505,9 @@ export default function BuilderPortalPage() {
                         {rfq.line_items_count || 0} Material Line Item(s) &bull; {rfq.invites_count || 0} Vendors Invited &bull; {rfq.quotes_count || 0} Quotes Received
                       </div>
                       <div className="text-[11px] font-bold text-[#2C2624]/60 uppercase mt-0.5">
-                        Submission Deadline: {rfq.submission_deadline || "Open until fulfilled"} {rfq.delivery_address && `• 📍 ${rfq.delivery_address}`}
+                        Submission Deadline: {rfq.submission_deadline || (rfq.collection_deadline ? "No separate date" : "Open until fulfilled")} {rfq.delivery_address && `• 📍 ${rfq.delivery_address}`}
                       </div>
+                      <RfqCollectionWindow rfq={rfq} />
                     </div>
 
                     <div className="flex items-center gap-3">
@@ -2732,8 +2734,9 @@ export default function BuilderPortalPage() {
               <div className="p-3 border-2 border-[#2C2624] bg-white">
                 <span className="font-black text-[#2C2624]/60 block uppercase">Commercial Parameters</span>
                 <div className="font-bold uppercase mt-1">
-                  Deadline: {selectedRfqDetail.submission_deadline || "Open"}
+                  Submission deadline: {selectedRfqDetail.submission_deadline || (selectedRfqDetail.collection_deadline ? "No separate date" : "Open")}
                 </div>
+                <RfqCollectionWindow rfq={selectedRfqDetail} manage />
                 {selectedRfqDetail.delivery_address && (
                   <div className="text-[#2C2624]/70 mt-0.5">
                     📍 {selectedRfqDetail.delivery_address}

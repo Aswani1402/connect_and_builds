@@ -80,7 +80,7 @@ Content-Type: application/json
   "delivery_location": "Project site address",
   "required_by": "2026-12-20",
   "submission_deadline": "2026-12-18",
-  "comparison_window_minutes": 30,
+  "comparison_window_minutes": 60,
   "items": [
     { "material": "OPC 53 Cement", "quantity": 100, "unit": "Bags", "specifications": "50kg fresh stock" }
   ],
@@ -109,7 +109,7 @@ Content-Type: application/json
 
       <Section title="Quotation window and comparison">
         <p>
-          The default quotation window is 30 minutes and can be overridden per RFQ. Each submitted quotation produces an
+          Quotation collection starts at issue and defaults to 60 minutes. A saved integration setting or a per-RFQ override takes precedence. Each submitted quotation produces an
           immediate <code>quote.received</code> webhook. When the window ends, the comparison becomes ready and a{" "}
           <code>rfq.comparison_ready</code> webhook summarises each vendor&apos;s unit rate, total, taxes, charges,
           timeline and availability. Connect and Builds never selects the cheapest quotation automatically.
@@ -154,7 +154,7 @@ Content-Type: application/json
   "timestamp": "2026-12-12T10:31:00.000Z",
   "builder_reference": "ER-IND-1042",
   "nanjil_rfq_id": "RFQ-NGL-2026-0001",
-  "comparison_window_minutes": 30,
+  "comparison_window_minutes": 60,
   "comparison": { "quotes_count": 3, "comparison_matrix": [ ... ] },
   "scheduled_job_id": "whj_...",
   "scheduled_for": "2026-12-12T10:30:00.000Z"

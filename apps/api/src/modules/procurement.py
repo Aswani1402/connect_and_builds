@@ -18,6 +18,7 @@ from packages.db.models import (
     VendorProductListing, VendorAlias, Project, User, Material, Service, Subcategory, Category,
     ActiveRFQLineItemClaim, Integration, ExternalVendorReference,
 )
+from apps.api.src.core.rfq_collection import collection_fields, issue_collection
 from apps.api.src.core.webhooks import (
     _public_base_url,
     build_rfq_comparison_data,
@@ -1171,6 +1172,7 @@ def create_rfq(
                     elig_mode = "all_eligible" if (req.eligibility_mode or "").strip().lower() == "all_eligible" else "invite_only"
                     elig_loc = req.eligibility_location.strip() if req.eligibility_location and req.eligibility_location.strip() else None
                     new_rfq = RFQ(
+                        **issue_collection(db, requirement),
                         org_id=user.org_id,
                         requirement_id=requirement.id,
                         rfq_number=rfq_number,
@@ -1272,6 +1274,7 @@ def create_rfq(
         "title": new_rfq.title,
         "line_items_count": len(line_items),
         "invited_vendors_count": len(invited_vendor_ids),
+        **collection_fields(new_rfq),
         "submission_deadline": new_rfq.submission_deadline.isoformat() if new_rfq.submission_deadline else None
     }
 
@@ -1574,6 +1577,7 @@ def list_rfqs(user: User = Depends(get_current_user), db: Session = Depends(get_
             "line_items_count": line_items_count,
             "invites_count": invites_count,
             "quotes_count": quotes_count,
+            **collection_fields(rfq),
             "submission_deadline": rfq.submission_deadline.isoformat() if rfq.submission_deadline else None,
             "delivery_address": rfq.delivery_address,
             "created_at": rfq.created_at.isoformat()
@@ -1712,6 +1716,7 @@ def get_rfq_detail(
         "requirement_code": rfq.requirement.requirement_code if rfq.requirement else None,
         "project_name": rfq.requirement.project.name if rfq.requirement and rfq.requirement.project else None,
         "project_code": rfq.requirement.project.project_code if rfq.requirement and rfq.requirement.project else None,
+        **collection_fields(rfq),
         "submission_deadline": rfq.submission_deadline.isoformat() if rfq.submission_deadline else None,
         "delivery_address": rfq.delivery_address or (rfq.requirement.delivery_address if rfq.requirement else None),
         "instructions": rfq.instructions,

@@ -1,3 +1,4 @@
+import { collectionFields } from "./rfq-collection";
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -22,7 +23,7 @@ import {
   validateOutboundWebhookUrl,
 } from "@/lib/ssrf";
 
-const DEFAULT_COMPARISON_WINDOW_MINUTES = 30;
+const DEFAULT_COMPARISON_WINDOW_MINUTES = 60;
 
 export const RETRY_DELAYS_SECONDS = [60, 300, 1800, 7200, 43200] as const;
 const ALLOWED_WEBHOOK_EVENTS = new Set([
@@ -1233,7 +1234,7 @@ export function resolveComparisonWindowMinutes(intg: any, rfq?: any): number {
 
 /**
  * Schedule (or, on early close, advance) the delayed comparison-ready webhook.
- * The window is 30 minutes by default, may be overridden per RFQ, and 0 means
+ * The window is 60 minutes by default, may be overridden per RFQ, and 0 means
  * "send immediately" (the caller then emits rfq.comparison_ready directly).
  */
 export async function scheduleComparisonWindowIfConfigured(
@@ -1283,9 +1284,10 @@ export async function scheduleComparisonWindowIfConfigured(
       const job = await sqlOne<any>(
         `insert into webhook_scheduled_jobs
           (id, org_id, integration_id, rfq_id, event_type, scheduled_for, status, created_at, updated_at)
-         values ($1, $2, $3, $4, 'rfq.comparison_ready', now() + ($5 || ' minutes')::interval, 'pending', now(), now())
+         values ($1, $2, $3, $4, 'rfq.comparison_ready',
+                 coalesce($6::timestamptz, now() + ($5 || ' minutes')::interval), 'pending', now(), now())
          returning *`,
-        [newId("whj"), orgId, intg.id, rfq.id, String(win)]
+        [newId("whj"), orgId, intg.id, rfq.id, String(win), collectionFields(rfq).collection_deadline]
       );
       if (job) {
         scheduled.push({
@@ -2063,6 +2065,20 @@ async function peekNextSeqCode(prefix: string, table: string, column: string, wi
   return `${prefix}${digits.length >= width ? digits : digits.padStart(width, "0")}`;
 }
 
+// The inbound SQL function stores a response snapshot without timestamps.
+// Replays return the original issue window even after a subsequent extension.
+async function replayRequirement(orgId: string, stored: any) {
+  const rfq = await sqlOne<any>(
+    `select created_at, collection_original_deadline, collection_deadline
+     from rfqs where id = $1 and org_id = $2`, [stored.rfq_id, orgId]
+  );
+  const fields = collectionFields(rfq);
+  return j({
+    detail: "Duplicate idempotency key; returning existing requirement.", duplicate: true, ...stored,
+    ...fields, collection_deadline: fields.collection_original_deadline ?? fields.collection_deadline,
+  }, 200);
+}
+
 export async function handleInboundRequirement(req: NextRequest, body: any) {
   const auth = await authenticateIntegrationRequest(req);
   if (auth instanceof Response) return auth;
@@ -2154,7 +2170,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
       return errResp(409, "A request with this Idempotency-Key is already in progress.");
     }
     const stored = JSON.parse(existingIdem.response_body || "{}");
-    return j({ detail: "Duplicate idempotency key; returning existing requirement.", duplicate: true, ...stored }, 200);
+    return replayRequirement(orgId, stored);
   }
 
   const existingExt = await sqlOne<any>(
@@ -2356,7 +2372,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
       return errResp(409, "A request with this Idempotency-Key is already in progress.");
     }
     const stored = typeof existing.response_body === "string" ? JSON.parse(existing.response_body || "{}") : existing.response_body;
-    return j({ detail: "Duplicate idempotency key; returning existing requirement.", duplicate: true, ...stored }, 200);
+    return replayRequirement(orgId, stored);
   }
   if (created.outcome === "duplicate_ref") {
     return j(
@@ -2391,7 +2407,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
 
   await scheduleComparisonWindowIfConfigured(orgId, newRfq);
 
-  return j(respPayload, 200);
+  return j({ ...respPayload, ...collectionFields(newRfq) }, 200);
 }
 
 export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: any) {
@@ -2510,6 +2526,7 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
   return j({
     status: "revised",
     previous_rfq_id: oldRfq.id,
+    ...collectionFields(newRfq),
     rfq_id: newRfq.id,
     nanjil_rfq_id: newRfq.rfq_number,
     revision: newRevision,
@@ -2536,6 +2553,7 @@ export async function handleIntegrationGetRequirement(req: NextRequest, reqRef: 
     rfqs: rfqs.map((q) => ({
       rfq_id: q.id,
       nanjil_rfq_id: q.rfq_number,
+      ...collectionFields(q),
       revision: num(q.revision) || 1,
       status: q.status,
     })),
@@ -2565,6 +2583,7 @@ export async function handleIntegrationGetRfq(req: NextRequest, rfqRef: string) 
     nanjil_rfq_id: rfq.rfq_number,
     revision: num(rfq.revision) || 1,
     parent_rfq_id: rfq.parent_rfq_id || null,
+    ...collectionFields(rfq),
     status: rfq.status,
     title: rfq.title,
     quote_links: buildBoundQuoteLinks(rfq.id, invs),
@@ -2686,7 +2705,7 @@ export async function scheduleCollectionDigestCheckpoints(opts: {
          values ($1,$2,$3,$4,'rfq.comparison_ready',$5::timestamptz,'pending',now(),now())
          on conflict (id) do nothing
          returning *`,
-        [effectiveJobId, opts.orgId, opts.integrationId, opts.rfqId, item.scheduledFor]
+        [effectiveJobId, opts.orgId, opts.integrationId, opts.rfqId, existingCheckpoint?.scheduled_for || item.scheduledFor]
       );
       existingJob = job || await sqlOne<any>(`select * from webhook_scheduled_jobs where id = $1`, [effectiveJobId]);
       if (existingCheckpoint && !existingCheckpoint.job_id) {
@@ -2716,16 +2735,28 @@ export async function scheduleCollectionDigestCheckpoints(opts: {
 export async function handleExtendCollection(req: NextRequest, rfqRef: string, body: any) {
   const auth = await authenticateIntegrationRequest(req);
   if (auth instanceof Response) return auth;
-  const { orgId, intg } = auth;
-  const integrationId = String(intg?.id || "").trim();
-  if (!integrationId) return errResp(403, "Integration is disabled for this organisation.");
+  return extendCollectionForOrg(req, rfqRef, body, auth.orgId, auth.intg.id);
+}
+
+export async function extendBuilderCollection(req: NextRequest, ref: string, body: any, orgId: string, actorId: string) {
+  const config = await sqlOne<any>(
+    `select i.id from rfqs r join requirements q on q.id = r.requirement_id and q.org_id = r.org_id
+     left join integrations i on i.org_id = r.org_id and i.is_enabled
+       and (q.integration_id is null or q.integration_id = i.id)
+     where r.org_id = $1 and r.id = $2 order by i.created_at, i.id limit 1`, [orgId, ref]
+  );
+  if (!config) return errResp(404, "RFQ not found");
+  return extendCollectionForOrg(req, ref, body, orgId, config.id, actorId);
+}
+
+async function extendCollectionForOrg(req: NextRequest, rfqRef: string, body: any, orgId: string, integrationId: string | null, actorId?: string) {
 
   const requestKey = String(req.headers.get("idempotency-key") || body?.request_key || "").trim();
   if (!requestKey) return errResp(422, "Idempotency-Key header (or request_key) is required.");
   if (requestKey.length > 128) return errResp(422, "request_key must be at most 128 characters.");
 
   const minutesRaw = body?.extension_minutes ?? body?.minutes;
-  const extensionMinutes = Number(minutesRaw);
+  const extensionMinutes = typeof minutesRaw === "number" ? minutesRaw : NaN;
   if (!Number.isFinite(extensionMinutes) || !Number.isInteger(extensionMinutes) || extensionMinutes < 1 || extensionMinutes > 1440) {
     return errResp(422, "extension_minutes must be an integer between 1 and 1440.");
   }
@@ -2736,9 +2767,10 @@ export async function handleExtendCollection(req: NextRequest, rfqRef: string, b
       org_id: orgId,
       rfq_id: String(rfqRef || "").trim(),
       extension_minutes: extensionMinutes,
+      actor_user_id: actorId,
       request_key: requestKey,
       audit_id: newId("aud"),
-    })]
+    })], { readOnly: false }
   );
   let result = row?.result;
   if (typeof result === "string") {
@@ -2781,8 +2813,9 @@ export async function handleExtendCollection(req: NextRequest, rfqRef: string, b
         `update webhook_scheduled_jobs
             set status = 'cancelled', updated_at = now()
           where rfq_id = $1 and status in ('pending', 'processing')
-            and id like 'whj_digest_%' and id not like $2`,
-        [String(result.rfq_id), `%_g${Number(result.generation || 1)}_%`]
+            and id in (select job_id from rfq_digest_checkpoints
+                         where rfq_id = $1 and generation < $2)`,
+        [String(result.rfq_id), Number(result.generation || 1)]
       );
     } catch {
       // Superseding old digest jobs is best-effort; dispatch also guards on generation.
@@ -2822,7 +2855,7 @@ export async function handleExtendCollection(req: NextRequest, rfqRef: string, b
   let scheduled: any[] = [];
   let scheduleWarning: string | null = null;
   try {
-    scheduled = await scheduleCollectionDigestCheckpoints({
+    if (integrationId) scheduled = await scheduleCollectionDigestCheckpoints({
       orgId,
       integrationId,
       rfqId: String(result.rfq_id),
@@ -2911,8 +2944,10 @@ export async function handleDigestStatus(req: NextRequest, rfqRef: string) {
   // isolation, read-only, and never reports an undelivered checkpoint as delivered.
   const auth = await authenticateIntegrationRequest(req);
   if (auth instanceof Response) return auth;
-  const { orgId } = auth;
+  return digestStatusForOrg(auth.orgId, rfqRef);
+}
 
+export async function digestStatusForOrg(orgId: string, rfqRef: string) {
   const ref = String(rfqRef || "").trim();
   if (!ref) return errResp(422, "RFQ reference is required.");
 
@@ -2949,6 +2984,11 @@ export async function handleDigestStatus(req: NextRequest, rfqRef: string) {
     [rfqId]
   );
 
+  const extensions = await sql<any>(
+    `select generation, previous_deadline, new_deadline, created_at
+       from rfq_collection_extensions where org_id = $1 and rfq_id = $2 order by generation`,
+    [orgId, rfqId]
+  );
   const cps = checkpoints || [];
   const delivered = cps.filter(
     (c: any) => String(c.status || "").toLowerCase() === "delivered" || c.delivered_at
@@ -2968,6 +3008,9 @@ export async function handleDigestStatus(req: NextRequest, rfqRef: string) {
     collection_deadline: isoOr(rfq.collection_deadline),
     collection_original_deadline: isoOr(rfq.collection_original_deadline),
     extension_count: Number(rfq.collection_extended_count || 0),
+    extensions,
+    server_time: new Date().toISOString(),
+    rfq_status: rfq.status,
     last_successful_digest: lastCp ? isoOr(lastCp.delivered_at) : null,
     current_generation_checkpoints: cps.filter(
       (c: any) => Number(c.generation || 1) === generation

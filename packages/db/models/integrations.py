@@ -11,7 +11,7 @@ class Integration(Base, TimestampMixin):
     provider = Column(String(50), default="generic", nullable=False) # generic | amal
     display_name = Column(String(255), nullable=False)
     is_enabled = Column(Boolean, default=True, server_default=sa.true(), nullable=False)
-    comparison_window_minutes = Column(Integer, default=30, server_default="30", nullable=False)
+    comparison_window_minutes = Column(Integer, default=60, server_default="60", nullable=False)
 
     __table_args__ = (
         Index("ix_integrations_org_provider", "org_id", "provider"),

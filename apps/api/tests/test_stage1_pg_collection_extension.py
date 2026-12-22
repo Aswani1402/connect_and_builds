@@ -246,6 +246,45 @@ def _digest_jobs(db, rfq_id):
     ).all()
 
 
+def test_pg_issue_window_uses_issue_instant_and_preserves_overrides(pg):
+    _, Session = pg
+    fx = _create_fixture(Session)
+    try:
+        with Session() as db:
+            db.execute(text("SET LOCAL TIME ZONE 'Asia/Kolkata'"))
+            original = db.get(RFQ, fx["rfq_id"])
+            assert original.collection_deadline == datetime.fromisoformat(fx["deadline"])
+            assert original.collection_original_deadline == original.collection_deadline
+
+            def issue(minutes=None):
+                key = "rfq_" + uuid.uuid4().hex[:24]
+                start, end, initial, issued = db.execute(text("""
+                    INSERT INTO rfqs (id, org_id, requirement_id, rfq_number, status,
+                                      created_at, updated_at, comparison_window_minutes)
+                    SELECT :key, org_id, requirement_id, :key, 'open', now(), now(), :minutes
+                    FROM rfqs WHERE id = :original
+                    RETURNING created_at AT TIME ZONE 'UTC', collection_deadline,
+                              collection_original_deadline, now()
+                """), {"key": key, "original": original.id, "minutes": minutes}).one()
+                assert start == issued
+                assert end == initial
+                return end - start
+
+            config = db.get(Integration, fx["integration_id"])
+            assert issue() == timedelta(0)  # Fixture explicitly requests immediate comparison.
+            config.comparison_window_minutes = 35
+            db.flush()
+            assert issue() == timedelta(minutes=35)
+            assert issue(45) == timedelta(minutes=45)
+            config.is_enabled = False
+            db.flush()
+            assert issue() == timedelta(hours=1)
+            db.refresh(original)
+            assert original.collection_deadline == datetime.fromisoformat(fx["deadline"])
+    finally:
+        _cleanup_fixture(Session, fx["org_id"])
+
+
 def test_pg_extension_atomic_history_checkpoints_outbox_and_replay(pg):
     _, Session = pg
     fx = _create_fixture(Session)

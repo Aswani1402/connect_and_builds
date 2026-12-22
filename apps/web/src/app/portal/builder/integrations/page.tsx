@@ -41,7 +41,7 @@ export default function BuilderIntegrationsPage() {
   const [refreshing, setRefreshing] = useState<boolean>(false);
 
   const [displayName, setDisplayName] = useState<string>("");
-  const [comparisonWindow, setComparisonWindow] = useState<string>("30");
+  const [comparisonWindow, setComparisonWindow] = useState<string>("60");
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
 
   const copyText = async (label: string, value: string) => {
@@ -62,7 +62,7 @@ export default function BuilderIntegrationsPage() {
       setData(res);
       const intg = res.integration || {};
       setDisplayName(String(intg.display_name || ""));
-      setComparisonWindow(String(intg.comparison_window_minutes ?? 30));
+      setComparisonWindow(String(intg.comparison_window_minutes ?? 60));
       const ep = Array.isArray(res.webhooks) && res.webhooks[0] ? res.webhooks[0] : null;
       if (ep) {
         setWebhookUrl(ep.url || "");
@@ -436,7 +436,7 @@ export default function BuilderIntegrationsPage() {
             disabled={savingConfig}
             onClick={() => handleSaveIntegrationConfig({
               display_name: displayName,
-              comparison_window_minutes: Number(comparisonWindow || 30),
+              comparison_window_minutes: Number(comparisonWindow || 60),
             }, "Integration settings saved.")}
             className="border-2 border-[#2C2624] bg-[#2C2624] px-4 py-2 text-xs font-black uppercase text-white hover:bg-[#B94D24] disabled:opacity-50"
           >

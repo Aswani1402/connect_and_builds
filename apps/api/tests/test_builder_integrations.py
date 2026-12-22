@@ -358,7 +358,7 @@ def test_builder_integration_end_to_end_lifecycle(monkeypatch):
 
 
 def test_inbound_requirement_comparison_window_default_and_override():
-    """Default 30-minute quotation window, per-RFQ override, and revision inheritance."""
+    """Explicit 30-minute quotation window, per-RFQ override, and revision inheritance."""
     from datetime import datetime, timedelta, timezone
 
     from packages.db.models import WebhookScheduledJob
@@ -389,11 +389,27 @@ def test_inbound_requirement_comparison_window_default_and_override():
     assert resp.status_code == 200, resp.text
     default_rfq_id = resp.json()["rfq_id"]
 
+    def check_window(response, minutes):
+        data = response.json()
+        start = datetime.fromisoformat(data["collection_started_at"])
+        end = datetime.fromisoformat(data["collection_deadline"])
+        assert start.tzinfo and end.tzinfo and end - start == timedelta(minutes=minutes)
+        assert data["collection_deadline"] == data["collection_original_deadline"]
+        detail = client.get(f"/api/v1/integrations/rfqs/{data['rfq_id']}", headers=auth)
+        assert detail.status_code == 200
+        for field in ("collection_started_at", "collection_deadline", "collection_original_deadline"):
+            assert detail.json()[field] == data[field]
+
+    check_window(resp, 30)
+    replay = client.post("/api/v1/integrations/requirements", json=base_body, headers=auth)
+    assert replay.json()["collection_deadline"] == resp.json()["collection_deadline"]
+
     override_body = dict(base_body, builder_reference=f"WIN-{suf}-OVR", comparison_window_minutes=45)
     override_auth = {"Authorization": f"Bearer {api_key}", "Idempotency-Key": f"win-{suf}-override"}
     resp2 = client.post("/api/v1/integrations/requirements", json=override_body, headers=override_auth)
     assert resp2.status_code == 200, resp2.text
     override_rfq_id = resp2.json()["rfq_id"]
+    check_window(resp2, 45)
 
     db = SessionLocal()
     try:
@@ -406,6 +422,7 @@ def test_inbound_requirement_comparison_window_default_and_override():
             .first()
         )
         assert default_job is not None
+        assert default_job.scheduled_for == default_rfq.collection_deadline
         due = default_job.scheduled_for
         if due.tzinfo is None:
             due = due.replace(tzinfo=timezone.utc)
@@ -419,6 +436,7 @@ def test_inbound_requirement_comparison_window_default_and_override():
             .first()
         )
         assert override_job is not None
+        assert override_job.scheduled_for == override_rfq.collection_deadline
         due2 = override_job.scheduled_for
         if due2.tzinfo is None:
             due2 = due2.replace(tzinfo=timezone.utc)
@@ -434,6 +452,7 @@ def test_inbound_requirement_comparison_window_default_and_override():
     )
     assert revise.status_code == 200, revise.text
     revised_rfq_id = revise.json()["rfq_id"]
+    check_window(revise, 0)
     assert revise.json()["revision"] == 2
 
     db = SessionLocal()

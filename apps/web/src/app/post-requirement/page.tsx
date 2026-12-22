@@ -229,6 +229,12 @@ export default function PostRequirementPage() {
           </div>
 
           {submittedResult.rfq_id && (
+            <Link href={`/portal/builder/rfqs/${submittedResult.rfq_id}`} className="inline-block bg-[#2C2624] px-4 py-3 text-sm font-bold text-white">
+              View RFQ and collection deadline
+            </Link>
+          )}
+
+          {submittedResult.rfq_id && (
             <VendorInviteLinksPanel
               rfqId={submittedResult.rfq_id}
               rfqNumber={submittedResult.rfq_number}

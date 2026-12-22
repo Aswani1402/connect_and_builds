@@ -1,3 +1,4 @@
+import { collectionFields } from "../../../../lib/rfq-collection";
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -45,6 +46,8 @@ import {
   handleIntegrationSelectQuotation,
   handleReviseRfq,
   handleExtendCollection,
+  extendBuilderCollection,
+  digestStatusForOrg,
   handleDigestStatus,
   regenerateIntegrationApiKey,
   retryIntegrationWebhookDelivery,
@@ -2461,6 +2464,7 @@ async function createRequirement(user: SessionUser, body: any) {
     items_count: processed.length,
     rfq_id: rfq?.id || null,
     rfq_number: rfq?.rfq_number || null,
+    ...collectionFields(rfq),
     vendor_form_path: rfq ? `/quote/${rfq.id}` : `/quote/${requirement.id}`,
   });
 }
@@ -2560,7 +2564,8 @@ async function requirementDetail(user: SessionUser, id: string) {
   );
 
   const rfq = await sqlOne<any>(
-    `select id, rfq_number, status from rfqs where requirement_id = $1 order by created_at desc limit 1`,
+    `select id, rfq_number, status, created_at, collection_deadline, collection_original_deadline
+     from rfqs where requirement_id = $1 order by created_at desc limit 1`,
     [r.id]
   );
   const quotesCountRow = rfq
@@ -2586,6 +2591,7 @@ async function requirementDetail(user: SessionUser, id: string) {
     rfq_id: rfq?.id || null,
     rfq_number: rfq?.rfq_number || null,
     rfq_status: rfq?.status || null,
+    ...collectionFields(rfq),
     quotes_count: num(quotesCountRow?.c),
     vendor_form_path: rfq ? `/quote/${rfq.id}` : `/quote/${r.id}`,
     invited_vendors: invitations,
@@ -2967,6 +2973,7 @@ async function listRfqs(user: SessionUser) {
       line_items_count: num(r.line_items_count),
       invites_count: num(r.invites_count),
       quotes_count: num(r.quotes_count),
+      ...collectionFields(r),
       submission_deadline: iso(r.submission_deadline),
       delivery_address: r.delivery_address,
       created_at: iso(r.created_at),
@@ -3142,6 +3149,7 @@ async function rfqDetail(user: SessionUser, id: string) {
     requirement_type: req?.requirement_type || "material",
     project_name: req?.project_name || null,
     project_code: req?.project_code || null,
+    ...collectionFields(rfq),
     submission_deadline: iso(rfq.submission_deadline),
     delivery_address: rfq.delivery_address || req?.delivery_address || null,
     instructions: rfq.instructions,
@@ -3219,7 +3227,7 @@ async function createRfq(user: SessionUser, body: any) {
     const seqSql = useCounters
       ? `seq_next as (
            insert into document_counters (counter_key, last_value, created_at, updated_at)
-           select $12,
+           select $12::text,
                   coalesce((
                     select max(
                       case
@@ -3228,7 +3236,7 @@ async function createRfq(user: SessionUser, body: any) {
                       end
                     )
                     from rfqs
-                    where rfq_number like $13
+                    where rfq_number like $4
                   ), 0) + 1,
                   now(), now()
            from eligible
@@ -3243,7 +3251,7 @@ async function createRfq(user: SessionUser, body: any) {
                      end
                    )
                    from rfqs
-                   where rfq_number like $13
+                   where rfq_number like $4
                  ), 0)
                ) + 1,
                updated_at = now()
@@ -3259,7 +3267,7 @@ async function createRfq(user: SessionUser, body: any) {
                     when length(s.last_value::text) >= 4 then s.last_value::text
                     else lpad(s.last_value::text, 4, '0')
                   end,
-                  $5, 'open', nullif($6, '')::date, $7, $8, $14, $15, now(), now()
+                  $5, 'open', nullif($6, '')::date, $7, $8, $13, $14, now(), now()
            from eligible e
            cross join seq_next s
            returning *
@@ -3279,7 +3287,7 @@ async function createRfq(user: SessionUser, body: any) {
       requirement.id, // $1
       user.org_id, // $2
       newId("rfq"), // $3
-      fallbackRfqNumber, // $4
+      useCounters ? `${rfqPrefix}%` : fallbackRfqNumber, // $4
       title, // $5
       deadline || "", // $6
       deliveryAddress, // $7
@@ -3289,7 +3297,7 @@ async function createRfq(user: SessionUser, body: any) {
       linePayload.length, // $11
     ];
     if (useCounters) {
-      params.push(rfqPrefix, `${rfqPrefix}%`, eligibilityMode, eligibilityLocation); // $12, $13, $14, $15
+      params.push(rfqPrefix, eligibilityMode, eligibilityLocation); // $12, $13, $14
     } else {
       params.push(eligibilityMode, eligibilityLocation); // $12, $13
     }
@@ -3461,6 +3469,7 @@ async function createRfq(user: SessionUser, body: any) {
     title: created.title,
     line_items_count: lineItems.length,
     invited_vendors_count: invitedCount,
+    ...collectionFields(createdRfqRow),
     submission_deadline: iso(created.submission_deadline),
   });
 }
@@ -3470,6 +3479,7 @@ async function inviteVendorsForRfq(user: SessionUser, rfqId: string, body: any) 
   if (!rfq) {
     const reqRow = await sqlOne<any>(`select * from requirements where id = $1 or requirement_code = $1`, [rfqId]);
     if (reqRow) {
+      if (user.role !== "admin" && reqRow.org_id !== user.org_id) fail(403, "Access denied");
       const reqItems = await sql<any>(`select * from requirement_line_items where requirement_id = $1`, [reqRow.id]);
       rfq = await ensureRfqForRequirement(reqRow, reqItems);
     }
@@ -9895,6 +9905,14 @@ async function dispatch(req: NextRequest, path: string[]) {
           requireBuilder(user);
           return createRfq(user, await req.json().catch(() => ({})));
         }
+      }
+      if (p2 && !p4 && ((p3 === "extend-collection" && method === "POST") ||
+          (p3 === "digest-status" && method === "GET"))) {
+        const user = await requireUser(req);
+        if (user.org_type !== "builder") fail(403, "Builder access required.");
+        requireRole(user, ["buyer", "builder", "approver"]);
+        if (method === "GET") return digestStatusForOrg(user.org_id, p2);
+        return extendBuilderCollection(req, p2, await req.json().catch(() => ({})), user.org_id, user.id);
       }
       if (p2 && p3 === "decline" && method === "POST") {
         return declineVendorInvitation(req, p2, await req.json().catch(() => ({})));

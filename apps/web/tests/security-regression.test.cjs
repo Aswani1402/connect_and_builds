@@ -594,6 +594,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q === "select nanjil_revise_rfq($1::jsonb) as result") {
       return [{ result: runReviseRfqMock(JSON.parse(params[0])) }];
     }
+    if (q === "select created_at, collection_original_deadline, collection_deadline from rfqs where id = $1 and org_id = $2") {
+      return state.rfqs.filter((r) => r.id === params[0] && r.org_id === params[1]);
+    }
     if (q === "select * from rfqs where id = $1") return state.rfqs.filter((r) => r.id === params[0]);
     if (q === "select * from rfqs where rfq_number = $1") return state.rfqs.filter((r) => r.rfq_number === params[0]);
     if (q === "select * from rfqs where id = $1 or rfq_number = $1") return state.rfqs.filter((r) => r.id === params[0] || r.rfq_number === params[0]);
@@ -2012,7 +2015,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       const rec = {
         id: params[0], org_id: params[1], integration_id: params[2], rfq_id: params[3],
         event_type: "rfq.comparison_ready",
-        scheduled_for: new Date(Date.now() + minutes * 60_000).toISOString(),
+        scheduled_for: params[5] ?? new Date(Date.now() + minutes * 60_000).toISOString(),
         status: "pending", dispatched_at: null, delivery_ids_json: null,
         created_at: nowIso(), updated_at: nowIso(),
       };
@@ -2579,9 +2582,9 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     );
   });
 
-  it("defaults the quotation window to 30 minutes and honours per-RFQ overrides", () => {
+  it("defaults the quotation window to 60 minutes and honours per-RFQ overrides", () => {
     assert.equal(integrationsLib.resolveComparisonWindowMinutes({ comparison_window_minutes: 30 }), 30);
-    assert.equal(integrationsLib.resolveComparisonWindowMinutes({}), 30);
+    assert.equal(integrationsLib.resolveComparisonWindowMinutes({}), 60);
     assert.equal(integrationsLib.resolveComparisonWindowMinutes({ comparison_window_minutes: 30 }, { comparison_window_minutes: 0 }), 0);
     assert.equal(integrationsLib.resolveComparisonWindowMinutes({ comparison_window_minutes: 30 }, { comparison_window_minutes: 45 }), 45);
     assert.equal(integrationsLib.resolveComparisonWindowMinutes({ comparison_window_minutes: 5000 }), 1440);
@@ -2601,12 +2604,12 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     assert.equal(cred.secret_key, "[bearer_hashed_only]");
     assert.equal(JSON.stringify(activeMockDb.state).includes(created.api_key), false, "raw key must never be stored");
     assert.equal(activeMockDb.state.integrations.length, 1);
-    assert.equal(activeMockDb.state.integrations[0].comparison_window_minutes, 30);
+    assert.equal(activeMockDb.state.integrations[0].comparison_window_minutes, 60);
 
     const config = await callRoute("GET", "/api/v1/integrations/config", { token });
     assert.equal(config.status, 200);
-    assert.equal(config.body.integration.comparison_window_minutes, 30);
-    assert.equal(config.body.integration.default_comparison_window_minutes, 30);
+    assert.equal(config.body.integration.comparison_window_minutes, 60);
+    assert.equal(config.body.integration.default_comparison_window_minutes, 60);
     assert.equal(config.body.api.inbound_endpoints.length, 6);
     assert.ok(String(config.body.api.api_base_url).endsWith("/api/v1"));
     assert.equal(config.body.api_keys.length, 1);
@@ -2698,11 +2701,11 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     assert.equal(reqRow.source, "generic");
     assert.equal(reqRow.status, "rfq_created");
     const rfqRow = activeMockDb.state.rfqs.find((r) => r.id === first.body.rfq_id);
-    assert.equal(rfqRow.comparison_window_minutes, undefined, "no override means the 30-minute default applies");
+    assert.equal(rfqRow.comparison_window_minutes, undefined, "no override means the 60-minute default applies");
     assert.equal(activeMockDb.state.webhook_scheduled_jobs.length, 1);
     const job = activeMockDb.state.webhook_scheduled_jobs[0];
     const deltaMin = (new Date(job.scheduled_for).getTime() - Date.now()) / 60_000;
-    assert.ok(deltaMin > 29 && deltaMin <= 31, `expected a ~30 minute window, got ${deltaMin}`);
+    assert.ok(deltaMin > 59 && deltaMin <= 61, `expected a ~60 minute window, got ${deltaMin}`);
     assert.equal(activeMockDb.state.external_vendor_references.length, 1);
 
     const rfqCount = activeMockDb.state.rfqs.length;
@@ -2986,7 +2989,7 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
       .find((p) => p.event === "rfq.comparison_ready");
     assert.ok(comparisonEvent);
     assert.equal(comparisonEvent.event_id, "evt_job_whj_test_1");
-    assert.equal(comparisonEvent.comparison_window_minutes, 30);
+    assert.equal(comparisonEvent.comparison_window_minutes, 60);
     assert.equal(comparisonEvent.scheduled_job_id, "whj_test_1");
     assert.equal(comparisonEvent.nanjil_rfq_id, "RFQ-NGL-2026-0001");
     assert.equal(activeMockDb.state.webhook_scheduled_jobs[0].status, "dispatched");
