@@ -84,7 +84,10 @@ export default function TopNav() {
   const isVendorUser = Boolean(
     currentUser && (currentUser.org_type === "vendor" || currentUser.role === "vendor_admin")
   );
+  const isAdmin = currentUser?.role === "admin";
+  const homePath = isAdmin ? "/admin" : isAuthorizedBuilder ? "/portal/builder" : isVendorUser ? "/portal/vendor" : "/";
   const dashboardActive =
+    pathname === "/admin" || pathname.startsWith("/portal/admin") ||
     pathname === "/purchase-management" ||
     pathname.startsWith("/portal/builder") ||
     pathname.startsWith("/portal/vendor");
@@ -131,7 +134,9 @@ export default function TopNav() {
       setSignInModalOpen(true);
       return;
     }
-    if (isVendorUser) {
+    if (isAdmin) {
+      router.push("/admin");
+    } else if (isVendorUser) {
       router.push("/portal/vendor");
     } else {
       router.push("/portal/builder");
@@ -178,7 +183,7 @@ export default function TopNav() {
         <div className="mx-auto flex w-full max-w-[1600px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6 lg:px-8">
           {/* Left: logo + primary navigation in the same horizontal bar */}
           <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 xl:gap-x-6">
-            <Link href={isAuthorizedBuilder ? "/portal/builder" : isVendorUser ? "/portal/vendor" : "/"} aria-label="Connect and Builds home" className={`shrink-0 ${focusRing}`}>
+            <Link href={homePath} aria-label="Connect and Builds home" className={`shrink-0 ${focusRing}`}>
               <ConnectAndBuildsLogo size="md" variant="onDark" />
             </Link>
 
@@ -191,7 +196,7 @@ export default function TopNav() {
                 return (
                   <Link
                     key={item.href}
-                    href={item.href === "/" ? (isAuthorizedBuilder ? "/portal/builder" : isVendorUser ? "/portal/vendor" : "/") : item.href}
+                    href={item.href === "/" ? homePath : item.href}
                     aria-current={active ? "page" : undefined}
                     className={navItemClass(active)}
                   >
@@ -211,7 +216,7 @@ export default function TopNav() {
           </div>
 
           {/* Right: location, primary action, account */}
-          <div className="flex flex-wrap items-center justify-end gap-2 xl:gap-3">
+          <div className="flex w-full flex-wrap items-center justify-end gap-2 lg:w-auto xl:gap-3">
             <button
               type="button"
               onClick={() => setLocationModalOpen(true)}
@@ -242,6 +247,7 @@ export default function TopNav() {
                   <button
                     type="button"
                     onClick={() => setUserMenuOpen(!userMenuOpen)}
+                    aria-label={`Account menu for ${currentUser.full_name || currentUser.email}`}
                     aria-expanded={userMenuOpen}
                     aria-haspopup="menu"
                     className={`inline-flex items-center gap-2 border-2 border-[#2C2624] bg-[#2C2624] px-2.5 py-2 text-[11px] font-black uppercase tracking-wide text-white shadow-nb-sm transition hover:bg-[#B94D24] xl:text-xs ${focusRing}`}

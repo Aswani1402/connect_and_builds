@@ -63,3 +63,4 @@ Thumbs.db
 scratch/
 *.log
 pg_integration_smoke.py
+.vercel

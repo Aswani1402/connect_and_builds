@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 
 interface SignInSelectionModalProps {
@@ -18,6 +18,43 @@ export default function SignInSelectionModal({
 }: SignInSelectionModalProps) {
   const router = useRouter();
 
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeRef.current?.focus();
+    function handleKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+      } else if (event.key === "Tab") {
+        const items = dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]');
+        if (!items?.length) return;
+        const first = items[0], last = items[items.length - 1];
+        const outside = !dialogRef.current?.contains(document.activeElement);
+        if (event.shiftKey && (document.activeElement === first || outside)) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (document.activeElement === last || outside)) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    }
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("keydown", handleKey);
+      document.body.style.overflow = previousOverflow;
+      previousFocus?.focus();
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const navigateToAuth = (role: "builder" | "vendor", mode: "login" | "register") => {
@@ -27,13 +64,19 @@ export default function SignInSelectionModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-[#2C2624]/60  animate-in fade-in duration-150">
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-[#2C2624]/60 animate-in fade-in duration-150" onClick={onClose}>
       <div
-        className="relative w-full max-w-2xl bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-6 sm:p-8"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sign-in-selection-title"
+        className="relative w-full max-w-2xl max-h-[calc(100dvh-1.5rem)] overflow-y-auto overscroll-contain bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-4 pt-12 sm:p-8"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Close Button */}
         <button
+          ref={closeRef}
+          type="button"
           onClick={onClose}
           aria-label="Close sign-in modal"
           className="absolute top-4 right-4 w-9 h-9 flex items-center justify-center bg-white border-2 border-[#2C2624] font-black text-[#2C2624] hover:bg-[#2C2624] hover:text-white transition shadow-[2px_2px_0px_#2C2624]"
@@ -46,7 +89,7 @@ export default function SignInSelectionModal({
           <div className="inline-block bg-[#B94D24] text-white px-3 py-1 text-xs font-black uppercase tracking-wider border-2 border-[#2C2624] mb-2 shadow-[2px_2px_0px_#2C2624]">
             ACCOUNT SELECTION
           </div>
-          <h2 className="text-2xl sm:text-3xl font-black uppercase tracking-tight text-[#2C2624]">
+          <h2 id="sign-in-selection-title" className="text-2xl sm:text-3xl font-black uppercase tracking-tight text-[#2C2624]">
             How would you like to sign in?
           </h2>
           {promptMessage ? (

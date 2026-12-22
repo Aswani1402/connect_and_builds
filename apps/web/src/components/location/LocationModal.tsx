@@ -111,7 +111,7 @@ export default function LocationModal({
         role="dialog"
         aria-modal="true"
         aria-label="Select location"
-        className="relative w-full max-w-lg bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-6 max-h-[90vh] flex flex-col"
+        className="relative w-full max-w-lg bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-4 sm:p-6 max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -188,7 +188,7 @@ export default function LocationModal({
                   applyManualLocation();
                 }
               }}
-              className="flex-1 p-2.5 text-xs font-bold border-2 border-[#2C2624] focus:outline-none focus:ring-2 focus:ring-[#B94D24] shadow-[2px_2px_0px_#2C2624]"
+              className="min-w-0 flex-1 p-2.5 text-base sm:text-xs font-bold border-2 border-[#2C2624] focus:outline-none focus:ring-2 focus:ring-[#B94D24] shadow-[2px_2px_0px_#2C2624]"
             />
             <button
               type="button"
@@ -204,7 +204,7 @@ export default function LocationModal({
         </div>
 
         {/* Localities List */}
-        <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+        <div className="min-h-[6rem] flex-1 overflow-y-auto space-y-4 pr-1">
           {showCustomOption && (
             <button
               type="button"

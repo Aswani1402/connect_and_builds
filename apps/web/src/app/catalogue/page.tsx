@@ -48,6 +48,8 @@ export default function CataloguePage() {
   const [total, setTotal] = useState<number>(0);
   const [page, setPage] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadError, setLoadError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const [cartCount, setCartCount] = useState<number>(0);
   const [cartNotice, setCartNotice] = useState<string | null>(null);
 
@@ -125,6 +127,7 @@ export default function CataloguePage() {
 
   useEffect(() => {
     setLoading(true);
+    setLoadError(false);
     const params = new URLSearchParams({
       page: page.toString(),
       limit: "30",
@@ -146,6 +149,7 @@ export default function CataloguePage() {
         .catch((err) => {
           if (controller.signal.aborted) return;
           console.error("Error loading materials:", err);
+          setLoadError(true);
           setMaterials([]);
           setTotal(0);
         })
@@ -155,7 +159,7 @@ export default function CataloguePage() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [selectedCat, selectedSubcat, search, page]);
+  }, [selectedCat, selectedSubcat, search, page, retryCount]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
@@ -167,10 +171,10 @@ export default function CataloguePage() {
       </div>
 
       {/* Filters Strip */}
-      <div className="flex flex-col sm:flex-row gap-4 bg-white p-4 border-2 border-[#2C2624] shadow-[3px_3px_0px_#2C2624]">
-        <div className="flex-1">
+      <div className="flex flex-col lg:flex-row gap-4 bg-white p-4 border-2 border-[#2C2624] shadow-[3px_3px_0px_#2C2624]">
+        <div className="min-w-0 flex-1">
           <input
-            type="text"
+            type="search"
             aria-label="Search catalogue"
             placeholder="Search by material, product, brand or specification"
             value={search}
@@ -181,8 +185,9 @@ export default function CataloguePage() {
             className="w-full border-2 border-[#2C2624] bg-white px-4 py-2.5 text-sm font-bold text-[#2C2624] shadow-[2px_2px_0px_#2C2624] transition focus:border-[#7D301A] focus:outline-none focus:ring-2 focus:ring-[#B94D24] focus:ring-offset-2 focus:ring-offset-[#FEF7EC]"
           />
         </div>
-        <div className="w-full sm:w-64">
+        <div className="w-full lg:w-64">
           <select
+            aria-label="Material category"
             value={selectedCat}
             onChange={(e) => {
               setSelectedCat(e.target.value);
@@ -200,8 +205,9 @@ export default function CataloguePage() {
           </select>
         </div>
         {subcategories.length > 0 && (
-          <div className="w-full sm:w-64">
+          <div className="w-full lg:w-64">
             <select
+              aria-label="Material subcategory"
               value={selectedSubcat}
               onChange={(e) => {
                 setSelectedSubcat(e.target.value);
@@ -224,13 +230,23 @@ export default function CataloguePage() {
       <div className="overflow-hidden border-2 border-[#2C2624] bg-white shadow-[3px_3px_0px_#2C2624]">
         <div className="flex flex-wrap justify-between items-center gap-2 border-b-2 border-[#2C2624] bg-[#FEF7EC] px-4 py-3 sm:px-6">
           <span className="text-xs font-semibold text-[#2C2624] uppercase tracking-wider">
-            Showing {materials.length} of {total} Materials
+            {loading ? "Loading materials…" : loadError ? "Catalogue unavailable" : `Showing ${materials.length} of ${total} Materials`}
           </span>
           <span className="text-xs text-[#2C2624]">Page {page}</span>
         </div>
 
         {loading ? (
-          <div className="py-16 text-center text-sm text-[#2C2624]">Loading verified catalogue data...</div>
+          <div role="status" className="py-16 text-center text-sm text-[#2C2624]">Loading verified catalogue data...</div>
+        ) : loadError ? (
+          <div role="alert" className="space-y-3 p-8 text-center text-sm font-bold">
+            <p>Could not load the catalogue. Please try again.</p>
+            <button type="button" onClick={() => setRetryCount((count) => count + 1)} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-4 py-3">Retry</button>
+          </div>
+        ) : materials.length === 0 ? (
+          <div role="status" className="space-y-3 p-8 text-center text-sm font-bold">
+            <p>No materials match the current search and filters.</p>
+            <button type="button" onClick={() => { setSearch(""); setSelectedCat(""); setSelectedSubcat(""); setPage(1); }} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-4 py-3">Clear filters</button>
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y-2 divide-[#2C2624] text-left text-sm">
@@ -295,7 +311,7 @@ export default function CataloguePage() {
         {/* Pagination */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t-2 border-[#2C2624] bg-[#FEF7EC] px-4 py-3 sm:px-6">
           <button
-            disabled={page <= 1}
+            disabled={loading || loadError || page <= 1}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
             className="border-2 border-[#2C2624] bg-white px-3.5 py-2 text-xs font-black uppercase tracking-wide text-[#2C2624] shadow-[2px_2px_0px_#2C2624] transition hover:bg-[#FFE1C3] disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]"
           >
@@ -303,7 +319,7 @@ export default function CataloguePage() {
           </button>
           <span className="text-xs text-[#2C2624]">Page {page}</span>
           <button
-            disabled={loading || page * 30 >= total}
+            disabled={loading || loadError || page * 30 >= total}
             onClick={() => setPage((p) => p + 1)}
             className="border-2 border-[#2C2624] bg-white px-3.5 py-2 text-xs font-black uppercase tracking-wide text-[#2C2624] shadow-[2px_2px_0px_#2C2624] transition hover:bg-[#FFE1C3] disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]"
           >
@@ -319,7 +335,7 @@ export default function CataloguePage() {
       )}
 
       {cartCount > 0 && (
-        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-2 bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-2">
+        <div className="fixed bottom-4 left-4 right-4 sm:left-auto z-50 flex items-center gap-2 bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-2">
           <a
             href="/post-requirement?cart=1"
             className="px-4 py-2.5 bg-[#B94D24] text-white font-black text-xs uppercase border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none transition"
