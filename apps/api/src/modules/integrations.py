@@ -2416,6 +2416,7 @@ def get_integration_purchase_order(
         "total_paise": int(po.total_paise),
         "delivery_address": po.delivery_address,
         "expected_delivery_date": po.expected_delivery_date.isoformat() if getattr(po, "expected_delivery_date", None) else None,
+        "pdf_url": f"/api/v1/integrations/purchase-orders/{po.id}/pdf",
         "items": [
             {
                 "material_name": it.material_name,

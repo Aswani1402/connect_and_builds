@@ -19,7 +19,30 @@ import urllib.request
 from typing import Any
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # never follow redirects (prevents API key forwarding)
+
+
+def _is_loopback(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def _validate_url(url: str) -> None:
+    p = urllib.parse.urlparse(url)
+    if p.scheme == "https":
+        return
+    if p.scheme == "http" and _is_loopback(url):
+        return
+    raise SystemExit("FAIL: API URL must use HTTPS (HTTP allowed only for loopback tests)")
+
+
 def _req(method: str, url: str, key: str | None = None, body: Any = None, accept: str = "application/json"):
+    _validate_url(url)
     data = None
     headers = {"Accept": accept}
     if key:
@@ -28,11 +51,15 @@ def _req(method: str, url: str, key: str | None = None, body: Any = None, accept
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
     r = urllib.request.Request(url, data=data, headers=headers, method=method)
+    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        resp = urllib.request.urlopen(r, timeout=30)
+        resp = opener.open(r, timeout=30)
         raw = resp.read()
         return resp.status, (resp.headers.get("content-type") or ""), raw
     except urllib.error.HTTPError as e:
+        # Redirects are surfaced as HTTPError by NoRedirect handler in some cases; treat as failure.
+        if 300 <= int(getattr(e, "code", 0)) < 400:
+            raise SystemExit(f"FAIL: redirect blocked for {url} (will not forward credentials)")
         return e.code, (e.headers.get("content-type") or ""), e.read()
 
 
@@ -168,10 +195,13 @@ def main() -> int:
         st, payload, _ = j("GET", base + f"/api/v1/integrations/purchase-orders/{urllib.parse.quote(str(po_ref))}", key=key)
         summary["po_detail_status"] = st
         need(st == 200 and isinstance(payload, dict), "PO detail failed/schema invalid")
-        for field in ("po_id", "po_number", "status", "total_paise", "items"):
+        for field in ("po_id", "po_number", "status", "total_paise", "items", "pdf_url"):
             need(field in payload, f"PO detail missing {field}")
         need(isinstance(payload["items"], list), "PO items must be list")
-        st, ct, raw = _req("GET", base + f"/api/v1/integrations/purchase-orders/{urllib.parse.quote(str(po_ref))}/pdf", key=key, accept="application/pdf")
+        pdf_url = str(payload.get("pdf_url") or "")
+        need(pdf_url.startswith("/api/v1/integrations/purchase-orders/"), "PO detail pdf_url must use integration endpoint")
+        summary["po_pdf_url"] = pdf_url
+        st, ct, raw = _req("GET", base + pdf_url, key=key, accept="application/pdf")
         summary["po_pdf_status"] = st
         summary["po_pdf_content_type"] = ct
         summary["po_pdf_bytes"] = len(raw)
@@ -181,7 +211,7 @@ def main() -> int:
             f.write(raw)
         summary["po_pdf_saved_to"] = args.out_pdf
         # invalid key must not download
-        st, _ct, _raw = _req("GET", base + f"/api/v1/integrations/purchase-orders/{urllib.parse.quote(str(po_ref))}/pdf", key="nb_live_invalid_key_000000", accept="application/pdf")
+        st, _ct, _raw = _req("GET", base + pdf_url, key="nb_live_invalid_key_000000", accept="application/pdf")
         summary["po_pdf_invalid_key_status"] = st
         need(st in (401, 403), f"invalid key PDF download must be rejected (got {st})")
     else:

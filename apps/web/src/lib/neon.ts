@@ -108,6 +108,29 @@ export function isReadOnlySql(query: string): boolean {
   return true;
 }
 
+let _localPgPool: any = null;
+
+function isLocalPgUrl(urlStr: string): boolean {
+  try {
+    const withProto = /^postgres(ql)?:\/\//.test(urlStr) ? urlStr : `postgresql://${urlStr}`;
+    const u = new URL(withProto);
+    return ["localhost", "127.0.0.1", "::1"].includes(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+async function localPgSql<T = any>(query: string, params: any[] = []): Promise<T[]> {
+  // Test-only local adapter. Never used for production Neon HTTP.
+  // @ts-ignore - optional local test dependency
+  const pg = await import("pg");
+  if (!_localPgPool) {
+    _localPgPool = new pg.Pool({ connectionString: CONNECTION_STRING, max: 5 });
+  }
+  const res = await _localPgPool.query(query, params);
+  return (res.rows || []) as T[];
+}
+
 export async function sql<T = any>(
   query: string,
   params: any[] = [],
@@ -128,6 +151,11 @@ export async function sql<T = any>(
   const baseDelayMs = options.retryDelayMs ?? 250;
   const fetchFn = options.fetchImpl ?? fetch;
   let lastError: unknown = new Error("Database request failed");
+
+  // Strictly local test-only adapter (explicit opt-in). Production Neon HTTP path remains default.
+  if (process.env.LOCAL_SQL_ADAPTER === "postgres" && isLocalPgUrl(CONNECTION_STRING)) {
+    return localPgSql<T>(query, params);
+  }
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     let shouldRetry = false;

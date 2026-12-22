@@ -3379,7 +3379,7 @@ export async function handleIntegrationGetPurchaseOrder(req: NextRequest, poRef:
     total_paise: num(po.total_paise),
     delivery_address: po.delivery_address || "",
     expected_delivery_date: po.expected_delivery_date ? String(po.expected_delivery_date).slice(0, 10) : null,
-    pdf_url: po.pdf_url || `/api/v1/procurement/purchase-orders/${po.id}/pdf`,
+    pdf_url: `/api/v1/integrations/purchase-orders/${po.id}/pdf`,
     items: (items || []).map((it: any) => ({
       material_name: it.material_name,
       quantity: num(it.quantity),
