@@ -41,12 +41,14 @@ def _validate_url(url: str) -> None:
     raise SystemExit("FAIL: API URL must use HTTPS (HTTP allowed only for loopback tests)")
 
 
-def _req(method: str, url: str, key: str | None = None, body: Any = None, accept: str = "application/json"):
+def _req(method: str, url: str, key: str | None = None, body: Any = None, accept: str = "application/json", extra_headers: dict[str, str] | None = None):
     _validate_url(url)
     data = None
     headers = {"Accept": accept}
     if key:
         headers["Authorization"] = f"Bearer {key}"
+    if extra_headers:
+        headers.update(extra_headers)
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -63,8 +65,8 @@ def _req(method: str, url: str, key: str | None = None, body: Any = None, accept
         return e.code, (e.headers.get("content-type") or ""), e.read()
 
 
-def j(method: str, url: str, key: str | None = None, body: Any = None):
-    st, ct, raw = _req(method, url, key, body)
+def j(method: str, url: str, key: str | None = None, body: Any = None, extra_headers: dict[str, str] | None = None):
+    st, ct, raw = _req(method, url, key, body, extra_headers=extra_headers)
     payload = None
     if raw:
         try:
@@ -139,18 +141,7 @@ def main() -> int:
             ],
         }
         idem = f"idem-{req_body['builder_reference']}"
-        headers_extra = None
-        # send idempotency header via direct request
-        data = json.dumps(req_body).encode('utf-8')
-        r = urllib.request.Request(base + '/api/v1/integrations/requirements', data=data, method='POST',
-            headers={'Accept':'application/json','Content-Type':'application/json','Authorization':f'Bearer {key}','Idempotency-Key':idem})
-        try:
-            resp = urllib.request.urlopen(r, timeout=30)
-            st, payload = resp.status, json.loads(resp.read().decode('utf-8'))
-        except urllib.error.HTTPError as e:
-            st = e.code
-            try: payload = json.loads(e.read().decode('utf-8'))
-            except Exception: payload = None
+        st, payload, _ = j("POST", base + "/api/v1/integrations/requirements", key=key, body=req_body, extra_headers={"Idempotency-Key": idem})
         summary["requirement_create_status"] = st
         need(st in (200, 201), f"requirement creation failed ({st})")
         need(isinstance(payload, dict), "requirement create response must be object")
