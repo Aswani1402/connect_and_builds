@@ -1158,7 +1158,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       }
       return [{ last_value: row.last_value }];
     }
-    if (q.startsWith("with locked_rfq as ( select r.id, r.requirement_id, r.status, r.submission_deadline from rfqs")) {
+    if (q.startsWith("with locked_rfq as ( select r.id, r.requirement_id, r.status, r.submission_deadline, r.collection_deadline, r.created_at from rfqs")) {
       const useCounters = q.includes("insert into document_counters");
       if (useCounters && !state.documentCountersPresent) {
         throw new Error('relation "document_counters" does not exist');

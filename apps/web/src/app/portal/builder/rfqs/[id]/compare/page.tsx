@@ -733,7 +733,7 @@ export default function CompareQuotesPage() {
                 ))}
               </tr>
               <tr>
-                <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Delivery Terms</td>
+                <td className="px-4 py-3 font-bold text-[#2C2624] sticky left-0 bg-white">Availability / delivery terms</td>
                 {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-3 text-[#2C2624] font-bold">{q.delivery_terms || "Not specified"}</td>
                 ))}

@@ -17,10 +17,22 @@ interface LineQuoteInput {
   duration_text?: string | null;
   capacity_or_workers?: string | null;
   spec_notes?: string | null;
-  unit_price_inr: number;
+  unit_price_inr: string;
   tax_rate_bps: number;
   remarks: string;
   prefill_source_quote?: string | null;
+}
+
+function paise(input: string) {
+  if (!input) return 0;
+  if (!/^\d+(?:\.\d{0,2})?$/.test(input)) return NaN;
+  const [rupees, fraction = ""] = input.split(".");
+  const amount = Number(rupees + fraction.padEnd(2, "0"));
+  return Number.isSafeInteger(amount) ? amount : NaN;
+}
+
+function gst(base: number, bps: number) {
+  return Number.isSafeInteger(base) ? Number(BigInt(base) * BigInt(bps) / BigInt(10000)) : NaN;
 }
 
 export default function PublicVendorQuoteFormPage() {
@@ -40,7 +52,9 @@ export default function PublicVendorQuoteFormPage() {
 
   // Rate inputs
   const [lineItems, setLineItems] = useState<LineQuoteInput[]>([]);
-  const [deliveryINR, setDeliveryINR] = useState<number>(0);
+  const [deliveryINR, setDeliveryINR] = useState("0");
+  const [other, setOther] = useState("0");
+  const [availability, setAvailability] = useState("");
   const [deliveryTimeline, setDeliveryTimeline] = useState<string>("Within 48 hours");
   const [paymentTerms, setPaymentTerms] = useState<string>("Immediate on delivery");
   const [validUntil, setValidUntil] = useState<string>("");
@@ -81,17 +95,17 @@ export default function PublicVendorQuoteFormPage() {
           rfq_line_item_id: it.rfq_line_item_id,
           requirement_line_item_id: it.requirement_line_item_id,
           material_name: it.material_name,
-          brand: "",
+          brand: it.prefill_brand || "",
           subcategory_name: it.subcategory_name || "General",
           requirement_kind: it.requirement_kind || "material",
           duration_text: it.duration_text || null,
           capacity_or_workers: it.capacity_or_workers || null,
           quantity: Number(it.quantity) || 1,
           unit: it.unit || "Unit",
-          spec_notes: it.spec_notes || null,
-          unit_price_inr: it.prefill_unit_price_inr ? Number(it.prefill_unit_price_inr) : 0,
-          tax_rate_bps: it.prefill_tax_rate_bps ? Number(it.prefill_tax_rate_bps) : 1800,
-          remarks: "",
+          spec_notes: [it.selected_product_label, it.selected_variant_label, it.spec_notes].filter(Boolean).join(" · "),
+          unit_price_inr: it.prefill_unit_price_inr ? String(it.prefill_unit_price_inr) : "",
+          tax_rate_bps: it.prefill_tax_rate_bps != null ? Number(it.prefill_tax_rate_bps) : 1800,
+          remarks: it.prefill_remarks || "",
           prefill_source_quote: it.prefill_source_quote || null,
         }));
         setLineItems(items);
@@ -100,13 +114,17 @@ export default function PublicVendorQuoteFormPage() {
           setPaymentTerms(res.last_payment_terms);
         }
         if (typeof res.last_delivery_inr === "number" && res.last_delivery_inr > 0) {
-          setDeliveryINR(res.last_delivery_inr);
+          setDeliveryINR(String(res.last_delivery_inr));
         }
 
         // Default validity +15 days
         const d = new Date();
         d.setDate(d.getDate() + 15);
-        setValidUntil(d.toISOString().split("T")[0]);
+        setValidUntil(res.last_valid_until?.slice(0,10) || d.toISOString().split("T")[0]);
+        setOther(String((res.last_other_charges || 0) / 100));
+        setAvailability(res.last_delivery_terms || "");
+        setNotes(res.last_notes || "");
+        if (res.last_delivery_timeline) setDeliveryTimeline(res.last_delivery_timeline);
 
         if (res.invited_vendor && res.invited_vendor.id) {
           setInvitedVendor(res.invited_vendor);
@@ -130,15 +148,15 @@ export default function PublicVendorQuoteFormPage() {
   }, [formId]);
 
   const subtotalPaise = lineItems.reduce(
-    (sum, it) => sum + Math.round((Number(it.unit_price_inr) || 0) * 100) * it.quantity,
+    (sum, it) => sum + paise(it.unit_price_inr) * it.quantity,
     0
   );
   const taxPaise = lineItems.reduce((sum, it) => {
-    const lineSub = Math.round((Number(it.unit_price_inr) || 0) * 100) * it.quantity;
-    return sum + Math.floor((lineSub * it.tax_rate_bps) / 10000);
+    const lineSub = paise(it.unit_price_inr) * it.quantity;
+    return sum + gst(lineSub, it.tax_rate_bps);
   }, 0);
-  const deliveryPaise = Math.round((Number(deliveryINR) || 0) * 100);
-  const grandTotalPaise = subtotalPaise + taxPaise + deliveryPaise;
+  const deliveryPaise = paise(deliveryINR);
+  const grandTotalPaise = subtotalPaise + taxPaise + deliveryPaise + paise(other);
 
   const formatInr = (paise: number) =>
     `₹${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -180,7 +198,7 @@ export default function PublicVendorQuoteFormPage() {
     }
 
     lineItems.forEach((it, idx) => {
-      const rate = Number(it.unit_price_inr);
+      const rate = paise(it.unit_price_inr);
       if (!Number.isFinite(rate) || rate <= 0) {
         errs[`item_${idx}_rate`] = `Enter a unit rate greater than ₹0 for ${it.material_name}.`;
       }
@@ -189,8 +207,8 @@ export default function PublicVendorQuoteFormPage() {
     if (!deliveryTimeline.trim()) {
       errs.deliveryTimeline = "Delivery timeline or lead time is required.";
     }
-    if (!Number.isFinite(Number(deliveryINR)) || Number(deliveryINR) < 0) {
-      errs.deliveryINR = "Delivery charges cannot be negative.";
+    if (!Number.isSafeInteger(grandTotalPaise)) {
+      errs.deliveryINR = "Check all amounts. Use non-negative values with at most two decimal places.";
     }
     if (validUntil && validUntil < todayInputValue()) {
       errs.validUntil = "Quote validity date cannot be in the past.";
@@ -226,26 +244,23 @@ export default function PublicVendorQuoteFormPage() {
 
     setSubmitting(true);
     try {
-      const itemNotes = lineItems
-        .filter((it) => it.remarks.trim())
-        .map((it) => `${it.material_name}: ${it.remarks.trim()}`)
-        .join("; ");
-      const combinedNotes = [notes.trim(), itemNotes].filter(Boolean).join(" | ");
-
       const payload: any = {
         rfq_id: formInfo.rfq_id,
         valid_until: validUntil || null,
         payment_terms: paymentTerms.trim() || "30 days net",
         delivery_timeline: deliveryTimeline.trim() || null,
         delivery_paise: deliveryPaise,
-        notes: combinedNotes || null,
+        notes: notes.trim() || null,
+        delivery_terms: availability.trim() || null,
+        other_charges_paise: paise(other),
         items: lineItems.map((it) => ({
           requirement_line_item_id: it.requirement_line_item_id,
           material_name: it.material_name,
           brand: it.brand.trim() || null,
+          remarks: it.remarks.trim() || null,
           quantity: it.quantity,
           unit: it.unit,
-          unit_price_paise: Math.round((Number(it.unit_price_inr) || 0) * 100),
+          unit_price_paise: paise(it.unit_price_inr),
           tax_rate_bps: it.tax_rate_bps,
           tax_source: "vendor_declared",
           tax_notes: `GST ${it.tax_rate_bps / 100}%`,
@@ -431,6 +446,14 @@ export default function PublicVendorQuoteFormPage() {
           </div>
         </div>
 
+        {!!formInfo.revisions?.length && <section className="space-y-2 border-2 border-[#2C2624] bg-white p-4 text-xs">
+          <h2 className="font-black uppercase">Your quotation history</h2>
+          {formInfo.revisions.map((row:any)=><div key={row.quote_number} className="flex flex-wrap justify-between gap-2">
+            <strong>Revision {row.revision_number} · {row.quote_number}</strong>
+            <span>{new Date(row.created_at).toLocaleString()}</span>
+            <span>{formatInr(row.total_paise)}</span>
+          </div>)}
+        </section>}
         {/* Delivery Metadata */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
           <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
@@ -444,7 +467,9 @@ export default function PublicVendorQuoteFormPage() {
             </span>
             <span className="font-black uppercase text-[#2C2624] block mt-2">Quotation Closing Date</span>
             <span className="font-bold text-[#2C2624] mt-0.5 block">
-              Deadline: {formInfo.submission_deadline ? String(formInfo.submission_deadline).split("T")[0] : "Open"}
+              {formInfo.collection_deadline && Date.parse(formInfo.collection_deadline) > Date.parse(formInfo.collection_started_at)
+                ? new Date(formInfo.collection_deadline).toLocaleString() : "Open"}
+              {formInfo.submission_deadline && " · Submit by " + String(formInfo.submission_deadline).slice(0,10)}
             </span>
             <span className="text-[11px] text-[#2C2624] block mt-1">{formInfo.instructions}</span>
           </div>
@@ -504,8 +529,8 @@ export default function PublicVendorQuoteFormPage() {
                   </thead>
                   <tbody>
                     {lineItems.map((item, idx) => {
-                      const lineSub = Math.round((Number(item.unit_price_inr) || 0) * 100) * item.quantity;
-                      const lineTax = Math.floor((lineSub * item.tax_rate_bps) / 10000);
+                      const lineSub = paise(item.unit_price_inr) * item.quantity;
+                      const lineTax = gst(lineSub, item.tax_rate_bps);
                       return (
                         <tr key={idx} className="border-t border-[#2C2624]/30 font-bold">
                           <td className="p-2">
@@ -514,7 +539,7 @@ export default function PublicVendorQuoteFormPage() {
                             {item.remarks.trim() ? ` — ${item.remarks.trim()}` : ""}
                           </td>
                           <td className="p-2 font-mono">{item.quantity} {item.unit}</td>
-                          <td className="p-2 font-mono">{formatInr(Math.round((Number(item.unit_price_inr) || 0) * 100))}</td>
+                          <td className="p-2 font-mono">{formatInr(paise(item.unit_price_inr))}</td>
                           <td className="p-2 font-mono">{item.tax_rate_bps / 100}% ({formatInr(lineTax)})</td>
                           <td className="p-2 font-mono">{formatInr(lineSub + lineTax)}</td>
                         </tr>
@@ -526,6 +551,8 @@ export default function PublicVendorQuoteFormPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div className="border-2 border-[#2C2624] bg-white p-3 space-y-1">
+                  <div>Availability / delivery terms · {availability || "Not specified"}</div>
+                  <div>Additional charges · {formatInr(paise(other))}</div>
                   <div><span className="font-bold">Delivery Timeline:</span> {deliveryTimeline.trim()}</div>
                   <div><span className="font-bold">Payment Terms:</span> {paymentTerms.trim() || "30 days net"}</div>
                   <div><span className="font-bold">Quote Valid Until:</span> {validUntil || "Not specified"}</div>
@@ -691,8 +718,8 @@ export default function PublicVendorQuoteFormPage() {
 
             <div className="space-y-4">
               {lineItems.map((item, idx) => {
-                const lineSubPaise = Math.round((Number(item.unit_price_inr) || 0) * 100) * item.quantity;
-                const lineTaxPaise = Math.floor((lineSubPaise * item.tax_rate_bps) / 10000);
+                const lineSubPaise = paise(item.unit_price_inr) * item.quantity;
+                const lineTaxPaise = gst(lineSubPaise, item.tax_rate_bps);
                 const lineTotalPaise = lineSubPaise + lineTaxPaise;
 
                 return (
@@ -740,7 +767,7 @@ export default function PublicVendorQuoteFormPage() {
                           value={item.unit_price_inr || ""}
                           onChange={(e) => {
                             const updated = [...lineItems];
-                            updated[idx].unit_price_inr = parseFloat(e.target.value) || 0;
+                            updated[idx].unit_price_inr = e.target.value;
                             setLineItems(updated);
                             clearFieldError(`item_${idx}_rate`);
                           }}
@@ -817,6 +844,16 @@ export default function PublicVendorQuoteFormPage() {
             </div>
           </div>
 
+          <div className="grid gap-4 sm:grid-cols-2 text-xs font-black">
+            <label>Availability / delivery terms
+              <input className="mt-1 block w-full border-2 border-black p-2" value={availability}
+                placeholder="Stock and lead time" maxLength={255} onChange={e=>setAvailability(e.target.value)} />
+            </label>
+            <label>Additional charges (₹)
+              <input className="mt-1 block w-full border-2 border-black p-2" min="0" step="0.01" type="number"
+                value={other} onChange={e=>setOther(e.target.value)} />
+            </label>
+          </div>
           {/* 3. Delivery & Commercial Terms */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
@@ -829,7 +866,7 @@ export default function PublicVendorQuoteFormPage() {
                 aria-invalid={Boolean(fieldErrors.deliveryINR)}
                 value={deliveryINR}
                 onChange={(e) => {
-                  setDeliveryINR(parseFloat(e.target.value) || 0);
+                  setDeliveryINR(e.target.value);
                   clearFieldError("deliveryINR");
                 }}
                 className={`w-full bg-white border-3 p-2.5 font-mono font-bold text-xs text-[#2C2624] ${fieldErrors.deliveryINR ? "border-[#B94D24]" : "border-[#2C2624]"}`}
@@ -917,7 +954,7 @@ export default function PublicVendorQuoteFormPage() {
                 Subtotal (before GST): {formatInr(subtotalPaise)} &bull; GST: {formatInr(taxPaise)} &bull; Delivery: {formatInr(deliveryPaise)}
               </div>
               <div className="text-[11px] text-white/80">
-                Unit rates and GST are shown separately. Grand total is GST-inclusive and includes delivery charges.
+                Includes GST, delivery and {formatInr(paise(other))} in additional charges.
               </div>
               <div className="text-lg font-black text-[#FFE1C3] font-mono">
                 Grand Total (GST-inclusive): {formatInr(grandTotalPaise)}

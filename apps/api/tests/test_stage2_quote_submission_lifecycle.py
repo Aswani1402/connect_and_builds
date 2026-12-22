@@ -2,7 +2,7 @@
 
 Verifies initial submission, unchanged detection, quotation revisions, history,
 persisted submission outcomes, integration event emission/deduplication and
-vendor/public-link privacy against the disposable isolated SQLite DB.
+vendor/public-link privacy against the disposable test database.
 """
 import json
 import uuid
@@ -477,3 +477,37 @@ def test_stage2_external_identity_aliases_validation_and_verified_guard():
     # Cross-vendor isolation: token cannot be combined with another vendor id
     other = _quote_payload(ctx, token=token, line=line, price=39600, vendor_id="vnd_other_999")
     assert client.post(f"{API}/procurement/quotes", json=other).status_code == 403
+
+
+def test_vendor_history_notes_and_line_failure_rollback(captured, monkeypatch):
+    from sqlalchemy import event
+    from packages.db.session import engine
+    ctx = _setup_ctx(with_platform=False)
+    body = _quote_payload(ctx, token=ctx["ext_token"], line=ctx["line"])
+    path = f"{API}/procurement/quotes"
+    form = f"{API}/procurement/public-form/{ctx['rfq_id']}?t={ctx['ext_token']}"
+    first = client.post(path, json=body)
+    assert first.status_code == 200
+    body["notes"] = "Updated handling instructions"
+    second = client.post(path, json=body)
+    assert second.json()["revision_number"] == 2
+    history = client.get(form).json()
+    assert [q["revision_number"] for q in history["revisions"]] == [2, 1]
+    assert history["last_notes"] == body["notes"]
+    assert client.get(form.split("?")[0]).json().get("revisions", []) == []
+
+    def fail_lines(conn, cursor, statement, parameters, context, many):
+        if statement.lower().startswith("insert into quote_line_items"):
+            raise RuntimeError("line persistence failure")
+
+    event.listen(engine, "before_cursor_execute", fail_lines)
+    try:
+        body["items"][0]["remarks"] = "Revised handling"
+        response = TestClient(app, raise_server_exceptions=False).post(path, json=body)
+        assert response.status_code == 500
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_lines)
+    with SessionLocal() as db:
+        assert db.query(Quote).filter_by(rfq_id=ctx["rfq_id"]).count() == 2
+    assert len(_quote_events(captured, ctx["rfq_id"])) == 2
+    assert client.post(path, json=body).json()["revision_number"] == 3

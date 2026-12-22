@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import secrets
-from sqlalchemy import Column, String, BigInteger, Integer, ForeignKey, Text, Date, Index, DateTime
+from sqlalchemy import FetchedValue, Column, String, BigInteger, Integer, ForeignKey, Text, Date, Index, DateTime
 from sqlalchemy.orm import relationship
 from packages.db.models.base import Base, TimestampMixin, generate_ulid
 
@@ -108,13 +108,15 @@ class RFQ(Base, TimestampMixin):
     collection_extended_count = Column(Integer, default=0, server_default="0", nullable=False)
 
     requirement = relationship("Requirement", back_populates="rfqs")
-    line_items = relationship("RFQLineItem", back_populates="rfq", cascade="all, delete-orphan")
+    line_items = relationship("RFQLineItem", back_populates="rfq", cascade="all, delete-orphan",
+                              order_by="(RFQLineItem.issue_order, RFQLineItem.id)")
     invitations = relationship("RFQVendorInvitation", back_populates="rfq", cascade="all, delete-orphan")
     quotes = relationship("Quote", back_populates="rfq", cascade="all, delete-orphan")
     digest_checkpoints = relationship("RFQDigestCheckpoint", back_populates="rfq", cascade="all, delete-orphan")
 
 class RFQLineItem(Base):
     __tablename__ = "rfq_line_items"
+    issue_order = Column(BigInteger, nullable=True, server_default=FetchedValue())
 
     id = Column(String(32), primary_key=True, default=lambda: generate_ulid("rfqi"))
     rfq_id = Column(String(32), ForeignKey("rfqs.id"), nullable=False, index=True)

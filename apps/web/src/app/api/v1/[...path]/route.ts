@@ -3770,42 +3770,7 @@ async function closeRfq(user: SessionUser, rfqId: string) {
 
 /* ------------------------------ Quotes ----------------------------- */
 
-async function loadVendorPrefill(vendorId: string, orgId: string) {
-  const prefillRates: Record<string, { unit_price_inr: number; tax_rate_bps: number; source_quote: string }> = {};
-  let lastPaymentTerms: string | null = null;
-  let lastDeliveryPaise = 0;
 
-  const lastQuote = await sqlOne<any>(
-    `select id, payment_terms, delivery_paise from quotes where vendor_id = $1 and rfq_id in (select id from rfqs where org_id = $2) order by created_at desc limit 1`,
-    [vendorId, orgId]
-  );
-  if (lastQuote) {
-    lastPaymentTerms = lastQuote.payment_terms || null;
-    lastDeliveryPaise = num(lastQuote.delivery_paise);
-  }
-
-  const pastLines = await sql<any>(
-    `select qli.material_name, qli.unit_price_paise, qli.tax_rate_bps, q.quote_number
-     from quote_line_items qli
-     join quotes q on q.id = qli.quote_id
-     where q.vendor_id = $1 and qli.unit_price_paise > 0
-       and q.rfq_id in (select id from rfqs where org_id = $2)
-     order by q.created_at desc
-     limit 60`,
-    [vendorId, orgId]
-  );
-  for (const pl of pastLines) {
-    const key = String(pl.material_name || "").trim().toLowerCase();
-    if (key && !prefillRates[key]) {
-      prefillRates[key] = {
-        unit_price_inr: Number((num(pl.unit_price_paise) / 100).toFixed(2)),
-        tax_rate_bps: num(pl.tax_rate_bps) || 1800,
-        source_quote: pl.quote_number,
-      };
-    }
-  }
-  return { prefillRates, lastPaymentTerms, lastDeliveryPaise };
-}
 
 async function cancelRfq(user: SessionUser, rfqId: string) {
   requireRole(user, ["buyer", "admin"]);
@@ -4227,6 +4192,10 @@ function getRfqSubmissionRejectionReason(rfq: any, reqRow?: any): string | null 
     return `This RFQ (${rfqStatus || "inactive"}) is not open for quotations.`;
   }
 
+  if (rfq.collection_deadline && Date.parse(rfq.collection_deadline) <= Date.now()
+      && Date.parse(rfq.collection_deadline) > Date.parse(rfq.created_at)) {
+    return "Quotation collection has ended. Ask the builder to extend the deadline.";
+  }
   const deadlineStr = iso(rfq?.submission_deadline)?.slice(0, 10) || null;
   const todayUtc = new Date().toISOString().slice(0, 10);
   if (deadlineStr && deadlineStr < todayUtc) {
@@ -4340,9 +4309,6 @@ async function publicQuoteForm(id: string, req: NextRequest) {
   let tokenError: string | null = null;
   let canSubmit = false;
   let submissionMode: "signed_link" | "authenticated_vendor" | "eligible_vendor" | "read_only" = "read_only";
-  let prefillRates: Record<string, { unit_price_inr: number; tax_rate_bps: number; source_quote: string }> = {};
-  let lastPaymentTerms: string | null = null;
-  let lastDeliveryPaise = 0;
   let signedExternalRef: any | null = null;
 
   const authUser = await getAuthUser(req);
@@ -4379,10 +4345,6 @@ async function publicQuoteForm(id: string, req: NextRequest) {
         };
         canSubmit = true;
         submissionMode = "signed_link";
-        const prefill = await loadVendorPrefill(vRow.id, rfq.org_id);
-        prefillRates = prefill.prefillRates;
-        lastPaymentTerms = prefill.lastPaymentTerms;
-        lastDeliveryPaise = prefill.lastDeliveryPaise;
       }
     }
   } else if (authUser && isVendor(authUser)) {
@@ -4424,10 +4386,6 @@ async function publicQuoteForm(id: string, req: NextRequest) {
             };
             canSubmit = true;
             submissionMode = "eligible_vendor";
-            const prefill = await loadVendorPrefill(vRow.id, rfq.org_id);
-            prefillRates = prefill.prefillRates;
-            lastPaymentTerms = prefill.lastPaymentTerms;
-            lastDeliveryPaise = prefill.lastDeliveryPaise;
           }
         }
       } else if (eligibilityError) {
@@ -4444,10 +4402,6 @@ async function publicQuoteForm(id: string, req: NextRequest) {
         };
         canSubmit = true;
         submissionMode = "authenticated_vendor";
-        const prefill = await loadVendorPrefill(vRow.id, rfq.org_id);
-        prefillRates = prefill.prefillRates;
-        lastPaymentTerms = prefill.lastPaymentTerms;
-        lastDeliveryPaise = prefill.lastDeliveryPaise;
       }
     }
   } else if (eligibilityError) {
@@ -4497,10 +4451,18 @@ async function publicQuoteForm(id: string, req: NextRequest) {
      from rfq_line_items rfi
      join requirement_line_items rli on rli.id = rfi.requirement_line_item_id
      where rfi.rfq_id = $1
-     order by rli.id`,
+     order by rfi.issue_order, rli.id`,
     [rfq.id]
   );
 
+  // Only reached after the supplier invitation or linked vendor has been verified.
+  const history = await sql<any>(
+    `select * from quotes where rfq_id = $1 and vendor_id = $2
+     order by revision_number desc, created_at desc, id desc`, [rfq.id, invitedVendor.id]
+  );
+  const latest = history[0];
+  const previous = latest ? await sql<any>("select * from quote_line_items where quote_id = $1", [latest.id]) : [];
+  const saved = new Map(previous.map(line => [line.requirement_line_item_id, line]));
   return json({
     rfq_id: rfq.id,
     rfq_number: rfq.rfq_number,
@@ -4519,10 +4481,18 @@ async function publicQuoteForm(id: string, req: NextRequest) {
     submission_mode: submissionMode,
     invited_vendor: invitedVendor,
     token_warning: null,
-    last_payment_terms: lastPaymentTerms,
-    last_delivery_inr: Number((lastDeliveryPaise / 100).toFixed(2)),
+    ...collectionFields(rfq),
+    revisions: history.map(q => ({ quote_number:q.quote_number, revision_number:q.revision_number,
+      total_paise:num(q.total_paise), created_at:iso(q.created_at), status:q.status })),
+    last_payment_terms: latest?.payment_terms,
+    last_delivery_inr: num(latest?.delivery_paise) / 100,
+    last_other_charges: num(latest?.other_charges_paise),
+    last_delivery_timeline: latest?.delivery_timeline,
+    last_delivery_terms: latest?.delivery_terms,
+    last_valid_until: latest?.valid_until,
+    last_notes: latest?.notes,
     line_items: items.map((it) => {
-      const prefill = prefillRates[String(it.material_name || "").trim().toLowerCase()] || null;
+      const prefill = saved.get(it.id);
       return {
         rfq_line_item_id: it.rfq_line_item_id,
         requirement_line_item_id: it.id,
@@ -4537,9 +4507,11 @@ async function publicQuoteForm(id: string, req: NextRequest) {
         quantity: num(it.quantity),
         unit: it.unit,
         spec_notes: it.spec_notes,
-        prefill_unit_price_inr: prefill?.unit_price_inr ?? null,
+        prefill_unit_price_inr: prefill ? num(prefill.unit_price_paise) / 100 : null,
+        prefill_brand: prefill?.brand, prefill_remarks: prefill?.remarks,
+        selected_product_label: it.selected_product_label, selected_variant_label: it.selected_variant_label,
         prefill_tax_rate_bps: prefill?.tax_rate_bps ?? null,
-        prefill_source_quote: prefill?.source_quote ?? null,
+        prefill_source_quote: latest?.quote_number ?? null,
       };
     }),
     vendors: [],
@@ -4783,7 +4755,7 @@ async function submitQuote(req: NextRequest, body: any) {
         `select rli.id as rli_id, rli.material_id as rli_material_id,
                 rli.brand_id, rli.product_id, rli.product_variant_id,
                 rli.orderable_variant_id, rli.selected_product_label, rli.selected_variant_label,
-                m.category_id, m.subcategory_id, m.material_code, m.grade_variant
+                coalesce(m.category_id, rli.category_id) category_id, coalesce(m.subcategory_id, rli.subcategory_id) subcategory_id, m.material_code, m.grade_variant
          from requirement_line_items rli
          left join materials m on m.id = rli.material_id
          where rli.id in (${catIn})`,
@@ -4848,7 +4820,7 @@ async function submitQuote(req: NextRequest, body: any) {
     if (!Number.isSafeInteger(lineSubtotal)) {
       fail(400, `Line total for '${matchedRli.material_name}' is outside the supported monetary range.`);
     }
-    const lineTax = Math.floor((lineSubtotal * bps) / 10000);
+    const lineTax = Number(BigInt(lineSubtotal) * BigInt(bps) / BigInt(10000));
     if (!Number.isSafeInteger(lineTax)) {
       fail(400, `Tax amount for '${matchedRli.material_name}' is outside the supported monetary range.`);
     }
@@ -4858,7 +4830,11 @@ async function submitQuote(req: NextRequest, body: any) {
       fail(400, "Quotation totals are outside the supported monetary range.");
     }
     const cat = rliCatalogue.get(matchedRli.id);
-    const materialId = cat?.rli_material_id || item?.material_id || null;
+    const materialId = cat?.rli_material_id || null;
+    for (const field of ["material_id","brand_id","product_id","product_variant_id","orderable_variant_id"]) {
+      const expected = field === "material_id" ? materialId : cat?.[field];
+      if (item?.[field] && item[field] !== expected) fail(400, "Catalogue selections are locked to the requested item.");
+    }
     const variant = item?.variant && String(item.variant).trim()
       ? String(item.variant).trim().slice(0, 255)
       : (cat?.grade_variant ? String(cat.grade_variant).slice(0, 255) : null);
@@ -4949,6 +4925,7 @@ async function submitQuote(req: NextRequest, body: any) {
         delivery_timeline: deliveryTimeline || "",
         delivery_location: deliveryLocation || "",
         delivery_terms: deliveryTerms || "",
+        notes: quoteNotes || "",
         lines: currentLineFingerprint,
       }),
       "utf8"
@@ -4972,7 +4949,8 @@ async function submitQuote(req: NextRequest, body: any) {
       String(priorRow.payment_terms || "") === String(paymentTerms || "") &&
       String(priorRow.delivery_timeline || "") === String(deliveryTimeline || "") &&
       String(priorRow.delivery_location || "") === String(deliveryLocation || "") &&
-      String(priorRow.delivery_terms || "") === String(deliveryTerms || "");
+      String(priorRow.delivery_terms || "") === String(deliveryTerms || "") &&
+      String(priorRow.notes || "") === String(quoteNotes || "");
     return sameMoney && sameTerms && linesFingerprint(priorLineRows) === currentLineFingerprint;
   };
   const respondUnchangedQuote = async (priorRow: any, priorLineRows: any[]) => {
@@ -5271,7 +5249,7 @@ async function submitQuote(req: NextRequest, body: any) {
 
     return sqlOne<any>(
       `with locked_rfq as (
-         select r.id, r.requirement_id, r.status, r.submission_deadline
+         select r.id, r.requirement_id, r.status, r.submission_deadline, r.collection_deadline, r.created_at
          from rfqs r
          where r.id = $1
          for update
@@ -5297,6 +5275,8 @@ async function submitQuote(req: NextRequest, body: any) {
          left join locked_inv i on true
          where lower(r.status) in ('open', 'issued', 'active', 'submitted')
            and (r.submission_deadline is null or r.submission_deadline >= current_date)
+           and (r.collection_deadline is null or r.collection_deadline > clock_timestamp()
+                or r.collection_deadline = r.created_at at time zone 'UTC')
            and (req.id is null or lower(req.status) in ('submitted', 'rfq_created', 'quoted'))
            and (i.id is not null or $18::boolean)
            and (

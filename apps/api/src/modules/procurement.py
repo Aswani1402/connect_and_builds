@@ -59,6 +59,14 @@ def _get_rfq_submission_rejection_reason(rfq: RFQ, req_obj: Optional[Requirement
     if rfq_status not in _OPEN_RFQ_STATUSES:
         return f"This RFQ ({rfq_status or 'inactive'}) is not open for quotations."
 
+    if rfq.collection_deadline and rfq.created_at:
+        deadline = rfq.collection_deadline
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        issued = rfq.created_at.replace(tzinfo=timezone.utc)
+        # Zero minutes means immediate comparison, not an unusable RFQ.
+        if issued < deadline <= datetime.now(timezone.utc):
+            return "Quotation collection has ended. Ask the builder to extend the deadline."
     if rfq.submission_deadline is not None:
         deadline_date = rfq.submission_deadline
         if isinstance(deadline_date, datetime):
@@ -2444,6 +2452,10 @@ def get_public_quote_form(
             _pub_ext_ref.external_vendor_ref if _pub_ext_ref else None
         )
 
+    history = (db.query(Quote).filter(Quote.rfq_id == rfq.id, Quote.vendor_id == invited_vendor["id"])
+               .order_by(Quote.revision_number.desc(), Quote.created_at.desc()).all()) if can_submit and invited_vendor else []
+    latest = history[0] if history else None
+    saved = {line.requirement_line_item_id: line for line in latest.line_items} if latest else {}
     line_items = []
     pub_mat_ids = [ri.requirement_line_item.material_id for ri in rfq.line_items if ri.requirement_line_item and ri.requirement_line_item.material_id]
     pub_mat_map = {m.id: m for m in db.query(Material).filter(Material.id.in_(list(set(pub_mat_ids)))).all()} if pub_mat_ids else {}
@@ -2482,9 +2494,11 @@ def get_public_quote_form(
             "orderable_variant_id": getattr(rli, "orderable_variant_id", None),
             "selected_product_label": getattr(rli, "selected_product_label", None),
             "selected_variant_label": getattr(rli, "selected_variant_label", None),
-            "prefill_unit_price_inr": None,
-            "prefill_tax_rate_bps": None,
-            "prefill_source_quote": None,
+            "prefill_unit_price_inr": saved[rli.id].unit_price_paise / 100 if rli.id in saved else None,
+            "prefill_tax_rate_bps": saved[rli.id].tax_rate_bps if rli.id in saved else None,
+            "prefill_brand": saved[rli.id].brand if rli.id in saved else None,
+            "prefill_remarks": saved[rli.id].remarks if rli.id in saved else None,
+            "prefill_source_quote": latest.quote_number if latest else None,
         })
 
     req_obj = rfq.requirement
@@ -2509,8 +2523,16 @@ def get_public_quote_form(
         "submission_mode": submission_mode,
         "invited_vendor": invited_vendor,
         "token_warning": token_warning,
-        "last_payment_terms": None,
-        "last_delivery_inr": 0,
+        **collection_fields(rfq),
+        "revisions": [{"quote_number": q.quote_number, "revision_number": q.revision_number,
+                       "total_paise": q.total_paise, "created_at": q.created_at, "status": q.status} for q in history],
+        "last_payment_terms": latest.payment_terms if latest else None,
+        "last_delivery_inr": latest.delivery_paise / 100 if latest else 0,
+        "last_other_charges": latest.other_charges_paise if latest else 0,
+        "last_delivery_terms": latest.delivery_terms if latest else None,
+        "last_delivery_timeline": latest.delivery_timeline if latest else None,
+        "last_notes": latest.notes if latest else None,
+        "last_valid_until": latest.valid_until if latest else None,
         "line_items": line_items,
         "vendors": [],
     }
@@ -2584,6 +2606,7 @@ def _quote_line_key(line) -> str:
         _quote_line_field(line, "tax_rate_bps", numeric=True),
         _quote_line_field(line, "tax_source"),
         _quote_line_field(line, "tax_notes"),
+        _quote_line_field(line, "remarks"),
     ])
 
 
@@ -2612,7 +2635,7 @@ def _quote_terms(payment_terms, delivery_timeline):
 def _quote_submission_fingerprint(rfq_id, vendor_id, subtotal, tax, delivery, other_charges, total,
                                   valid_until, payment_terms, delivery_timeline,
                                   delivery_location, delivery_terms,
-                                  lines_fp) -> str:
+                                  lines_fp, notes=None) -> str:
     terms, timeline = _quote_terms(payment_terms, delivery_timeline)
     payload = {
         "rfq_id": rfq_id,
@@ -2627,6 +2650,7 @@ def _quote_submission_fingerprint(rfq_id, vendor_id, subtotal, tax, delivery, ot
         "delivery_timeline": timeline,
         "delivery_location": _fp_str(delivery_location).strip(),
         "delivery_terms": _fp_str(delivery_terms).strip(),
+        "notes": notes or "",
         "lines": lines_fp,
     }
     # JS JSON.stringify: compact separators, UTF-8, insertion-order keys, non-ASCII unescaped.
@@ -2636,7 +2660,7 @@ def _quote_submission_fingerprint(rfq_id, vendor_id, subtotal, tax, delivery, ot
 
 def _quote_is_exact_duplicate(db, prior, new_lines_fp, subtotal, tax, delivery, other_charges, total,
                               valid_until, payment_terms, delivery_timeline,
-                              delivery_location=None, delivery_terms=None) -> bool:
+                              delivery_location=None, delivery_terms=None, notes=None) -> bool:
     """Mirror Next.js prior-quote idempotency: same money + same terms + same lines."""
     if prior is None:
         return False
@@ -2657,6 +2681,7 @@ def _quote_is_exact_duplicate(db, prior, new_lines_fp, subtotal, tax, delivery, 
     new_terms, new_timeline = _quote_terms(payment_terms, delivery_timeline)
     same_terms = (
         _fp_date_only(prior.valid_until) == _fp_date_only(valid_until)
+        and (prior.notes or "") == (notes or "")
         and (prior.payment_terms or "") == new_terms
         and (prior.delivery_timeline or "") == new_timeline
         and (getattr(prior, "delivery_location", None) or "") == _fp_str(delivery_location).strip()
@@ -2896,8 +2921,8 @@ def submit_quote(
             "remarks": item.remarks.strip() if item.remarks and item.remarks.strip() else None,
             "requirement_line_item_id": canonical_rli_id,
             "material_id": getattr(matched_rli, "material_id", None) if matched_rli else None,
-            "category_id": getattr(_mat, "category_id", None) if _mat is not None else None,
-            "subcategory_id": getattr(_mat, "subcategory_id", None) if _mat is not None else None,
+            "category_id": getattr(_mat, "category_id", None) or getattr(matched_rli, "category_id", None),
+            "subcategory_id": getattr(_mat, "subcategory_id", None) or getattr(matched_rli, "subcategory_id", None),
             "material_code": getattr(_mat, "material_code", None) if _mat is not None else None,
             "quantity": canonical_qty,
             "unit": canonical_unit,
@@ -3075,7 +3100,7 @@ def submit_quote(
                     req.delivery_timeline,
                     _delivery_location,
                     _delivery_terms,
-                    fp_lines,
+                    fp_lines, req.notes,
                 )
 
                 prior_active = None
@@ -3117,7 +3142,7 @@ def submit_quote(
                     req.payment_terms,
                     req.delivery_timeline,
                     _delivery_location,
-                    _delivery_terms,
+                    _delivery_terms, req.notes,
                 ):
                     # Exact active duplicate: no new quote row or webhook event.
                     # Persist the unchanged outcome and return the existing quote.

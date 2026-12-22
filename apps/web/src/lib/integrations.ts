@@ -303,7 +303,7 @@ export async function buildRfqComparisonData(rfq: any) {
      from rfq_line_items rfi
      join requirement_line_items rli on rli.id = rfi.requirement_line_item_id
      where rfi.rfq_id = $1
-     order by rli.id`,
+     order by rfi.issue_order, rli.id`,
     [rfq.id]
   );
   const invitationRows = await sql<any>(

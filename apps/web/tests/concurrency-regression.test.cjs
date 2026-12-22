@@ -522,7 +522,7 @@ function createConcurrentMockDb({
       });
     }
 
-    if (q.startsWith("with locked_rfq as ( select r.id, r.requirement_id, r.status, r.submission_deadline from rfqs")) {
+    if (q.startsWith("with locked_rfq as ( select r.id, r.requirement_id, r.status, r.submission_deadline, r.collection_deadline, r.created_at from rfqs")) {
       state.lastSubmitQuoteSql = rawQuery;
       const rfqId = params[0];
       if (state.beforeLockedQuoteCte) {
