@@ -1,368 +1,293 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { useParams } from "next/navigation";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { useParams } from "next/navigation";
 import { fetchApi } from "@/lib/api";
 
-const focusRing =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]";
+const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]";
 
 function telHref(phone: unknown): string {
   const raw = String(phone ?? "").trim();
   const digits = raw.replace(/[^0-9+]/g, "");
   return digits ? `tel:${digits}` : "";
 }
+function badgeState(v: any) {
+  const business = Boolean(v?.business_verified ?? v?.is_verified) || String(v?.verification_status || "") === "verified";
+  const phone = Boolean(v?.phone_confirmed_by_builder);
+  return { business, phone };
+}
+function cardTone(v: any) {
+  const { business, phone } = badgeState(v);
+  if (business) return "bg-[#F2FAF2] border-[#2E7D32]";
+  if (phone) return "bg-[#FFF4E8] border-[#D97706]";
+  return "bg-white border-[#2C2624]";
+}
 
 export default function VendorDetailPage() {
   const params = useParams();
   const vendorId = params.id as string;
-
   const [vendor, setVendor] = useState<any>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [claimOpen, setClaimOpen] = useState<boolean>(false);
-  const [claimName, setClaimName] = useState<string>("");
-  const [claimPhone, setClaimPhone] = useState<string>("");
-  const [claimConsent, setClaimConsent] = useState<boolean>(false);
-  const [claimedSuccess, setClaimedSuccess] = useState<boolean>(false);
-  const [authToken, setAuthToken] = useState<string>("");
-  const [canClaimAuth, setCanClaimAuth] = useState<boolean>(false);
+  const [loading, setLoading] = useState(true);
+  const [authToken, setAuthToken] = useState("");
+  const [isBuilder, setIsBuilder] = useState(false);
+  const [fav, setFav] = useState<any>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [contacted, setContacted] = useState<"yes" | "no" | "">("");
+  const [materials, setMaterials] = useState<any[]>([]);
+  const [materialQuery, setMaterialQuery] = useState("");
+  const [materialOptions, setMaterialOptions] = useState<any[]>([]);
+  const [notes, setNotes] = useState("");
+  const [savingFav, setSavingFav] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     try {
       const tok = localStorage.getItem("nb_token") || "";
-      const usrStr = localStorage.getItem("nb_user");
-      const usr = usrStr ? JSON.parse(usrStr) : null;
+      const usr = localStorage.getItem("nb_user");
+      const u = usr ? JSON.parse(usr) : null;
       setAuthToken(tok);
-      setCanClaimAuth(
-        Boolean(tok && usr && (usr.org_type === "vendor" || usr.role === "vendor" || usr.role === "vendor_admin" || usr.role === "admin"))
-      );
-    } catch {
-      setAuthToken("");
-      setCanClaimAuth(false);
-    }
+      setIsBuilder(Boolean(tok && u && (u.org_type === "builder" || u.role === "builder" || u.role === "buyer")));
+    } catch { setAuthToken(""); setIsBuilder(false); }
+  }, []);
+
+  const loadVendor = async () => {
+    setLoading(true);
+    try {
+      const data = await fetchApi(`/vendors/${vendorId}`);
+      setVendor(data);
+    } catch (e) { console.error(e); setVendor(null); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { loadVendor(); }, [vendorId]);
+  useEffect(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("fav") === "1") setModalOpen(true);
+    } catch {}
   }, []);
 
   useEffect(() => {
-    fetchApi(`/vendors/${vendorId}`)
-      .then((data) => {
-        setVendor(data);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error("Error loading vendor:", err);
-        setLoading(false);
-      });
-  }, [vendorId]);
+    if (!authToken || !isBuilder || !vendorId) return;
+    fetchApi(`/vendors/${vendorId}/favourite`, { headers: { Authorization: `Bearer ${authToken}` } })
+      .then((r: any) => setFav(r?.favourite || null))
+      .catch(() => setFav(null));
+  }, [authToken, isBuilder, vendorId]);
 
-  const handleClaim = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!authToken || !canClaimAuth) {
-      alert("Please sign in with a supplier account first to claim this listing.");
-      return;
-    }
+  useEffect(() => {
+    const q = materialQuery.trim();
+    if (!q) { setMaterialOptions([]); return; }
+    const t = setTimeout(() => {
+      fetchApi<{ items: any[] }>(`/catalogue/materials?q=${encodeURIComponent(q)}&limit=8`)
+        .then((res) => setMaterialOptions(res.items || []))
+        .catch(() => setMaterialOptions([]));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [materialQuery]);
+
+  const openFavModal = () => {
+    setErr(null); setMsg(null);
+    setContacted(fav?.phone_confirmed_status === "confirmed" ? "yes" : fav?.phone_confirmed_status === "invalid" ? "no" : "");
+    setMaterials((fav?.reported_material_names || []).map((name: string, i: number) => ({ id: fav?.reported_material_ids?.[i] || name, name })));
+    setNotes(fav?.notes || "");
+    setModalOpen(true);
+  };
+
+  const saveFavourite = async () => {
+    if (!authToken) { setErr("Please sign in as a builder."); return; }
+    if (contacted !== "yes" && contacted !== "no") { setErr("Please confirm whether the vendor phone number was valid."); return; }
+    setSavingFav(true); setErr(null);
     try {
-      await fetchApi(`/vendors/${vendorId}/claim`, {
+      await fetchApi(`/vendors/${vendorId}/favourite`, {
         method: "POST",
         headers: { Authorization: `Bearer ${authToken}` },
         body: JSON.stringify({
-          contact_person: claimName,
-          phone: claimPhone,
-          whatsapp_opt_in: claimConsent,
+          vendor_id: vendorId,
+          confirm_phone: true,
+          phone_confirmation_submitted: true,
+          phone_valid: contacted === "yes",
+          reported_material_ids: materials.map((m) => m.id).filter(Boolean),
+          reported_material_names: materials.map((m) => m.name).filter(Boolean),
+          notes,
         }),
       });
-      setClaimedSuccess(true);
-      setTimeout(() => {
-        setClaimOpen(false);
-        setClaimedSuccess(false);
-        fetchApi(`/vendors/${vendorId}`).then(setVendor);
-      }, 2000);
-    } catch (err: any) {
-      alert(`Claim failed: ${err.message}`);
-    }
+      setMsg(contacted === "yes" ? "Saved to favourites. Phone confirmed by builder." : "Saved to favourites. Phone marked as not confirmed.");
+      setModalOpen(false);
+      await loadVendor();
+      const r: any = await fetchApi(`/vendors/${vendorId}/favourite`, { headers: { Authorization: `Bearer ${authToken}` } });
+      setFav(r?.favourite || null);
+    } catch (e: any) {
+      setErr(e?.message || "Could not save favourite.");
+    } finally { setSavingFav(false); }
   };
 
-  if (loading)
-    return (
-      <div className="py-20 text-center text-sm font-black uppercase tracking-wide text-[#2C2624]">
-        Loading vendor profile…
-      </div>
-    );
-  if (!vendor)
-    return (
-      <div className="py-20 text-center text-sm font-black uppercase tracking-wide text-[#2C2624]">
-        Vendor profile not found.
-      </div>
-    );
+  const removeFavourite = async () => {
+    if (!authToken) return;
+    try {
+      await fetchApi(`/vendors/${vendorId}/favourite`, { method: "DELETE", headers: { Authorization: `Bearer ${authToken}` } });
+      setFav(null); setMsg("Removed from favourites.");
+    } catch (e: any) { setErr(e?.message || "Could not remove favourite."); }
+  };
+
+  const toggleMaterial = (m: any) => {
+    setMaterials((prev) => prev.some((x) => String(x.id) === String(m.id) || x.name === m.name) ? prev.filter((x) => !(String(x.id) === String(m.id) || x.name === m.name)) : [...prev, { id: m.id, name: m.name }]);
+    setMaterialQuery(""); setMaterialOptions([]);
+  };
+
+  if (loading) return <div className="py-20 text-center text-sm font-black uppercase tracking-wide text-[#2C2624]">Loading vendor profile…</div>;
+  if (!vendor) return <div className="py-20 text-center text-sm font-black uppercase tracking-wide text-[#2C2624]">Vendor profile not found.</div>;
+
+  const { business, phone } = badgeState(vendor);
+  const tone = cardTone(vendor);
+  const phoneValue = vendor.phone || "Not provided";
+  const addressValue = vendor.address || "Not provided";
+  const localityValue = [vendor.town, vendor.district, vendor.state].filter(Boolean).join(", ") || "Not provided";
+  const pincodeValue = vendor.pincode || "Not provided";
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-6">
       <div className="flex justify-between items-center gap-3 border-b-4 border-[#2C2624] pb-3">
-        <Link
-          href="/vendors"
-          className={`text-xs font-black uppercase tracking-wide text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}
-        >
-          ← Back to Vendor Directory
-        </Link>
-        <span className="text-xs font-black uppercase tracking-wide text-[#2C2624]/60">{vendor.town}</span>
+        <Link href="/vendors" className={`text-xs font-black uppercase tracking-wide text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}>← Back to Vendor Directory</Link>
+        <span className="text-xs font-black uppercase tracking-wide text-[#2C2624]/60">{vendor.town || "Vendor"}</span>
       </div>
 
-      <div className="border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624] space-y-6 sm:p-8">
-        <div className="flex justify-between items-start flex-wrap gap-3">
-          <div className="flex items-start gap-3">
-            {vendor.logo_url && (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={vendor.logo_url}
-                alt={`${vendor.name} logo`}
-                className="h-16 w-16 object-contain border-2 border-[#2C2624] bg-white p-1"
-              />
-            )}
-            <div>
-              <h1 className="text-3xl font-black uppercase tracking-tight text-[#2C2624]">
-                {vendor.name}
-              </h1>
-              <p className="text-sm font-bold text-[#2C2624]/70 mt-1">
-                {[vendor.town, vendor.district, vendor.state].filter(Boolean).join(", ") || "India"}{vendor.pincode ? ` • PIN ${vendor.pincode}` : ""}
-              </p>
-            </div>
-          </div>
-          {vendor.is_verified ? (
-            <span className="px-3 py-1.5 border-2 border-[#2C2624] bg-[#FFE1C3] text-[#2C2624] text-xs font-black uppercase whitespace-nowrap">
-              ✓ VERIFIED VENDOR
-            </span>
-          ) : (
-            <span className="px-3 py-1.5 border-2 border-[#2C2624] bg-[#2C2624] text-white text-xs font-black uppercase whitespace-nowrap">
-              Unverified Directory Listing
-            </span>
-          )}
-        </div>
+      {msg && <div className="border-2 border-green-700 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">{msg}</div>}
+      {err && <div className="border-2 border-red-700 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">{err}</div>}
 
-        <div className="space-y-4 pt-4 border-t-2 border-[#2C2624] text-sm">
-          <div>
-            <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-              Public Business Phone
-            </span>
-            <p className="mt-1">
-              {vendor.phone && telHref(vendor.phone) ? (
-                <a
-                  href={telHref(vendor.phone)}
-                  className={`inline-flex items-center gap-1.5 font-mono font-black text-[#B94D24] underline decoration-2 underline-offset-2 hover:text-[#7D301A] ${focusRing}`}
-                >
-                  📞 {vendor.phone}
-                </a>
+      <div className={`border-4 ${tone} p-6 sm:p-8 shadow-[6px_6px_0px_#2C2624] space-y-6`} data-testid="vendor-detail-card">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              {business ? (
+                <span className="inline-flex items-center gap-1 border-2 border-green-700 bg-green-100 px-3 py-1.5 text-xs font-black uppercase text-green-800">🛡️ Business Verified ✓</span>
               ) : (
-                <span className="font-medium text-[#2C2624]/70">Not published</span>
+                <span className="inline-flex items-center gap-1 border-2 border-[#2C2624] bg-white px-3 py-1.5 text-xs font-black uppercase text-[#2C2624]">⚪ Unverified</span>
               )}
-            </p>
-          </div>
-
-          {vendor.whatsapp_number && String(vendor.whatsapp_number).replace(/[^0-9]/g, "").length >= 10 && (
-            <div>
-              <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-                WhatsApp Business Contact
-              </span>
-              <p className="mt-1">
-                <a
-                  href={`https://wa.me/${String(vendor.whatsapp_number).replace(/[^0-9]/g, "")}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={`inline-flex items-center gap-1.5 font-mono font-black text-[#B94D24] underline decoration-2 underline-offset-2 hover:text-[#7D301A] ${focusRing}`}
-                >
-                  💬 {vendor.whatsapp_number}
-                </a>
-              </p>
+              {phone && <span className="inline-flex items-center gap-1 border-2 border-orange-500 bg-orange-100 px-3 py-1.5 text-xs font-black uppercase text-orange-800">📞 Phone Confirmed by Builder ✓</span>}
             </div>
-          )}
-
-          <div>
-            <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-              Operational Address
-            </span>
-            <p className="text-[#2C2624]/80 mt-0.5 font-medium">
-              {vendor.address || "Contact confirmed during direct RFQ"}
-            </p>
-          </div>
-
-          <div>
-            <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-              About This Business
-            </span>
-            <p className="text-[#2C2624]/80 mt-0.5 font-medium whitespace-pre-line">
-              {vendor.description || vendor.products_summary || "General construction supplies"}
-            </p>
-          </div>
-
-          {vendor.categories?.length > 0 && (
-            <div>
-              <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-                Mapped Categories
-              </span>
-              <div className="flex flex-wrap gap-2 mt-2">
-                {vendor.categories.map((c: any, i: number) => (
-                  <span
-                    key={i}
-                    className="text-xs font-bold text-[#2C2624] px-2.5 py-1 border-2 border-[#2C2624] bg-[#FEF7EC]"
-                  >
-                    {c.category} ({c.subcategory})
-                  </span>
-                ))}
+            <div className="flex items-center gap-4">
+              {vendor.logo_url ? <img src={vendor.logo_url} alt={`${vendor.name} logo`} className="h-16 w-16 object-contain border-2 border-[#2C2624] bg-white" /> : null}
+              <div>
+                <h1 className="text-3xl sm:text-4xl font-black uppercase tracking-tight text-[#2C2624]">{vendor.name}</h1>
+                <p className="text-base font-semibold text-[#2C2624]/75">{localityValue}</p>
               </div>
             </div>
-          )}
-
-          {(() => {
-            const materials = vendor.mapped_materials || vendor.material_mappings || [];
-            if (!Array.isArray(materials) || materials.length === 0) return null;
-            return (
-              <div>
-                <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-                  Mapped Materials ({materials.length})
-                </span>
-                <div className="flex flex-wrap gap-2 mt-2">
-                  {materials.slice(0, 12).map((m: any) => (
-                    <Link
-                      key={m.material_id}
-                      href={`/catalogue/${m.material_id}`}
-                      className={`text-xs font-bold text-[#2C2624] px-2.5 py-1 border-2 border-[#2C2624] bg-white shadow-[2px_2px_0px_#2C2624] hover:bg-[#FFE1C3] ${focusRing}`}
-                    >
-                      {m.material_name || m.name}
-                    </Link>
-                  ))}
-                </div>
-              </div>
-            );
-          })()}
-
-          {(() => {
-            const services = vendor.mapped_services || vendor.service_mappings || [];
-            if (!Array.isArray(services) || services.length === 0) return null;
-            return (
-              <div>
-                <span className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-                  Mapped Services & Rentals ({services.length})
-                </span>
-                <div className="flex flex-wrap gap-2 mt-2">
-                  {services.slice(0, 12).map((s: any) => (
-                    <Link
-                      key={s.service_id}
-                      href={`/services/${s.service_id}`}
-                      className={`text-xs font-bold text-[#2C2624] px-2.5 py-1 border-2 border-[#2C2624] bg-white shadow-[2px_2px_0px_#2C2624] hover:bg-[#FFE1C3] ${focusRing}`}
-                    >
-                      {s.service_name || s.name}
-                    </Link>
-                  ))}
-                </div>
-              </div>
-            );
-          })()}
-        </div>
-
-        <div className="pt-4 border-t-2 border-[#2C2624] flex justify-between items-center flex-wrap gap-3">
-          {!vendor.is_verified && (
-            <button
-              onClick={() => setClaimOpen(true)}
-              className={`border-2 border-[#2C2624] bg-[#FFE1C3] px-4 py-2.5 text-xs font-black uppercase text-[#2C2624] shadow-[3px_3px_0px_#2C2624] hover:bg-white ${focusRing}`}
-            >
-              Are you the owner? Claim Profile
+          </div>
+          {isBuilder && (
+            <button type="button" onClick={openFavModal} className={`inline-flex items-center gap-2 self-start border-2 border-[#2C2624] bg-white px-4 py-3 text-sm font-black uppercase shadow-[3px_3px_0px_#2C2624] hover:bg-[#FFE1C3] ${focusRing}`} aria-label="Add to favourites">
+              <span className="text-xl leading-none">{fav?.is_favourite ? "❤️" : "🤍"}</span>
+              <span>{fav?.is_favourite ? "Saved Favourite" : "Add to Favourites"}</span>
             </button>
           )}
-          <Link
-            href={`/post-requirement?vendor_id=${encodeURIComponent(vendor.id)}&vendor_name=${encodeURIComponent(vendor.name)}`}
-            className={`inline-flex items-center border-2 border-[#2C2624] bg-[#B94D24] px-6 py-2.5 text-xs font-black uppercase text-white shadow-[4px_4px_0px_#2C2624] transition hover:bg-[#7D301A] hover:shadow-[2px_2px_0px_#2C2624] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none ${focusRing}`}
-          >
-            Invite to Commercial RFQ
-          </Link>
         </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 text-base">
+          <div className="space-y-4">
+            <div>
+              <div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Public Business Phone</div>
+              <div className="mt-1 flex flex-wrap gap-3 items-center">
+                {telHref(vendor.phone) ? <a href={telHref(vendor.phone)} className={`font-mono text-lg font-black text-[#B94D24] underline ${focusRing}`}>📞 {vendor.phone}</a> : <span className="font-semibold text-[#2C2624]/70">{phoneValue}</span>}
+                {telHref(vendor.phone) && <a href={telHref(vendor.phone)} className={`border-2 border-[#2C2624] bg-[#2C2624] px-3 py-2 text-xs font-black uppercase text-white ${focusRing}`}>Call</a>}
+              </div>
+            </div>
+            <div><div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Address</div><p className="mt-1 font-medium text-[#2C2624] whitespace-pre-line">{addressValue}</p></div>
+            <div><div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Locality</div><p className="mt-1 font-medium text-[#2C2624]">{localityValue}</p></div>
+            <div><div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">PIN Code</div><p className="mt-1 font-medium text-[#2C2624]">{pincodeValue}</p></div>
+            <div><div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">WhatsApp</div><p className="mt-1 font-medium text-[#2C2624]">{vendor.whatsapp_number ? <a className="text-[#B94D24] underline" href={`https://wa.me/${String(vendor.whatsapp_number).replace(/[^0-9]/g,"")}`}>{vendor.whatsapp_number}</a> : "Not provided"}</p></div>
+          </div>
+          <div className="space-y-4">
+            <div><div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">About This Business</div><p className="mt-1 font-medium text-[#2C2624] whitespace-pre-line">{vendor.description || vendor.products_summary || "Not provided"}</p></div>
+            <div><div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Products / Materials</div><p className="mt-1 font-medium text-[#2C2624] whitespace-pre-line">{vendor.products_summary || "Not provided"}</p></div>
+            <div>
+              <div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Direct RFQ</div>
+              <Link href={`/post-requirement?vendor_id=${encodeURIComponent(vendor.id)}&vendor_name=${encodeURIComponent(vendor.name)}`} className={`mt-2 inline-flex border-2 border-[#B94D24] bg-[#B94D24] px-4 py-2 text-xs font-black uppercase text-white ${focusRing}`}>Send Direct RFQ</Link>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-4 border-t-2 border-[#2C2624]/20">
+          <div>
+            <div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Categories</div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {(vendor.categories || []).length > 0 ? vendor.categories.map((c: any, i: number) => <span key={i} className="border-2 border-[#2C2624] bg-[#FEF7EC] px-2.5 py-1 text-xs font-bold text-[#2C2624]">{c.category}{c.subcategory ? ` (${c.subcategory})` : ""}</span>) : <span className="text-sm font-medium text-[#2C2624]/70">Not provided</span>}
+            </div>
+          </div>
+          <div>
+            <div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Mapped Materials / Services</div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {((vendor.mapped_materials || vendor.material_mappings) || []).slice(0,20).map((m: any, i:number) => <span key={`m-${i}`} className="border border-[#2C2624] bg-white px-2 py-1 text-xs font-semibold">{m.material_name || m.name}</span>)}
+              {((vendor.mapped_services || vendor.service_mappings) || []).slice(0,12).map((s: any, i:number) => <span key={`s-${i}`} className="border border-[#2C2624] bg-[#F5F5F5] px-2 py-1 text-xs font-semibold">{s.service_name || s.name}</span>)}
+              {!((vendor.mapped_materials || vendor.material_mappings) || []).length && !((vendor.mapped_services || vendor.service_mappings) || []).length && <span className="text-sm font-medium text-[#2C2624]/70">Not provided</span>}
+            </div>
+          </div>
+        </div>
+
+        {isBuilder && fav?.is_favourite && (
+          <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-4 space-y-2">
+            <div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">My Private Notes / Reported Materials</div>
+            <div className="text-sm text-[#2C2624]"><span className="font-bold">Reported materials:</span> {(fav.reported_material_names || []).join(", ") || "Not provided"}</div>
+            <div className="text-sm text-[#2C2624] whitespace-pre-line"><span className="font-bold">Notes:</span> {fav.notes || "Not provided"}</div>
+            <button type="button" onClick={removeFavourite} className={`text-xs font-black uppercase text-red-700 underline ${focusRing}`}>Remove from favourites</button>
+          </div>
+        )}
       </div>
 
-      {claimOpen && (
-        <div className="fixed inset-0 bg-[#2C2624]/70 flex items-center justify-center p-4 z-50">
-          <div className="bg-[#FEF7EC] border-4 border-[#2C2624] shadow-[4px_4px_0px_#B94D24] max-w-md w-full p-6 space-y-4">
-            <h3 className="text-lg font-black uppercase tracking-tight text-[#2C2624]">
-              Claim Profile for {vendor.name}
-            </h3>
-            {claimedSuccess ? (
-              <div className="p-4 bg-[#FFE1C3] border-2 border-[#2C2624] text-[#2C2624] text-xs font-black uppercase text-center">
-                ✓ Claim submitted! Admin review in progress.
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-2xl border-4 border-[#2C2624] bg-[#FEF7EC] p-5 sm:p-6 shadow-[8px_8px_0px_#2C2624] max-h-[90vh] overflow-auto">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-black uppercase text-[#2C2624]">Add to Favourites</h2>
+                <p className="mt-1 text-sm text-[#2C2624]/80">Confirm this vendor after your call. Your notes stay private.</p>
               </div>
-            ) : !canClaimAuth ? (
-              <div className="space-y-3 text-xs font-semibold text-[#2C2624]/80">
-                <p>
-                  For account security, only signed-in supplier accounts can submit an ownership claim for{" "}
-                  <strong>{vendor.name}</strong>.
-                </p>
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setClaimOpen(false)}
-                    className={`border-2 border-[#2C2624] bg-white px-3 py-1.5 text-xs font-black uppercase hover:bg-[#FFE1C3] ${focusRing}`}
-                  >
-                    Cancel
-                  </button>
-                  <Link
-                    href={`/auth?role=vendor&next=${encodeURIComponent(`/vendors/${vendorId}`)}`}
-                    className={`border-2 border-[#2C2624] bg-[#B94D24] px-4 py-1.5 text-xs font-black uppercase text-white shadow-[2px_2px_0px_#2C2624] hover:bg-[#7D301A] ${focusRing}`}
-                  >
-                    Sign In / Register as Supplier →
-                  </Link>
+              <button type="button" onClick={() => setModalOpen(false)} className={`border-2 border-[#2C2624] bg-white px-2 py-1 text-xs font-black ${focusRing}`}>Close</button>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              <div className="border-2 border-[#2C2624] bg-white p-4">
+                <div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Vendor phone (actual current number)</div>
+                <div className="mt-1 font-mono text-lg font-black text-[#2C2624]">{vendor.phone || "Not provided"}</div>
+                <p className="mt-3 text-sm font-semibold text-[#2C2624]">Did you contact this vendor and confirm this phone number is valid?</p>
+                <div className="mt-2 flex gap-3">
+                  <label className="flex items-center gap-2 text-sm font-bold"><input type="radio" name="contacted" checked={contacted==="yes"} onChange={() => setContacted("yes")} /> Yes</label>
+                  <label className="flex items-center gap-2 text-sm font-bold"><input type="radio" name="contacted" checked={contacted==="no"} onChange={() => setContacted("no")} /> No</label>
+                </div>
+                <p className="mt-2 text-xs text-[#2C2624]/70">Only a “Yes” after contact confirms the phone badge. “No” will not mark the phone as confirmed.</p>
+              </div>
+
+              <div className="border-2 border-[#2C2624] bg-white p-4">
+                <div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Materials the vendor confirmed they sell</div>
+                <input value={materialQuery} onChange={(e) => setMaterialQuery(e.target.value)} placeholder="Search material catalogue (e.g. PVC pipe)" className={`mt-2 w-full border-2 border-[#2C2624] px-3 py-2 text-sm ${focusRing}`} />
+                {materialOptions.length > 0 && (
+                  <div className="mt-2 border-2 border-[#2C2624] bg-white max-h-40 overflow-auto">
+                    {materialOptions.map((m: any) => (
+                      <button key={m.id} type="button" onClick={() => toggleMaterial(m)} className="block w-full text-left px-3 py-2 text-sm hover:bg-[#FFE1C3] border-b border-[#2C2624]/10">{m.name}</button>
+                    ))}
+                  </div>
+                )}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {materials.map((m) => (
+                    <span key={m.id || m.name} className="inline-flex items-center gap-2 border border-[#2C2624] bg-[#FEF7EC] px-2 py-1 text-xs font-semibold">
+                      {m.name}
+                      <button type="button" onClick={() => setMaterials((prev)=>prev.filter(x=>!(x.id===m.id && x.name===m.name)))} className="font-black">×</button>
+                    </span>
+                  ))}
+                  {materials.length === 0 && <span className="text-xs text-[#2C2624]/60">No materials selected.</span>}
                 </div>
               </div>
-            ) : (
-              <form onSubmit={handleClaim} className="space-y-3">
-                <div>
-                  <label className="text-xs font-black uppercase tracking-wide text-[#2C2624]">
-                    Contact Person
-                  </label>
-                  <input
-                    required
-                    type="text"
-                    value={claimName}
-                    onChange={(e) => setClaimName(e.target.value)}
-                    className={`mt-1 w-full border-2 border-[#2C2624] bg-white px-3 py-2 text-sm text-[#2C2624] shadow-[2px_2px_0px_#2C2624] ${focusRing}`}
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-black uppercase tracking-wide text-[#2C2624]">
-                    Phone
-                  </label>
-                  <input
-                    required
-                    type="tel"
-                    value={claimPhone}
-                    onChange={(e) => setClaimPhone(e.target.value)}
-                    className={`mt-1 w-full border-2 border-[#2C2624] bg-white px-3 py-2 text-sm text-[#2C2624] shadow-[2px_2px_0px_#2C2624] ${focusRing}`}
-                  />
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    id="consentModal"
-                    checked={claimConsent}
-                    onChange={(e) => setClaimConsent(e.target.checked)}
-                    className="h-4 w-4 border-2 border-[#2C2624] accent-[#B94D24]"
-                  />
-                  <label htmlFor="consentModal" className="text-xs font-semibold text-[#2C2624]/75">
-                    I consent to receiving digital RFQ notifications on WhatsApp.
-                  </label>
-                </div>
-                <div className="flex justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setClaimOpen(false)}
-                    className={`border-2 border-[#2C2624] bg-white px-3 py-1.5 text-xs font-black uppercase hover:bg-[#FFE1C3] ${focusRing}`}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className={`border-2 border-[#2C2624] bg-[#B94D24] px-4 py-1.5 text-xs font-black uppercase text-white shadow-[3px_3px_0px_#2C2624] hover:bg-[#7D301A] ${focusRing}`}
-                  >
-                    Submit
-                  </button>
-                </div>
-              </form>
-            )}
+
+              <div className="border-2 border-[#2C2624] bg-white p-4">
+                <label className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Private notes (optional)</label>
+                <textarea value={notes} onChange={(e)=>setNotes(e.target.value)} rows={3} className={`mt-2 w-full border-2 border-[#2C2624] px-3 py-2 text-sm ${focusRing}`} placeholder="Private note for your team only" />
+              </div>
+
+              {err && <div className="text-sm font-semibold text-red-700">{err}</div>}
+              <div className="flex gap-3 justify-end">
+                <button type="button" onClick={() => setModalOpen(false)} className={`border-2 border-[#2C2624] bg-white px-4 py-2 text-xs font-black uppercase ${focusRing}`}>Cancel</button>
+                <button type="button" disabled={savingFav} onClick={saveFavourite} className={`border-2 border-[#2C2624] bg-[#B94D24] px-4 py-2 text-xs font-black uppercase text-white disabled:opacity-60 ${focusRing}`}>{savingFav ? "Saving..." : "Save Favourite"}</button>
+              </div>
+            </div>
           </div>
         </div>
       )}

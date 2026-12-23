@@ -19,6 +19,7 @@ from apps.api.src.modules.catalogue import router as catalogue_router
 from apps.api.src.modules.services import router as services_router
 from apps.api.src.modules.vendors import router as vendors_router
 from apps.api.src.modules.builders import router as builders_router
+from apps.api.src.modules.vendor_favourites import router as vendor_favourites_router
 from apps.api.src.modules.catalogue_workflow import (
     admin_workflow_router,
     vendor_workflow_router,
@@ -155,6 +156,7 @@ app.include_router(services_router, prefix=api_v1_prefix)
 app.include_router(vendor_workflow_router, prefix=api_v1_prefix)
 app.include_router(vendors_router, prefix=api_v1_prefix)
 app.include_router(builders_router, prefix=api_v1_prefix)
+app.include_router(vendor_favourites_router, prefix=api_v1_prefix + '/builder/favourites', tags=['vendor-favourites'])
 app.include_router(projects_router, prefix=api_v1_prefix)
 app.include_router(procurement_router, prefix=api_v1_prefix)
 app.include_router(amal_router, prefix=api_v1_prefix)

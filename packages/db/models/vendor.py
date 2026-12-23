@@ -88,6 +88,13 @@ class VendorVerification(Base, TimestampMixin):
     reviewed_at = Column(DateTime, nullable=True)
     reviewer_notes = Column(Text, nullable=True)
     rejection_reason = Column(Text, nullable=True)
+    # Additive self-verification evidence (0047)
+    business_name = Column(String, nullable=True)
+    business_address = Column(String, nullable=True)
+    gstin = Column(String, nullable=True)
+    evidence_json = Column(Text, nullable=True)
+    source = Column(String, nullable=True)  # admin|vendor_self|system
+    auto_verified = Column(Boolean, default=False, nullable=False)
 
     vendor = relationship("Vendor", back_populates="verifications")
 

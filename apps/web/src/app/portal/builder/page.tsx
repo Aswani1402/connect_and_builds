@@ -888,6 +888,12 @@ export default function BuilderPortalPage() {
               ⚙️ API &amp; Webhooks
             </Link>
             <Link
+              href="/portal/builder/favourites"
+              className="px-3 py-1.5 text-xs font-black uppercase border-2 border-[#2C2624] bg-white text-[#2C2624] hover:bg-[#FFE1C3] transition"
+            >
+              Favourites
+            </Link>
+            <Link
               href="/portal/builder/profile"
               className="px-3 py-1.5 text-xs font-black uppercase border-2 border-[#2C2624] bg-white text-[#2C2624] hover:bg-[#B94D24] hover:text-white transition"
             >

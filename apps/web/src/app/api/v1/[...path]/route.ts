@@ -577,9 +577,30 @@ async function listVendors(req: NextRequest) {
   }
   const listParams = [...params, limit, (page - 1) * limit];
   const rows = await sql<any>(
-    `select v.* from vendors v ${whereSql} order by v.is_verified desc, v.id asc limit $${listParams.length - 1} offset $${listParams.length}`,
+    `select v.*,
+            exists (
+              select 1
+              from vendor_phone_confirmations vpc
+              where vpc.vendor_id = v.id
+                and vpc.status = 'confirmed'
+                and vpc.invalidated_at is null
+                and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10) <> ''
+                and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10)
+                    = right(regexp_replace(coalesce(v.phone,''), '\D','','g'),10)
+            ) as phone_confirmed_by_builder
+     from vendors v ${whereSql}
+     order by v.is_verified desc, phone_confirmed_by_builder desc, v.id asc
+     limit $${listParams.length - 1} offset $${listParams.length}`,
     listParams
-  );
+  ).catch(async (err: any) => {
+    // Backward-compatible fallback if migration 0047 not applied yet.
+    const msg = String(err?.message || err || "");
+    if (!/vendor_phone_confirmations|phone_confirmed_by_builder/i.test(msg)) throw err;
+    return sql<any>(
+      `select v.* from vendors v ${whereSql} order by v.is_verified desc, v.id asc limit $${listParams.length - 1} offset $${listParams.length}`,
+      listParams
+    );
+  });
 
   const total = num(totalRow?.total);
   return json({
@@ -707,9 +728,209 @@ async function listMyVendorQuotes(user: SessionUser) {
   );
 }
 
+
+function normalizePhone10(raw: unknown): string {
+  return String(raw ?? "").replace(/[^0-9]/g, "").slice(-10);
+}
+
+
+async function getBuilderFavouriteForVendor(user: SessionUser, vendorId: string) {
+  try {
+    const r = await sqlOne<any>(
+      `select * from builder_vendor_favourites where org_id=$1 and builder_user_id=$2 and vendor_id=$3`,
+      [user.org_id, user.id, vendorId]
+    );
+    if (!r) return json({ favourite: null });
+    return json({ favourite: {
+      id: r.id, vendor_id: r.vendor_id, is_favourite: Boolean(r.is_favourite),
+      phone_confirmed_status: r.phone_confirmed_status || 'unconfirmed',
+      confirmed_phone: r.confirmed_phone || null,
+      phone_confirmed_at: iso(r.phone_confirmed_at),
+      reported_material_ids: safeJsonArray(r.reported_material_ids_json),
+      reported_material_names: safeJsonArray(r.reported_material_names_json),
+      notes: r.notes || '',
+    }});
+  } catch {
+    return json({ favourite: null });
+  }
+}
+
+async function listBuilderFavourites(user: SessionUser) {
+  try {
+    const rows = await sql<any>(
+      `select f.*, v.name as vendor_name, v.phone as vendor_phone, v.town as vendor_town, v.pincode as vendor_pincode,
+              v.address as vendor_address, v.products_summary as vendor_products_summary, v.is_verified as vendor_is_verified,
+              exists (
+                select 1 from vendor_phone_confirmations vpc
+                where vpc.vendor_id = v.id and vpc.status='confirmed' and vpc.invalidated_at is null
+                  and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10) <> ''
+                  and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10) = right(regexp_replace(coalesce(v.phone,''), '\D','','g'),10)
+              ) as phone_confirmed_by_builder
+       from builder_vendor_favourites f
+       join vendors v on v.id = f.vendor_id
+       where f.org_id = $1 and f.builder_user_id = $2 and f.is_favourite = true
+       order by f.updated_at desc`,
+      [user.org_id, user.id]
+    );
+    return json({ items: rows.map((r: any) => ({
+      id: r.id,
+      vendor_id: r.vendor_id,
+      vendor_name: r.vendor_name,
+      vendor_phone: r.vendor_phone,
+      vendor_town: r.vendor_town,
+      vendor_pincode: r.vendor_pincode,
+      vendor_address: r.vendor_address,
+      vendor_products_summary: r.vendor_products_summary,
+      vendor_is_verified: Boolean(r.vendor_is_verified),
+      business_verified: Boolean(r.vendor_is_verified),
+      phone_confirmed_by_builder: Boolean(r.phone_confirmed_by_builder),
+      phone_confirmed_status: r.phone_confirmed_status || 'unconfirmed',
+      confirmed_phone: r.confirmed_phone || null,
+      phone_confirmed_at: iso(r.phone_confirmed_at),
+      reported_material_ids: safeJsonArray(r.reported_material_ids_json),
+      reported_material_names: safeJsonArray(r.reported_material_names_json),
+      notes: r.notes || '',
+      created_at: iso(r.created_at),
+      updated_at: iso(r.updated_at),
+    })) });
+  } catch (err: any) {
+    const msg = String(err?.message || err || '');
+    if (/builder_vendor_favourites|vendor_phone_confirmations/.test(msg)) return json({ items: [], warning: 'Favourites not initialized yet.' });
+    throw err;
+  }
+}
+
+function safeJsonArray(raw: any): any[] {
+  if (!raw) return [];
+  try { const v = JSON.parse(String(raw)); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+
+async function upsertBuilderFavourite(user: SessionUser, body: any) {
+  const vendorId = String(body?.vendor_id || '').trim();
+  if (!vendorId) fail(400, 'vendor_id is required');
+  const vendor = await sqlOne<any>(`select id, phone, name from vendors where id = $1`, [vendorId]);
+  if (!vendor) fail(404, 'Vendor not found');
+
+  const confirmPhone = body?.confirm_phone === true;
+  const phoneValid = body?.phone_valid === true; // explicit yes
+  const phoneInvalid = body?.phone_valid === false && body?.phone_confirmation_submitted === true;
+  const currentPhone = String(vendor.phone || '');
+  const currentNorm = normalizePhone10(currentPhone);
+  const materialIds = Array.isArray(body?.reported_material_ids) ? body.reported_material_ids.map((x:any)=>String(x)).filter(Boolean).slice(0,100) : [];
+  const materialNames = Array.isArray(body?.reported_material_names) ? body.reported_material_names.map((x:any)=>String(x).trim()).filter(Boolean).slice(0,100) : [];
+  const notes = body?.notes ? String(body.notes).slice(0,2000) : null;
+  const now = new Date().toISOString();
+  const favId = newId('bvf');
+
+  let phoneConfirmedStatus = 'unconfirmed';
+  let confirmedPhone: string | null = null;
+  let confirmedPhoneNorm: string | null = null;
+  let phoneConfirmedAt: string | null = null;
+
+  if (confirmPhone && phoneValid) {
+    if (!currentNorm) fail(400, 'Vendor has no phone number to confirm.');
+    phoneConfirmedStatus = 'confirmed';
+    confirmedPhone = currentPhone;
+    confirmedPhoneNorm = currentNorm;
+    phoneConfirmedAt = now;
+  } else if (confirmPhone && phoneInvalid) {
+    phoneConfirmedStatus = 'invalid';
+    confirmedPhone = currentPhone;
+    confirmedPhoneNorm = currentNorm || null;
+  }
+
+  await sql(
+    `insert into builder_vendor_favourites (
+      id, org_id, builder_user_id, vendor_id, is_favourite, phone_confirmed_status,
+      confirmed_phone, confirmed_phone_normalized, phone_confirmed_at,
+      reported_material_ids_json, reported_material_names_json, notes, created_at, updated_at
+    ) values ($1,$2,$3,$4,true,$5,$6,$7,$8::timestamptz,$9,$10,$11,now(),now())
+    on conflict (org_id, builder_user_id, vendor_id) do update set
+      is_favourite = true,
+      phone_confirmed_status = case when excluded.phone_confirmed_status = 'unconfirmed' then builder_vendor_favourites.phone_confirmed_status else excluded.phone_confirmed_status end,
+      confirmed_phone = case when excluded.confirmed_phone is null then builder_vendor_favourites.confirmed_phone else excluded.confirmed_phone end,
+      confirmed_phone_normalized = case when excluded.confirmed_phone_normalized is null then builder_vendor_favourites.confirmed_phone_normalized else excluded.confirmed_phone_normalized end,
+      phone_confirmed_at = case when excluded.phone_confirmed_at is null then builder_vendor_favourites.phone_confirmed_at else excluded.phone_confirmed_at end,
+      reported_material_ids_json = excluded.reported_material_ids_json,
+      reported_material_names_json = excluded.reported_material_names_json,
+      notes = excluded.notes,
+      updated_at = now()`,
+    [favId, user.org_id, user.id, vendorId, phoneConfirmedStatus, confirmedPhone, confirmedPhoneNorm, phoneConfirmedAt,
+     JSON.stringify(materialIds), JSON.stringify(materialNames), notes]
+  );
+
+  // Record confirmation event (only when user explicitly confirmed/invalidated after call)
+  if (confirmPhone && (phoneValid || phoneInvalid) && currentNorm) {
+    const confId = newId('vpc');
+    const status = phoneValid ? 'confirmed' : 'invalid';
+    await sql(
+      `insert into vendor_phone_confirmations (
+        id, vendor_id, builder_user_id, org_id, phone_number, phone_normalized, status, confirmed_after_call,
+        materials_confirmed_json, notes, invalidated_at, invalidation_reason, created_at, updated_at
+      ) values ($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10,$11,now(),now())
+      on conflict (builder_user_id, vendor_id, phone_normalized) where status = 'confirmed'
+      do update set status = excluded.status, materials_confirmed_json = excluded.materials_confirmed_json, notes = excluded.notes,
+                    invalidated_at = excluded.invalidated_at, invalidation_reason = excluded.invalidation_reason, updated_at = now()`,
+      [confId, vendorId, user.id, user.org_id, currentPhone, currentNorm, status,
+       JSON.stringify(materialNames.map((n:string)=>({name:n}))), notes,
+       phoneInvalid ? now : null, phoneInvalid ? 'reported_invalid_by_builder' : null]
+    ).catch(async () => {
+      // fallback without partial unique index conflict syntax issues on some drivers
+      await sql(
+        `insert into vendor_phone_confirmations (
+          id, vendor_id, builder_user_id, org_id, phone_number, phone_normalized, status, confirmed_after_call,
+          materials_confirmed_json, notes, invalidated_at, invalidation_reason, created_at, updated_at
+        ) values ($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10,$11,now(),now())`,
+        [confId, vendorId, user.id, user.org_id, currentPhone, currentNorm, status,
+         JSON.stringify(materialNames.map((n:string)=>({name:n}))), notes,
+         phoneInvalid ? now : null, phoneInvalid ? 'reported_invalid_by_builder' : null]
+      );
+    });
+  }
+
+  return json({ ok: true, vendor_id: vendorId, phone_confirmed_status: phoneConfirmedStatus });
+}
+
+async function deleteBuilderFavourite(user: SessionUser, vendorId: string) {
+  await sql(
+    `update builder_vendor_favourites set is_favourite=false, updated_at=now()
+     where org_id=$1 and builder_user_id=$2 and vendor_id=$3`,
+    [user.org_id, user.id, vendorId]
+  ).catch(() => null);
+  return json({ ok: true });
+}
+
+async function getVendorPhoneConfirmationState(vendorId: string, vendorPhone: unknown) {
+  try {
+    const row = await sqlOne<any>(
+      `select exists (
+         select 1 from vendor_phone_confirmations vpc
+         where vpc.vendor_id = $1
+           and vpc.status = 'confirmed'
+           and vpc.invalidated_at is null
+           and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10) <> ''
+           and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10)
+               = right(regexp_replace(coalesce($2::text,''), '\D','','g'),10)
+       ) as phone_confirmed_by_builder,
+       (select max(created_at) from vendor_phone_confirmations vpc
+         where vpc.vendor_id = $1 and vpc.status = 'confirmed' and vpc.invalidated_at is null
+           and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10)
+               = right(regexp_replace(coalesce($2::text,''), '\D','','g'),10)
+       ) as phone_confirmed_at`,
+      [vendorId, String(vendorPhone || "")]
+    );
+    return { phone_confirmed_by_builder: Boolean(row?.phone_confirmed_by_builder), phone_confirmed_at: row?.phone_confirmed_at || null };
+  } catch {
+    return { phone_confirmed_by_builder: false, phone_confirmed_at: null };
+  }
+}
+
 async function getVendor(id: string, opts?: { internal?: boolean }) {
   const v = await sqlOne<any>(`select * from vendors where id = $1`, [id]);
   if (!v) fail(404, "Vendor not found");
+  const phoneConfirm = await getVendorPhoneConfirmationState(v.id, v.phone);
+  (v as any).phone_confirmed_by_builder = phoneConfirm.phone_confirmed_by_builder;
+  (v as any).phone_confirmed_at = phoneConfirm.phone_confirmed_at;
   const [cats, matMappings, svcMappings] = await Promise.all([
     sql<any>(`select category_name, subcategory_name from vendor_categories where vendor_id = $1`, [id]),
     sql<any>(
@@ -939,6 +1160,22 @@ async function updateVendor(user: SessionUser, id: string, body: any) {
     `update vendors set ${sets.join(", ")} where id = $${params.length} returning *`,
     params
   );
+
+  if (phoneChanged) {
+    // Phone number changed: invalidate builder phone confirmations for old number.
+    await sql(
+      `update vendor_phone_confirmations
+          set status = 'reported_incorrect', invalidated_at = now(), invalidation_reason = 'vendor_phone_changed', updated_at = now()
+        where vendor_id = $1 and status = 'confirmed' and invalidated_at is null`,
+      [id]
+    ).catch(() => {});
+    await sql(
+      `update builder_vendor_favourites
+          set phone_confirmed_status = 'invalid', updated_at = now()
+        where vendor_id = $1 and phone_confirmed_status = 'confirmed'`,
+      [id]
+    ).catch(() => {});
+  }
 
   await audit("VENDOR_PROFILE_UPDATED", "vendor", id, {
     orgId: user.org_id,
@@ -10001,6 +10238,21 @@ async function dispatch(req: NextRequest, path: string[]) {
       const user = await requireUser(req);
       return submitVendorVerification(user, p1, await req.json().catch(() => ({})));
     }
+    if (p1 && p2 === "favourite" && method === "GET") {
+      const user = await requireUser(req);
+      requireBuilder(user);
+      return getBuilderFavouriteForVendor(user, p1);
+    }
+    if (p1 && p2 === "favourite" && (method === "POST" || method === "PUT" || method === "PATCH")) {
+      const user = await requireUser(req);
+      requireBuilder(user);
+      return upsertBuilderFavourite(user, { ...(await req.json().catch(() => ({}))), vendor_id: p1 });
+    }
+    if (p1 && p2 === "favourite" && method === "DELETE") {
+      const user = await requireUser(req);
+      requireBuilder(user);
+      return deleteBuilderFavourite(user, p1);
+    }
   }
 
   if (p0 === "catalogue") {
@@ -10059,6 +10311,27 @@ async function dispatch(req: NextRequest, path: string[]) {
         return updateProject(user, p1, await req.json().catch(() => ({})));
       }
     }
+  }
+
+  if (p0 === "builder" && p1 === "favourites" && !p2 && method === "GET") {
+    const user = await requireUser(req);
+    requireBuilder(user);
+    return listBuilderFavourites(user);
+  }
+  if (p0 === "builder" && p1 === "favourites" && !p2 && method === "POST") {
+    const user = await requireUser(req);
+    requireBuilder(user);
+    return upsertBuilderFavourite(user, await req.json().catch(() => ({})));
+  }
+  if (p0 === "builder" && p1 === "favourites" && p2 && !p3 && (method === "PATCH" || method === "PUT")) {
+    const user = await requireUser(req);
+    requireBuilder(user);
+    return upsertBuilderFavourite(user, { ...(await req.json().catch(() => ({}))), vendor_id: p2 });
+  }
+  if (p0 === "builder" && p1 === "favourites" && p2 && !p3 && method === "DELETE") {
+    const user = await requireUser(req);
+    requireBuilder(user);
+    return deleteBuilderFavourite(user, p2);
   }
 
   if (p0 === "procurement") {

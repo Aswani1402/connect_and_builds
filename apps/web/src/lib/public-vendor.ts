@@ -17,8 +17,21 @@ export function isPublicVendorRow(row: any): boolean {
   return Boolean(row?.is_active) && Boolean(row?.is_public_directory);
 }
 
+function normalizePhone(raw: unknown): string {
+  return String(raw ?? "").replace(/[^0-9]/g, "").slice(-10);
+}
+
+function hasPhoneConfirmedBadge(row: any): boolean {
+  if (typeof row.phone_confirmed_by_builder === "boolean") return row.phone_confirmed_by_builder;
+  const current = normalizePhone(row.phone);
+  const confirmed = normalizePhone(row.confirmed_phone_normalized || row.confirmed_phone);
+  return Boolean(row.phone_confirmed_at && current && confirmed && current === confirmed && String(row.phone_confirmed_status || "") === "confirmed");
+}
+
 /** Fields allowed on a public vendor card (directory listing / detail header). */
 export function serializePublicVendor(row: any) {
+  const businessVerified = Boolean(row.is_verified) || String(row.verification_status || "") === "verified";
+  const phoneConfirmed = hasPhoneConfirmedBadge(row);
   return {
     id: row.id,
     name: row.name,
@@ -31,7 +44,10 @@ export function serializePublicVendor(row: any) {
     description: row.description ?? null,
     logo_url: row.logo_url ?? null,
     whatsapp_number: row.whatsapp_number ?? null,
-    is_verified: Boolean(row.is_verified),
+    is_verified: businessVerified,
+    business_verified: businessVerified,
+    phone_confirmed_by_builder: phoneConfirmed,
+    phone_confirmed_at: row.phone_confirmed_at || null,
     phone: maskVendorPhone(row.phone),
   };
 }

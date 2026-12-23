@@ -67,6 +67,28 @@ export default function VendorsDirectoryPage() {
   const [claimPhone, setClaimPhone] = useState<string>("");
   const [claimConsent, setClaimConsent] = useState<boolean>(false);
   const [claimSuccess, setClaimSuccess] = useState<boolean>(false);
+  const [authToken, setAuthToken] = useState<string>("");
+  const [isBuilder, setIsBuilder] = useState<boolean>(false);
+  const [favByVendor, setFavByVendor] = useState<Record<string, any>>({});
+  useEffect(() => {
+    try {
+      const tok = localStorage.getItem("nb_token") || "";
+      const usr = localStorage.getItem("nb_user");
+      const u = usr ? JSON.parse(usr) : null;
+      setAuthToken(tok);
+      setIsBuilder(Boolean(tok && u && (u.org_type === "builder" || u.role === "builder" || u.role === "buyer")));
+    } catch { setAuthToken(""); setIsBuilder(false); }
+  }, []);
+  useEffect(() => {
+    if (!authToken || !isBuilder) return;
+    fetchApi<any>("/builder/favourites", { headers: { Authorization: `Bearer ${authToken}` } })
+      .then((r) => { const map: Record<string, any> = {}; for (const it of (r?.items || [])) map[it.vendor_id] = it; setFavByVendor(map); })
+      .catch(() => {});
+  }, [authToken, isBuilder]);
+  const saveQuickFavourite = async (v: any) => {
+    if (!authToken) { alert("Please sign in as a builder to save favourites."); return; }
+    window.location.href = `/vendors/${v.id}?fav=1`;
+  };
 
   // Material / service quick-pick search boxes
   const [materialQuery, setMaterialQuery] = useState<string>("");
@@ -470,73 +492,47 @@ export default function VendorsDirectoryPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
-          {vendors.map((v) => (
-            <div
-              key={v.id}
-              className="flex flex-col justify-between space-y-4 border-2 border-[#2C2624] bg-white p-5 shadow-[3px_3px_0px_#2C2624] transition hover:-translate-y-0.5 hover:shadow-[4px_4px_0px_#2C2624]"
-            >
-              <div className="space-y-2.5">
+          {vendors.map((v: any) => {
+            const business = Boolean((v as any).business_verified ?? v.is_verified);
+            const phoneConfirmed = Boolean((v as any).phone_confirmed_by_builder);
+            const tone = business ? "bg-[#F2FAF2] border-[#2E7D32]" : phoneConfirmed ? "bg-[#FFF4E8] border-[#D97706]" : "bg-white border-[#2C2624]";
+            const fav = favByVendor[v.id];
+            return (
+            <div key={v.id} role="link" tabIndex={0}
+              onClick={() => { window.location.href = `/vendors/${v.id}`; }}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); window.location.href = `/vendors/${v.id}`; } }}
+              className={`flex cursor-pointer flex-col justify-between space-y-4 border-2 ${tone} p-5 shadow-[3px_3px_0px_#2C2624] transition hover:-translate-y-0.5 hover:shadow-[5px_5px_0px_#2C2624]`}>
+              <div className="space-y-3">
                 <div className="flex justify-between items-start gap-2">
-                  <a
-                    href={`/vendors/${v.id}`}
-                    className="text-base font-black text-[#2C2624] hover:text-[#B94D24] hover:underline"
-                  >
-                    {v.name}
-                  </a>
-                  {v.is_verified ? (
-                    <span className="text-[10px] font-black px-2 py-0.5 border-2 border-[#2C2624] bg-[#FFE1C3] text-[#2C2624] whitespace-nowrap">
-                      ✓ VERIFIED
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-black px-2 py-0.5 border-2 border-[#2C2624] bg-[#2C2624] text-white whitespace-nowrap">
-                      DIRECTORY
-                    </span>
+                  <div>
+                    <div className="text-lg font-black text-[#2C2624] hover:text-[#B94D24]">{v.name}</div>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {business ? <span className="text-[10px] font-black px-2 py-0.5 border border-green-700 bg-green-100 text-green-800 whitespace-nowrap">??? Business Verified ?</span> : <span className="text-[10px] font-black px-2 py-0.5 border border-[#2C2624] bg-white text-[#2C2624] whitespace-nowrap">? Unverified</span>}
+                      {phoneConfirmed && <span className="text-[10px] font-black px-2 py-0.5 border border-orange-500 bg-orange-100 text-orange-800 whitespace-nowrap">?? Phone Confirmed ?</span>}
+                    </div>
+                  </div>
+                  {isBuilder && (
+                    <button type="button" aria-label="Save favourite" onClick={(e) => { e.stopPropagation(); saveQuickFavourite(v); }} className={`shrink-0 border-2 border-[#2C2624] bg-white px-2 py-1 text-lg leading-none shadow-[2px_2px_0px_#2C2624] ${focusRing}`}>{fav?.is_favourite ? "??" : "??"}</button>
                   )}
                 </div>
-
-                <div className="text-xs font-bold text-[#2C2624] flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1 border border-[#2C2624] bg-[#FEF7EC] px-1.5 py-0.5">
-                    <span aria-hidden="true">📍</span>
-                    {v.town}
-                  </span>
-                  <span>•</span>
-                  <span className="font-mono">PIN {v.pincode}</span>
+                <div className="text-sm font-bold text-[#2C2624] flex items-center gap-2 flex-wrap">
+                  <span className="inline-flex items-center gap-1 border border-[#2C2624] bg-[#FEF7EC] px-2 py-1"><span aria-hidden="true">??</span>{v.town || "Not provided"}</span>
+                  <span className="font-mono">PIN {v.pincode || "N/A"}</span>
                 </div>
-
-                <p className="text-xs font-medium text-[#2C2624]/75 line-clamp-2">
-                  {v.products_summary || "Building materials supplier"}
-                </p>
-
-                <div className="text-xs font-mono text-[#2C2624]/60 border-t-2 border-[#2C2624] pt-2">
-                  {v.phone ? (
-                    <a
-                      href={`tel:${String(v.phone).replace(/[^0-9+]/g, "")}`}
-                      className={`font-black text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}
-                    >
-                      📞 {v.phone}
-                    </a>
-                  ) : (
-                    "📞 —"
-                  )}
+                <p className="text-sm font-medium text-[#2C2624]/80 line-clamp-3">{v.products_summary || v.description || "Building materials supplier"}</p>
+                <div className="text-sm font-mono text-[#2C2624]/70 border-t-2 border-[#2C2624]/20 pt-2">
+                  {v.phone ? (<a href={`tel:${String(v.phone).replace(/[^0-9+]/g, "")}`} onClick={(e)=>e.stopPropagation()} className={`font-black text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}>?? {v.phone}</a>) : ("?? Not provided")}
                 </div>
               </div>
-
-              <div className="pt-2 border-t-2 border-[#2C2624] flex justify-between items-center gap-2">
-                <button
-                  onClick={() => setClaimVendorId(v.id)}
-                  className={`text-[11px] font-black uppercase tracking-wide text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}
-                >
-                  Claim Profile →
-                </button>
-                <a
-                  href={`/post-requirement?vendor_id=${encodeURIComponent(v.id)}&vendor_name=${encodeURIComponent(v.name)}`}
-                  className={`inline-flex items-center border-2 border-[#2C2624] bg-[#B94D24] px-3 py-2 text-[11px] font-black uppercase tracking-wide text-white shadow-[3px_3px_0px_#2C2624] transition hover:bg-[#7D301A] hover:shadow-[1px_1px_0px_#2C2624] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none ${focusRing}`}
-                >
-                  Direct RFQ
-                </a>
+              <div className="pt-2 border-t-2 border-[#2C2624]/20 flex flex-wrap justify-between items-center gap-2">
+                <button onClick={(e) => { e.stopPropagation(); setClaimVendorId(v.id); }} className={`text-[11px] font-black uppercase tracking-wide text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}>Claim Profile ?</button>
+                <div className="flex gap-2">
+                  {v.phone && <a href={`tel:${String(v.phone).replace(/[^0-9+]/g, "")}`} onClick={(e)=>e.stopPropagation()} className={`inline-flex items-center border-2 border-[#2C2624] bg-white px-3 py-2 text-[11px] font-black uppercase text-[#2C2624] ${focusRing}`}>Call</a>}
+                  <a href={`/post-requirement?vendor_id=${encodeURIComponent(v.id)}&vendor_name=${encodeURIComponent(v.name)}`} onClick={(e)=>e.stopPropagation()} className={`inline-flex items-center border-2 border-[#2C2624] bg-[#B94D24] px-3 py-2 text-[11px] font-black uppercase tracking-wide text-white shadow-[3px_3px_0px_#2C2624] transition hover:bg-[#7D301A] ${focusRing}`}>Direct RFQ</a>
+                </div>
               </div>
             </div>
-          ))}
+          ); })}
         </div>
       )}
 
