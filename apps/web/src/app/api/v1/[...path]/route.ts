@@ -768,7 +768,7 @@ async function listBuilderFavourites(user: SessionUser) {
               ) as phone_confirmed_by_builder
        from builder_vendor_favourites f
        join vendors v on v.id = f.vendor_id
-       where f.org_id = $1 and f.builder_user_id = $2 and f.is_favourite = true
+       where f.org_id = $1 and f.builder_user_id = $2 and f.is_favourite = true and v.is_active = true and v.is_public_directory = true
        order by f.updated_at desc`,
       [user.org_id, user.id]
     );
@@ -808,8 +808,9 @@ function safeJsonArray(raw: any): any[] {
 async function upsertBuilderFavourite(user: SessionUser, body: any) {
   const vendorId = String(body?.vendor_id || '').trim();
   if (!vendorId) fail(400, 'vendor_id is required');
-  const vendor = await sqlOne<any>(`select id, phone, name from vendors where id = $1`, [vendorId]);
+  const vendor = await sqlOne<any>(`select id, phone, name, is_active, is_public_directory from vendors where id = $1`, [vendorId]);
   if (!vendor) fail(404, 'Vendor not found');
+  if (!vendor.is_active || !vendor.is_public_directory) fail(400, 'Vendor is not available for favourites.');
 
   const confirmPhone = body?.confirm_phone === true;
   const phoneValid = body?.phone_valid === true; // explicit yes
@@ -863,29 +864,50 @@ async function upsertBuilderFavourite(user: SessionUser, body: any) {
   if (confirmPhone && (phoneValid || phoneInvalid) && currentNorm) {
     const confId = newId('vpc');
     const status = phoneValid ? 'confirmed' : 'invalid';
-    await sql(
-      `insert into vendor_phone_confirmations (
-        id, vendor_id, builder_user_id, org_id, phone_number, phone_normalized, status, confirmed_after_call,
-        materials_confirmed_json, notes, invalidated_at, invalidation_reason, created_at, updated_at
-      ) values ($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10,$11,now(),now())
-      on conflict (builder_user_id, vendor_id, phone_normalized) where status = 'confirmed'
-      do update set status = excluded.status, materials_confirmed_json = excluded.materials_confirmed_json, notes = excluded.notes,
-                    invalidated_at = excluded.invalidated_at, invalidation_reason = excluded.invalidation_reason, updated_at = now()`,
-      [confId, vendorId, user.id, user.org_id, currentPhone, currentNorm, status,
-       JSON.stringify(materialNames.map((n:string)=>({name:n}))), notes,
-       phoneInvalid ? now : null, phoneInvalid ? 'reported_invalid_by_builder' : null]
-    ).catch(async () => {
-      // fallback without partial unique index conflict syntax issues on some drivers
-      await sql(
-        `insert into vendor_phone_confirmations (
-          id, vendor_id, builder_user_id, org_id, phone_number, phone_normalized, status, confirmed_after_call,
-          materials_confirmed_json, notes, invalidated_at, invalidation_reason, created_at, updated_at
-        ) values ($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10,$11,now(),now())`,
-        [confId, vendorId, user.id, user.org_id, currentPhone, currentNorm, status,
-         JSON.stringify(materialNames.map((n:string)=>({name:n}))), notes,
-         phoneInvalid ? now : null, phoneInvalid ? 'reported_invalid_by_builder' : null]
-      );
-    });
+    // Transactionally invalidate prior confirmed row for same builder/vendor/current number before writing new state.
+    await sql(`begin`).catch(()=>{});
+    try {
+      if (phoneInvalid) {
+        await sql(
+          `update vendor_phone_confirmations
+              set status='invalid', invalidated_at=now(), invalidation_reason='reported_invalid_by_builder',
+                  materials_confirmed_json=$4, notes=$5, updated_at=now()
+            where builder_user_id=$1 and vendor_id=$2 and phone_normalized=$3 and status='confirmed'`,
+          [user.id, vendorId, currentNorm, JSON.stringify(materialNames.map((n:string)=>({name:n}))), notes]
+        );
+        // ensure an invalid record exists even if no prior confirmed row
+        const exists = await sqlOne<any>(
+          `select id from vendor_phone_confirmations where builder_user_id=$1 and vendor_id=$2 and phone_normalized=$3 and status='invalid' order by created_at desc limit 1`,
+          [user.id, vendorId, currentNorm]
+        );
+        if (!exists) {
+          await sql(
+            `insert into vendor_phone_confirmations (
+              id, vendor_id, builder_user_id, org_id, phone_number, phone_normalized, status, confirmed_after_call,
+              materials_confirmed_json, notes, invalidated_at, invalidation_reason, created_at, updated_at
+            ) values ($1,$2,$3,$4,$5,$6,'invalid',true,$7,$8,now(),'reported_invalid_by_builder',now(),now())`,
+            [confId, vendorId, user.id, user.org_id, currentPhone, currentNorm,
+             JSON.stringify(materialNames.map((n:string)=>({name:n}))), notes]
+          );
+        }
+      } else {
+        await sql(
+          `insert into vendor_phone_confirmations (
+            id, vendor_id, builder_user_id, org_id, phone_number, phone_normalized, status, confirmed_after_call,
+            materials_confirmed_json, notes, invalidated_at, invalidation_reason, created_at, updated_at
+          ) values ($1,$2,$3,$4,$5,$6,'confirmed',true,$7,$8,null,null,now(),now())
+          on conflict (builder_user_id, vendor_id, phone_normalized) where status = 'confirmed'
+          do update set status='confirmed', materials_confirmed_json=excluded.materials_confirmed_json, notes=excluded.notes,
+                        invalidated_at=null, invalidation_reason=null, updated_at=now()`,
+          [confId, vendorId, user.id, user.org_id, currentPhone, currentNorm,
+           JSON.stringify(materialNames.map((n:string)=>({name:n}))), notes]
+        );
+      }
+      await sql(`commit`).catch(()=>{});
+    } catch (e) {
+      await sql(`rollback`).catch(()=>{});
+      throw e;
+    }
   }
 
   return json({ ok: true, vendor_id: vendorId, phone_confirmed_status: phoneConfirmedStatus });

@@ -194,15 +194,27 @@ export default function RequirementFormView({
   const [matchLoading, setMatchLoading] = useState(false);
   const [matchNotice, setMatchNotice] = useState<string | null>(null);
 
+  const prevModeRef = React.useRef<RecipientMode>(recipientMode);
   useEffect(() => {
     if (isView) return;
+    if (prevModeRef.current !== recipientMode) {
+      // clear stale recipients when switching modes
+      setSelectedVendors([]);
+      setFavNotice(null);
+      setMatchNotice(null);
+      prevModeRef.current = recipientMode;
+    }
     if (recipientMode === "all") {
       setEligibilityMode("all_eligible");
-      fetchApi<any>("/vendors?limit=1&page=1").then((r) => setAllVendorsCount(Number(r?.total || 0))).catch(() => setAllVendorsCount(null));
+      const params = new URLSearchParams({ limit: "1", page: "1" });
+      if (eligibilityLocation.trim()) params.set("town", eligibilityLocation.trim());
+      fetchApi<any>(`/vendors?${params.toString()}`).then((r) => setAllVendorsCount(Number(r?.total || 0))).catch(() => setAllVendorsCount(null));
     } else {
       setEligibilityMode("invite_only");
     }
-  }, [recipientMode, isView]);
+  }, [recipientMode, isView, eligibilityLocation]);
+
+  useEffect(() => { setAllVendorsConfirmed(false); }, [recipientMode, eligibilityLocation, reqTitle, reqDeliveryAddress]);
 
   const loadFavouriteRecipients = async () => {
     const tok = token || (typeof window !== "undefined" ? localStorage.getItem("nb_token") || "" : "");
@@ -224,21 +236,22 @@ export default function RequirementFormView({
   };
 
   const loadMatchingRecipients = async () => {
-    const first = reqItems.find((l:any) => l.material_id || l.material_name);
-    if (!first) { setMatchNotice("Add at least one material line item first."); return; }
+    const lines = reqItems.filter((l:any) => l.material_id || (l.material_name && l.material_name.trim()));
+    if (!lines.length) { setMatchNotice("Add at least one material line item first."); return; }
     setMatchLoading(true); setMatchNotice(null);
     try {
-      const qs = first.material_id ? `material_id=${encodeURIComponent(first.material_id)}` : `q=${encodeURIComponent(first.material_name)}`;
-      const r: any = await fetchApi(`/vendors?limit=20&${qs}`);
-      const items = r?.items || [];
-      if (!items.length) { setMatchNotice("No matching vendors found for the selected material. Try Select Vendors or All Vendors."); return; }
-      setSelectedVendors((prev) => {
-        const seen = new Set(prev.map(p=>p.id));
-        const next = [...prev];
-        for (const it of items) { if (!seen.has(it.id)) { seen.add(it.id); next.push({ id: it.id, name: it.name || "Vendor" }); } }
-        return next;
-      });
-      setMatchNotice(`Found ${items.length} matching vendor(s) for "${first.material_name || "selected material"}". Review before sending.`);
+      const byId = new Map<string, SelectedVendorPrefill>();
+      for (const line of lines) {
+        const qs = line.material_id ? `material_id=${encodeURIComponent(line.material_id)}` : `q=${encodeURIComponent(String(line.material_name).trim())}`;
+        const r: any = await fetchApi(`/vendors?limit=100&${qs}`);
+        for (const it of (r?.items || [])) {
+          if (it?.id && !byId.has(it.id)) byId.set(it.id, { id: it.id, name: it.name || "Vendor" });
+        }
+      }
+      const items = Array.from(byId.values());
+      if (!items.length) { setMatchNotice("No matching vendors found for the selected materials. Try Select Vendors or All Vendors."); return; }
+      setSelectedVendors(items); // explicit reviewed set; replaces stale recipients
+      setMatchNotice(`Found ${items.length} matching vendor(s) across ${lines.length} line item(s). Review and adjust before sending.`);
     } catch (e:any) { setMatchNotice(e?.message || "Could not load matching vendors."); }
     finally { setMatchLoading(false); }
   };
@@ -570,6 +583,14 @@ export default function RequirementFormView({
       return;
     }
 
+    if (recipientMode === "all" && !allVendorsConfirmed) {
+      setCreateReqError("Please confirm sending this RFQ to all eligible vendors before creating the requirement.");
+      return;
+    }
+    if ((recipientMode === "matching" || recipientMode === "favourites" || recipientMode === "select") && selectedVendors.length === 0) {
+      setCreateReqError("Select at least one vendor recipient before creating the requirement. No vendors were auto-sent.");
+      return;
+    }
     setIsCreatingReq(true);
     try {
       const payload = {
@@ -618,20 +639,13 @@ export default function RequirementFormView({
       });
 
       const directVendorIds = selectedVendors.map((v) => v.id);
-      if (recipientMode === "all" && !allVendorsConfirmed) {
-        throw new Error("Please confirm sending this RFQ to all eligible vendors.");
-      }
-      if (eligibilityMode === "invite_only" && (directVendorIds.length > 0 || recipientMode === "matching")) {
+      if (eligibilityMode === "invite_only" && directVendorIds.length > 0) {
         if (!res?.rfq_id) {
           throw new Error("Requirement was created, but the RFQ is not available for vendor invitations.");
         }
 
         try {
-          if (recipientMode === "matching" && directVendorIds.length === 0) {
-            await inviteSelectedVendors(res.rfq_id, directVendorIds, true);
-          } else {
-            await inviteSelectedVendors(res.rfq_id, directVendorIds);
-          }
+          await inviteSelectedVendors(res.rfq_id, directVendorIds);
         } catch (inviteErr: any) {
           const message = inviteErr?.message || "Vendor invitation failed.";
           setDirectInviteRetry({
