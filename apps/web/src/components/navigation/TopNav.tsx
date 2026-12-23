@@ -183,7 +183,7 @@ export default function TopNav() {
         <div className="mx-auto flex w-full max-w-[1600px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 sm:px-6 lg:px-8">
           {/* Left: logo + primary navigation in the same horizontal bar */}
           <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 xl:gap-x-6">
-            <Link href={homePath} aria-label="Connect and Builds home" className={`shrink-0 ${focusRing}`}>
+            <Link href={homePath} aria-label="Connect and Build home" className={`shrink-0 ${focusRing}`}>
               <ConnectAndBuildsLogo size="md" variant="onDark" />
             </Link>
 

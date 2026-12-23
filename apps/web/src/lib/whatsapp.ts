@@ -52,7 +52,7 @@ export const DEFAULT_TEMPLATES: TemplateSpec[] = [
     display_name: "Phone Verification OTP",
     category: "authentication",
     body_template:
-      "Your Connect and Builds verification code is {{code}}. It expires in {{minutes}} minutes. Do not share this code.",
+      "Your Connect and Build verification code is {{code}}. It expires in {{minutes}} minutes. Do not share this code.",
     variables_json: '["code", "minutes"]',
     meta_template_name: "nanjil_otp_verification",
   },
@@ -79,7 +79,7 @@ export const DEFAULT_TEMPLATES: TemplateSpec[] = [
     display_name: "RFQ Comparison Ready",
     category: "utility",
     body_template:
-      "Comparison for {{rfq_title}} is ready. {{quotes_count}} quotes were received. Review the comparison in your Connect and Builds portal.",
+      "Comparison for {{rfq_title}} is ready. {{quotes_count}} quotes were received. Review the comparison in your Connect and Build portal.",
     variables_json: '["rfq_title", "quotes_count"]',
     meta_template_name: "nanjil_rfq_comparison_ready",
   },
@@ -88,7 +88,7 @@ export const DEFAULT_TEMPLATES: TemplateSpec[] = [
     display_name: "Purchase Order Issued",
     category: "utility",
     body_template:
-      "Purchase order {{po_number}} has been issued for {{rfq_title}}. Please acknowledge it in your Connect and Builds portal.",
+      "Purchase order {{po_number}} has been issued for {{rfq_title}}. Please acknowledge it in your Connect and Build portal.",
     variables_json: '["po_number", "rfq_title"]',
     meta_template_name: "nanjil_purchase_order_issued",
   },
@@ -97,7 +97,7 @@ export const DEFAULT_TEMPLATES: TemplateSpec[] = [
     display_name: "Purchase Order Status Updated",
     category: "utility",
     body_template:
-      "Purchase order {{po_number}} is now {{status}}. Open your Connect and Builds portal for details.",
+      "Purchase order {{po_number}} is now {{status}}. Open your Connect and Build portal for details.",
     variables_json: '["po_number", "status"]',
     meta_template_name: "nanjil_purchase_order_status",
   },

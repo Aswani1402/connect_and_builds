@@ -789,7 +789,7 @@ export default function AdminConsolePage() {
             Platform Admin Console
           </h1>
           <p className="text-xs font-bold text-[#2C2624]">
-            Connect and Builds B2B Construction Procurement Marketplace &bull; Full Catalog &amp; User Oversight
+            Connect and Build B2B Construction Procurement Marketplace &bull; Full Catalog &amp; User Oversight
           </p>
         </div>
 

@@ -149,7 +149,7 @@ def verify_webhook_signature(
     tolerance_seconds: int = 300,
     now: Optional[int] = None,
 ) -> bool:
-    """Validate an inbound Connect and Builds webhook signature and reject stale replay attempts.
+    """Validate an inbound Connect and Build webhook signature and reject stale replay attempts.
 
     Consumers should call this with the raw request body *before* JSON parsing. The
     signed value is ``<unix_timestamp>.<raw_body>`` using HMAC-SHA256. Timestamps outside

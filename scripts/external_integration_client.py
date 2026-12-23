@@ -1,5 +1,5 @@
 ﻿#!/usr/bin/env python3
-"""Independent Connect and Builds external integration client.
+"""Independent Connect and Build external integration client.
 
 Uses only API URL + API key. Read-only by default.
 Demo writes (requirement creation) require --demo-write.
@@ -86,7 +86,7 @@ def is_iso_date(value: Any) -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Independent Connect and Builds integration client (API URL + API key only)")
+    ap = argparse.ArgumentParser(description="Independent Connect and Build integration client (API URL + API key only)")
     ap.add_argument("--base-url", required=True, help="Base URL, e.g. http://127.0.0.1:8010")
     ap.add_argument("--api-key", help="API key (prefer --api-key-env or secure prompt)")
     ap.add_argument("--api-key-env", help="Env var name for API key (default: CONNECTANDBUILDS_API_KEY; legacy NANJIL_API_KEY also supported)")

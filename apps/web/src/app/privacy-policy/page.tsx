@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 export const metadata: Metadata = {
-  title: "Privacy Policy — Connect and Builds",
+  title: "Privacy Policy — Connect and Build",
   description:
-    "How Connect and Builds explains information used for builder and vendor accounts, procurement workflows, integrations, and security logging.",
+    "How Connect and Build explains information used for builder and vendor accounts, procurement workflows, integrations, and security logging.",
 };
 
 const configuredContactEmail =
@@ -17,7 +17,7 @@ const sections: Array<{ title: string; body: string[] }> = [
   {
     title: "1. Introduction and scope",
     body: [
-      "This Privacy Policy explains, in general terms, how information is handled when builders, vendors, and administrators use Connect and Builds for construction materials, services, and procurement workflows.",
+      "This Privacy Policy explains, in general terms, how information is handled when builders, vendors, and administrators use Connect and Build for construction materials, services, and procurement workflows.",
       "This page is product information, not a legal guarantee. Business details such as the legal entity name, registered contact address, and formal grievance process should be confirmed by the business owner before public launch.",
     ],
   },
@@ -57,7 +57,7 @@ const sections: Array<{ title: string; body: string[] }> = [
     title: "6. Retention",
     body: [
       "Account, organization, procurement, audit, integration, and delivery records are retained while they are needed to operate the platform and maintain the associated business records, unless a feature deactivates or revokes the relevant account, listing, key, endpoint, or consent record earlier.",
-      "Passwords are stored only as salted hashes. API keys are stored only as hashes. Some technical records—such as expired reset tokens, attempts, or delivery logs—may remain as historical security or audit records unless a future retention or deletion process removes them. Users should contact Connect and Builds using the contact address below to ask about a specific record.",
+      "Passwords are stored only as salted hashes. API keys are stored only as hashes. Some technical records—such as expired reset tokens, attempts, or delivery logs—may remain as historical security or audit records unless a future retention or deletion process removes them. Users should contact Connect and Build using the contact address below to ask about a specific record.",
     ],
   },
   {
@@ -77,14 +77,14 @@ const sections: Array<{ title: string; body: string[] }> = [
   {
     title: "9. Your requests concerning your information",
     body: [
-      "You may contact Connect and Builds to ask about the personal or business information associated with your account, request correction of inaccurate profile details, or ask how a record is used in a procurement workflow.",
+      "You may contact Connect and Build to ask about the personal or business information associated with your account, request correction of inaccurate profile details, or ask how a record is used in a procurement workflow.",
       "Because procurement records may also be records of another organization’s transaction, some requests may require identity and authority verification and may be limited where records must be retained for audit, dispute, tax, or legal reasons. The contact team should explain the outcome and any applicable limitation.",
     ],
   },
   {
     title: "10. Children’s privacy",
     body: [
-      "Connect and Builds is a business-to-business construction procurement platform and is not directed at children. Accounts should be created and managed by adults acting for their builder, vendor, or administering organization.",
+      "Connect and Build is a business-to-business construction procurement platform and is not directed at children. Accounts should be created and managed by adults acting for their builder, vendor, or administering organization.",
     ],
   },
   {
@@ -115,7 +115,7 @@ export default function PrivacyPolicyPage() {
           Privacy Policy
         </h1>
         <p className="mt-3 max-w-3xl text-sm font-medium leading-7 text-[#2C2624]/75">
-          This policy describes the information handled by Connect and Builds for builder, vendor, admin, and
+          This policy describes the information handled by Connect and Build for builder, vendor, admin, and
           integration workflows. It is a product policy draft for publication review and should be
           confirmed against the business’s final legal entity, contact, retention, and provider details
           before launch.

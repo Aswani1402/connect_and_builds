@@ -731,7 +731,7 @@ export default function VendorPortalPage() {
     if (!rfq) return "#";
     const appUrl = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
     const path = rfq.vendor_form_path || `/quote/${rfq.id}`;
-    const text = `*CONNECT AND BUILDS RFQ NOTICE*%0A%0A*RFQ No:* ${rfq.rfq_number || rfq.id}%0A*Project:* ${rfq.project_name || "General Procurement"}%0A*Delivery Location:* ${rfq.delivery_address || "As specified in RFQ"}%0A*Items:* ${rfq.line_items_count || (rfq.items ? rfq.items.length : 1)} items requested%0A%0A👉 *Submit Quotation online:*%0A${encodeURIComponent(`${appUrl}${path}`)}`;
+    const text = `*CONNECT AND BUILD RFQ NOTICE*%0A%0A*RFQ No:* ${rfq.rfq_number || rfq.id}%0A*Project:* ${rfq.project_name || "General Procurement"}%0A*Delivery Location:* ${rfq.delivery_address || "As specified in RFQ"}%0A*Items:* ${rfq.line_items_count || (rfq.items ? rfq.items.length : 1)} items requested%0A%0A👉 *Submit Quotation online:*%0A${encodeURIComponent(`${appUrl}${path}`)}`;
     return `https://wa.me/?text=${text}`;
   };
 

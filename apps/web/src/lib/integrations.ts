@@ -1586,7 +1586,7 @@ export async function getIntegrationConfig(user: SessionUser) {
       ...getApiBaseUrlDisplay(),
       inbound_endpoints: [
         { method: "POST", path: "/integrations/requirements", description: "Create a purchase requirement and RFQ." },
-        { method: "GET", path: "/integrations/requirements/{ref}", description: "Fetch a requirement by Connect and Builds reference or builder reference." },
+        { method: "GET", path: "/integrations/requirements/{ref}", description: "Fetch a requirement by Connect and Build reference or builder reference." },
         { method: "GET", path: "/integrations/rfqs/{ref}", description: "Fetch an RFQ with signed vendor quote links." },
         { method: "POST", path: "/integrations/rfqs/{ref}/revise", description: "Create the next RFQ revision." },
         { method: "GET", path: "/integrations/rfqs/{ref}/quotes", description: "Fetch quotations and the comparison matrix." },
@@ -1914,7 +1914,7 @@ export async function testIntegrationWebhook(user: SessionUser) {
     eventType: "webhook.test",
     entityType: "integration",
     entityId: intg.id,
-    extraData: { message: "Connect and Builds test webhook delivery" },
+    extraData: { message: "Connect and Build test webhook delivery" },
   });
   const deliv = ids.length > 0 ? await sqlOne<any>(`select * from webhook_deliveries where id = $1`, [ids[0]]) : null;
   return j({
@@ -3429,7 +3429,7 @@ export async function handleIntegrationGetPurchaseOrderPdf(req: NextRequest, poR
     delivery_address: po.delivery_address || "",
     payment_terms: po.payment_terms || "Immediate on delivery",
     notes: po.notes || null,
-    buyer_org_name: po.buyer_org_name || "Connect and Builds Builder",
+    buyer_org_name: po.buyer_org_name || "Connect and Build Builder",
     project_name: po.project_name || "Direct Project",
     project_code: po.project_code || null,
     rfq_number: po.rfq_number || null,

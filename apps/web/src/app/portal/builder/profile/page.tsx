@@ -397,7 +397,7 @@ export default function BuilderProfilePage() {
                   className="mt-0.5 w-4 h-4 accent-[#B94D24]"
                 />
                 <span>
-                  Enable WhatsApp business notifications. Checking this box is my explicit consent to receive WhatsApp communication from Connect and Builds on the number provided. Consent is optional and is not required to use the portal.
+                  Enable WhatsApp business notifications. Checking this box is my explicit consent to receive WhatsApp communication from Connect and Build on the number provided. Consent is optional and is not required to use the portal.
                 </span>
               </label>
             </section>

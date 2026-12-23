@@ -22,3 +22,26 @@ test('favicon and installable icon sizes are correct and metadata busts old cach
  assert.ok(read('src/app/layout.tsx').includes('/favicon.ico?v=connected-house'));
  assert.ok(JSON.parse(read('public/site.webmanifest')).icons.every(i=>i.src.includes('?v=connected-house')));
 });
+
+test('public-facing brand is consistently Connect and Build, singular', () => {
+  function checkTree(dir) {
+    for (const entry of fs.readdirSync(path.join(root, dir), {withFileTypes: true})) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) checkTree(file);
+      else if (/\.(?:tsx?|svg|webmanifest|css)$/.test(file)) {
+        assert.doesNotMatch(read(file), /\band Builds\b/i, file);
+      }
+    }
+  }
+  checkTree('src');
+  checkTree('public');
+  const logo = read('src/components/brand/ConnectAndBuildsLogo.tsx');
+  assert.match(logo, /alt="Connect and Build"/);
+  assert.match(logo, />and Build<\/span>/);
+  assert.equal(JSON.parse(read('public/site.webmanifest')).name, 'Connect and Build');
+  assert.match(read('public/brand/og-card.svg'), /AND BUILD<\/tspan>/);
+  assert.match(read('src/lib/po-pdf.ts'), /"CONNECT AND BUILD"/);
+  assert.match(read('src/app/layout.tsx'), /\/og\.png\?v=connect-and-build/);
+  // Existing external clients still use these stable wire-level headers.
+  assert.match(read('src/lib/integrations.ts'), /X-ConnectAndBuilds-Signature/);
+});

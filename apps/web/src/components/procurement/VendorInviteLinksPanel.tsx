@@ -207,7 +207,7 @@ export default function VendorInviteLinksPanel({
     const cleanDigits = String(inv.phone || "").replace(/\D/g, "");
     const phoneParam = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
     const url = getFullUrl(inv.signed_path);
-    const msg = `Hello ${inv.vendor_name}, please submit your material rates for ${title || "Purchase Requirement"} (${rfqNumber || rfqId}) via your personal Connect and Builds quote link:\n${url}`;
+    const msg = `Hello ${inv.vendor_name}, please submit your material rates for ${title || "Purchase Requirement"} (${rfqNumber || rfqId}) via your personal Connect and Build quote link:\n${url}`;
     return phoneParam
       ? `https://wa.me/${phoneParam}?text=${encodeURIComponent(msg)}`
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
@@ -484,7 +484,7 @@ export default function VendorInviteLinksPanel({
         </div>
       )}
       <p className="text-[10px] font-bold text-[#2C2624]/75">
-        Status shows only what is tracked: link generated, link opened and quotation submitted. WhatsApp opening a chat does not confirm the message was sent or delivered — Connect and Builds does not claim automatic WhatsApp delivery.
+        Status shows only what is tracked: link generated, link opened and quotation submitted. WhatsApp opening a chat does not confirm the message was sent or delivered — Connect and Build does not claim automatic WhatsApp delivery.
       </p>
     </div>
   );

@@ -8,9 +8,9 @@ const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://connectandbuilds.v
 
 export const metadata = {
   metadataBase: new URL(SITE_URL),
-  title: "Connect and Builds — Construction Procurement Platform",
+  title: "Connect and Build — Construction Procurement Platform",
   description: "Nationwide B2B construction procurement platform for builders and suppliers: materials catalogue, services, RFQs, quotations and purchase orders.",
-  manifest: "/site.webmanifest",
+  manifest: "/site.webmanifest?v=connect-and-build",
   icons: {
     icon: [
       { url: "/favicon.ico?v=connected-house", sizes: "any" },
@@ -25,20 +25,20 @@ export const metadata = {
     type: "website",
     locale: "en_IN",
     url: SITE_URL,
-    siteName: "Connect and Builds",
-    title: "Connect and Builds — Connect • Construct • Grow",
+    siteName: "Connect and Build",
+    title: "Connect and Build — Connect • Construct • Grow",
     description: "B2B construction materials, services, vendor directory and procurement: RFQs, quotations, side-by-side comparison and purchase orders.",
-    images: [{ url: "/og.png", width: 1200, height: 630, alt: "Connect and Builds — Connect • Construct • Grow" }],
+    images: [{ url: "/og.png?v=connect-and-build", width: 1200, height: 630, alt: "Connect and Build — Connect • Construct • Grow" }],
   },
   twitter: {
     card: "summary_large_image",
-    title: "Connect and Builds — Construction Procurement",
+    title: "Connect and Build — Construction Procurement",
     description: "Connect • Construct • Grow. Materials, services, vendors, RFQs and purchase orders in one procurement workspace.",
-    images: ["/og.png"],
+    images: ["/og.png?v=connect-and-build"],
   },
   appleWebApp: {
     capable: true,
-    title: "Connect and Builds",
+    title: "Connect and Build",
     statusBarStyle: "black-translucent",
   },
 };

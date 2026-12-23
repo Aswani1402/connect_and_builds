@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="Connect and Build — Construction Procurement and Materials Marketplace">
+  <rect width="1200" height="630" fill="#FEF7EC"/>
+  <rect x="72" y="82" width="1080" height="490" fill="#2C2624"/>
+  <rect x="60" y="70" width="1080" height="490" fill="#FFFFFF" stroke="#2C2624" stroke-width="6"/>
+  <g transform="translate(100 118) scale(2.5)">
+    <rect width="48" height="48" rx="3" fill="#FEF7EC"/>
+    <path d="M7.5 19.5 18.8 9.5 30 19.5V28" fill="none" stroke="#7D301A" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M17.3 22V30.7L29.7 38.8 40.4 30.4" fill="none" stroke="#B94D24" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g font-family="DejaVu Sans, Arial, sans-serif" font-weight="bold">
+    <text x="250" y="170" font-size="52" fill="#2C2624">CONNECT <tspan fill="#B94D24">AND BUILD</tspan></text>
+    <text x="253" y="212" font-size="21" letter-spacing="3.6" fill="#7D301A">CONNECT &#8226; CONSTRUCT &#8226; GROW</text>
+    <text x="100" y="302" font-size="39" fill="#2C2624">Construction Procurement &amp;</text>
+    <text x="100" y="350" font-size="39" fill="#2C2624">Materials Marketplace</text>
+    <text x="100" y="405" font-size="23" fill="#625D59">Materials &#8226; Services &#8226; Vendors &#8226; RFQs &#8226; Quotations &#8226; Purchase Orders</text>
+    <rect x="100" y="440" width="470" height="6" fill="#B94D24"/>
+    <text x="100" y="510" font-size="26" fill="#B94D24">connectandbuilds.vercel.app</text>
+  </g>
+</svg>

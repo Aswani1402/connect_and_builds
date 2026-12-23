@@ -34,7 +34,7 @@ logger = logging.getLogger("nanjilbuilds.api")
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
-    description="Connect and Builds — Construction Procurement & Materials Directory Platform for Kanyakumari District",
+    description="Connect and Build — Construction Procurement & Materials Directory Platform for Kanyakumari District",
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc"
@@ -140,7 +140,7 @@ app.include_router(health_router, prefix=api_v1_prefix)
 @app.get("/")
 def root():
     return {
-        "platform": "Connect and Builds",
+        "platform": "Connect and Build",
         "description": "Construction Materials Directory & Procurement SaaS for Kanyakumari District",
         "documentation": "/docs",
         "health": f"{api_v1_prefix}/health",

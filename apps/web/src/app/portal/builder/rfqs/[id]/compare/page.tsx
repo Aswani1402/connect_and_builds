@@ -519,7 +519,7 @@ export default function CompareQuotesPage() {
                         </span>
                       ) : (
                         <span className="inline-block text-[9px] font-black uppercase bg-[#2C2624] text-white px-1.5 py-0.5">
-                          Connect and Builds Supplier
+                          Connect and Build Supplier
                         </span>
                       )}
                       {q.vendor_source !== "external" && (

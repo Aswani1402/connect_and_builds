@@ -522,7 +522,7 @@ export default function PurchaseOrderDetailModal({
               <p className="text-[11px] font-bold text-[#2C2624]/75 mt-1">
                 {po.requirement_code ? `Requirement: ${po.requirement_code}` : "Requirement: —"} • RFQ: {po.rfq_number || "—"}
                 {po.quote_number ? ` • Quote: ${po.quote_number}` : ""} • Source:{" "}
-                {po.order_origin === "external_api" ? `External API (${po.source_system || "API"})` : "Connect and Builds portal"}
+                {po.order_origin === "external_api" ? `External API (${po.source_system || "API"})` : "Connect and Build portal"}
                 {po.external_po_id ? ` • External PO Reference: ${po.external_po_id}` : ""}
               </p>
             )}

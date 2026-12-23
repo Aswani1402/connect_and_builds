@@ -59,7 +59,7 @@ export default function ConnectAndBuildsLogo({
       <span className="inline-flex min-w-0 items-center select-none">
         <img
           src={logoSrc}
-          alt="Connect and Builds"
+          alt="Connect and Build"
           className={size === "sm" ? "h-7 w-auto" : size === "lg" ? "h-11 w-auto" : "h-9 w-auto"}
         />
       </span>
@@ -71,7 +71,7 @@ export default function ConnectAndBuildsLogo({
       <ConnectAndBuildsMark size={iconSize} variant={variant} />
       <span className="flex min-w-0 flex-col leading-none">
         <span className={`${titleClass} ${wordColor} whitespace-nowrap uppercase`}>
-          Connect <span className={accentColor}>and Builds</span>
+          Connect <span className={accentColor}>and Build</span>
         </span>
         {showTagline && (
           <span className={`mt-1.5 hidden text-[9px] font-bold uppercase tracking-[0.18em] xl:block ${tagColor}`}>

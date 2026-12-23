@@ -597,7 +597,7 @@ export default function PublicVendorQuoteFormPage() {
               invitedVendor.vendor_source === "external" ? (
                 <div className="space-y-3">
                   <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] text-xs font-bold text-[#2C2624]">
-                    You are submitting as an external / connected supplier. No Connect and Builds sign-in is needed — just confirm your business name, contact person and phone number. The builder will see these details with your quotation.
+                    You are submitting as an external / connected supplier. No Connect and Build sign-in is needed — just confirm your business name, contact person and phone number. The builder will see these details with your quotation.
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
@@ -679,7 +679,7 @@ export default function PublicVendorQuoteFormPage() {
                       Contact: {invitedVendor.contact_person || invitedVendor.name} &bull; Phone: {invitedVendor.phone} &bull; Town: {invitedVendor.town}
                     </div>
                     <div className="text-[10px] font-bold uppercase text-[#2C2624] mt-1">
-                      Registered Connect and Builds supplier — identity verified by invitation
+                      Registered Connect and Build supplier — identity verified by invitation
                     </div>
                   </div>
                   <span className="font-mono text-[10px] font-black bg-white border border-[#2C2624] px-2 py-1">

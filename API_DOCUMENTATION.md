@@ -99,7 +99,7 @@ Header: `Authorization: Bearer nb_test_<key>` (we show `nb_test_` in test/dev;
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `POST` | `/integrations/requirements` | Submit a material purchase list; creates Requirement + RFQ atomically |
-| `GET`  | `/integrations/requirements/{ref}` | Fetch by Connect and Builds reference or builder reference |
+| `GET`  | `/integrations/requirements/{ref}` | Fetch by Connect and Build reference or builder reference |
 | `GET`  | `/integrations/rfqs/{ref}` | Fetch RFQ with signed vendor quote links |
 | `POST` | `/integrations/rfqs/{ref}/revise` | Create the next RFQ revision |
 | `GET`  | `/integrations/rfqs/{ref}/quotes` | Fetch quotations and comparison matrix |

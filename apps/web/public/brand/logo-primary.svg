@@ -1,9 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 96" width="460" height="96" role="img" aria-label="Connect and Builds">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 96" width="460" height="96" role="img" aria-label="Connect and Build">
   <g transform="translate(12,12) scale(1.5)">
   <rect width="48" height="48" rx="3" fill="#FEF7EC"/>
   <path d="M7.5 19.5 18.8 9.5 30 19.5V28" fill="none" stroke="#7D301A" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M17.3 22V30.7L29.7 38.8 40.4 30.4" fill="none" stroke="#B94D24" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
-  <text x="100" y="47" font-family="Arial, Helvetica, sans-serif" font-size="29" font-weight="900" letter-spacing="0.5" fill="#2C2624">CONNECT <tspan fill="#B94D24">AND BUILDS</tspan></text>
+  <text x="100" y="47" font-family="Arial, Helvetica, sans-serif" font-size="29" font-weight="900" letter-spacing="0.5" fill="#2C2624">CONNECT <tspan fill="#B94D24">AND BUILD</tspan></text>
   <text x="102" y="71" font-family="Arial, Helvetica, sans-serif" font-size="11" font-weight="800" letter-spacing="3.2" fill="#2C2624" opacity="0.6">CONNECT &#8226; CONSTRUCT &#8226; GROW</text>
 </svg>

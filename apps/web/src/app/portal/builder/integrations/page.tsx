@@ -301,7 +301,7 @@ export default function BuilderIntegrationsPage() {
           </div>
           <h1 className="text-2xl font-black uppercase tracking-tight text-[#2C2624]">Builder API Integration</h1>
           <p className="mt-1 text-xs font-bold text-[#2C2624]/80">
-            Exchange procurement data between your app and Connect and Builds.
+            Exchange procurement data between your app and Connect and Build.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -573,7 +573,7 @@ export default function BuilderIntegrationsPage() {
 
       {/* 2. API URL */}
       <section className="space-y-4 border-4 border-[#2C2624] bg-white p-6 shadow-[4px_4px_0px_#2C2624]">
-        <h2 className="border-b-2 border-[#2C2624] pb-2 text-base font-black uppercase">2. Connect and Builds API URL</h2>
+        <h2 className="border-b-2 border-[#2C2624] pb-2 text-base font-black uppercase">2. Connect and Build API URL</h2>
 
         {apiStatus === "unconfigured" || !apiBaseUrl ? (
           <div className="space-y-2 border-2 border-[#2C2624] bg-[#FEF7EC] p-4">
@@ -648,7 +648,7 @@ export default function BuilderIntegrationsPage() {
         </div>
 
         <p className="text-xs font-bold text-[#2C2624]/80">
-          Your application receives updates from Connect and Builds at this URL.
+          Your application receives updates from Connect and Build at this URL.
         </p>
 
         <div>

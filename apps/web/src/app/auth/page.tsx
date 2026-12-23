@@ -463,7 +463,7 @@ function AuthContent() {
         <div className="mb-8 flex flex-col items-center text-center">
           <Link
             href="/"
-            aria-label="Connect and Builds home"
+            aria-label="Connect and Build home"
             className="inline-flex border-4 border-[#2C2624] bg-white px-4 py-2 shadow-[4px_4px_0px_#2C2624]"
           >
             <ConnectAndBuildsLogo size="lg" variant="onLight" showTagline={false} />

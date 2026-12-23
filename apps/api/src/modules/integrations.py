@@ -339,7 +339,7 @@ def get_integration_config(
             "api_base_url": f"{public_base}/api/v1",
             "inbound_endpoints": [
                 {"method": "POST", "path": "/integrations/requirements", "description": "Create a purchase requirement and RFQ."},
-                {"method": "GET", "path": "/integrations/requirements/{ref}", "description": "Fetch a requirement by Connect and Builds reference or builder reference."},
+                {"method": "GET", "path": "/integrations/requirements/{ref}", "description": "Fetch a requirement by Connect and Build reference or builder reference."},
                 {"method": "GET", "path": "/integrations/rfqs/{ref}", "description": "Fetch an RFQ with signed vendor quote links."},
                 {"method": "POST", "path": "/integrations/rfqs/{ref}/revise", "description": "Create the next RFQ revision."},
                 {"method": "GET", "path": "/integrations/rfqs/{ref}/quotes", "description": "Fetch quotations and the comparison matrix."},
@@ -673,7 +673,7 @@ def send_test_webhook(
             event_type="webhook.test",
             entity_type="integration",
             entity_id=intg.id,
-            extra_data={"message": "Connect and Builds test webhook ping", "org_id": org.id},
+            extra_data={"message": "Connect and Build test webhook ping", "org_id": org.id},
         )
     finally:
         if not was_enabled:
@@ -1228,7 +1228,7 @@ def ingest_integration_requirement(
         db.add(RFQLineItem(rfq_id=new_rfq.id, requirement_line_item_id=rli.id, issue_order=idx))
         db.add(ActiveRFQLineItemClaim(requirement_line_item_id=rli.id, rfq_id=new_rfq.id))
 
-    # Invitations: Connect and Builds directory vendors + External builder vendors
+    # Invitations: Connect and Build directory vendors + External builder vendors
     invited_v_ids = set()
     for vid in req.nanjil_vendor_ids:
         v = db.query(Vendor).filter(Vendor.id == vid.strip(), Vendor.is_active == True, Vendor.is_public_directory == True).first()

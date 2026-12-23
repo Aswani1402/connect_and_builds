@@ -38,7 +38,7 @@ def _cors_origins() -> list[str]:
 
 
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "Connect and Builds API"
+    PROJECT_NAME: str = "Connect and Build API"
     API_V1_STR: str = "/api/v1"
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
     SECRET_KEY: str = os.getenv("JWT_SECRET_KEY") or os.getenv("SECRET_KEY") or ""

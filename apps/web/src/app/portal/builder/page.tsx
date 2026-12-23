@@ -1594,7 +1594,7 @@ export default function BuilderPortalPage() {
                         </span>
                       </div>
                       <div className="text-[10px] font-bold text-[#2C2624]/70 uppercase mt-1">
-                        Source: {po.order_origin === "external_api" ? `External API (${po.source_system || "API"})` : "Connect and Builds portal"}
+                        Source: {po.order_origin === "external_api" ? `External API (${po.source_system || "API"})` : "Connect and Build portal"}
                         {po.external_po_id ? ` • External Ref: ${po.external_po_id}` : ""}
                         {po.requirement_code ? ` • Requirement: ${po.requirement_code}` : ""}
                       </div>
@@ -2180,7 +2180,7 @@ export default function BuilderPortalPage() {
 
             <form onSubmit={handleAmalImport} className="space-y-4 text-xs">
               <div className="p-3 bg-white border-2 border-[#2C2624] text-[11px] font-bold uppercase text-[#2C2624]/80">
-                Notice: Simulates an inbound JSON requisition event from Amal ERP hitting <span className="font-mono text-[#2C2624] font-black">/api/v1/amal/webhook/indent</span>. Idempotent and mapped directly into canonical Connect and Builds requirements.
+                Notice: Simulates an inbound JSON requisition event from Amal ERP hitting <span className="font-mono text-[#2C2624] font-black">/api/v1/amal/webhook/indent</span>. Idempotent and mapped directly into canonical Connect and Build requirements.
               </div>
 
               <div>

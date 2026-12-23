@@ -1,4 +1,4 @@
-# CONNECT AND BUILDS external procurement API
+# CONNECT AND BUILD external procurement API
 
 These contracts apply to the Next.js handlers under `/api/v1/integrations`. Create a named key in Builder → Integrations and keep the one-time value in the calling server's secret store. Send `Authorization: Bearer <key>` over HTTPS and `Content-Type: application/json`. Never log the header or signed links. A key is scoped to the builder organisation. The current guard allows 120 requests per key in a rolling minute per server process. A distributed limit requires shared infrastructure.
 

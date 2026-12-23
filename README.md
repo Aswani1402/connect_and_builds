@@ -1,4 +1,4 @@
-# Connect and Builds
+# Connect and Build
 
 > B2B Construction Materials Directory & Procurement SaaS Platform for Kanyakumari District & Nagercoil.
 
@@ -6,7 +6,7 @@
 
 ## 🏗️ Overview
 
-Connect and Builds transforms the regional construction material supply chain across Kanyakumari District by bridging builders, contractors, quarry operators, ready-mix yards, and material vendors into a single deterministic procurement platform.
+Connect and Build transforms the regional construction material supply chain across Kanyakumari District by bridging builders, contractors, quarry operators, ready-mix yards, and material vendors into a single deterministic procurement platform.
 
 - **Verified Regional Catalogue:** 6,319 construction materials across 10 canonical categories and 184 subcategories.
 - **Local Vendor Directory:** 272 building material suppliers across Nagercoil, Thuckalay, Marthandam, Colachel, and neighboring taluks, preserving all 70 original vendor cross-reference aliases (180 mapping entries).

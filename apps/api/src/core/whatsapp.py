@@ -1,7 +1,7 @@
 """Official WhatsApp Cloud API foundation.
 
 This module provides the provider abstraction, consent ledger, OTP lifecycle and
-template registry used by Connect and Builds notifications.
+template registry used by Connect and Build notifications.
 
 Safety contract (Task 12C Batch 8):
 - The default provider is ``mock``. No network call is ever made unless
@@ -67,7 +67,7 @@ DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
         "name": "otp_verification",
         "display_name": "Phone Verification OTP",
         "category": "authentication",
-        "body_template": "Your Connect and Builds verification code is {{code}}. It expires in {{minutes}} minutes. Do not share this code.",
+        "body_template": "Your Connect and Build verification code is {{code}}. It expires in {{minutes}} minutes. Do not share this code.",
         "variables_json": '["code", "minutes"]',
         "meta_template_name": "nanjil_otp_verification",
     },
@@ -91,7 +91,7 @@ DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
         "name": "rfq_comparison_ready",
         "display_name": "RFQ Comparison Ready",
         "category": "utility",
-        "body_template": "Comparison for {{rfq_title}} is ready. {{quotes_count}} quotes were received. Review the comparison in your Connect and Builds portal.",
+        "body_template": "Comparison for {{rfq_title}} is ready. {{quotes_count}} quotes were received. Review the comparison in your Connect and Build portal.",
         "variables_json": '["rfq_title", "quotes_count"]',
         "meta_template_name": "nanjil_rfq_comparison_ready",
     },
@@ -99,7 +99,7 @@ DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
         "name": "purchase_order_issued",
         "display_name": "Purchase Order Issued",
         "category": "utility",
-        "body_template": "Purchase order {{po_number}} has been issued for {{rfq_title}}. Please acknowledge it in your Connect and Builds portal.",
+        "body_template": "Purchase order {{po_number}} has been issued for {{rfq_title}}. Please acknowledge it in your Connect and Build portal.",
         "variables_json": '["po_number", "rfq_title"]',
         "meta_template_name": "nanjil_purchase_order_issued",
     },
@@ -107,7 +107,7 @@ DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
         "name": "purchase_order_status_updated",
         "display_name": "Purchase Order Status Updated",
         "category": "utility",
-        "body_template": "Purchase order {{po_number}} is now {{status}}. Open your Connect and Builds portal for details.",
+        "body_template": "Purchase order {{po_number}} is now {{status}}. Open your Connect and Build portal for details.",
         "variables_json": '["po_number", "status"]',
         "meta_template_name": "nanjil_purchase_order_status",
     },
