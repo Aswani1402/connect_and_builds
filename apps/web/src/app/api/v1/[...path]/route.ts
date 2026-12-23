@@ -584,9 +584,9 @@ async function listVendors(req: NextRequest) {
               where vpc.vendor_id = v.id
                 and vpc.status = 'confirmed'
                 and vpc.invalidated_at is null
-                and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10) <> ''
-                and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10)
-                    = right(regexp_replace(coalesce(v.phone,''), '\D','','g'),10)
+                and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10) <> ''
+                and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10)
+                    = right(regexp_replace(coalesce(v.phone,''), '[^0-9]','','g'),10)
             ) as phone_confirmed_by_builder
      from vendors v ${whereSql}
      order by v.is_verified desc, phone_confirmed_by_builder desc, v.id asc
@@ -763,8 +763,8 @@ async function listBuilderFavourites(user: SessionUser) {
               exists (
                 select 1 from vendor_phone_confirmations vpc
                 where vpc.vendor_id = v.id and vpc.status='confirmed' and vpc.invalidated_at is null
-                  and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10) <> ''
-                  and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10) = right(regexp_replace(coalesce(v.phone,''), '\D','','g'),10)
+                  and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10) <> ''
+                  and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10) = right(regexp_replace(coalesce(v.phone,''), '[^0-9]','','g'),10)
               ) as phone_confirmed_by_builder
        from builder_vendor_favourites f
        join vendors v on v.id = f.vendor_id
@@ -930,14 +930,14 @@ async function getVendorPhoneConfirmationState(vendorId: string, vendorPhone: un
          where vpc.vendor_id = $1
            and vpc.status = 'confirmed'
            and vpc.invalidated_at is null
-           and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10) <> ''
-           and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10)
-               = right(regexp_replace(coalesce($2::text,''), '\D','','g'),10)
+           and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10) <> ''
+           and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10)
+               = right(regexp_replace(coalesce($2::text,''), '[^0-9]','','g'),10)
        ) as phone_confirmed_by_builder,
        (select max(created_at) from vendor_phone_confirmations vpc
          where vpc.vendor_id = $1 and vpc.status = 'confirmed' and vpc.invalidated_at is null
-           and right(regexp_replace(coalesce(vpc.phone_normalized,''), '\D','','g'),10)
-               = right(regexp_replace(coalesce($2::text,''), '\D','','g'),10)
+           and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10)
+               = right(regexp_replace(coalesce($2::text,''), '[^0-9]','','g'),10)
        ) as phone_confirmed_at`,
       [vendorId, String(vendorPhone || "")]
     );
