@@ -182,6 +182,66 @@ export default function RequirementFormView({
   const [eligibilityLocation, setEligibilityLocation] = useState<string>(
     isView ? requirementData?.eligibility_location || "" : ""
   );
+  type RecipientMode = "matching" | "favourites" | "select" | "all";
+  const [recipientMode, setRecipientMode] = useState<RecipientMode>(
+    isView ? (requirementData?.eligibility_mode === "all_eligible" ? "all" : "select")
+           : (initialEligibilityMode === "all_eligible" ? "all" : ((initialVendorIds && initialVendorIds.length > 0) ? "select" : "select"))
+  );
+  const [allVendorsCount, setAllVendorsCount] = useState<number | null>(null);
+  const [allVendorsConfirmed, setAllVendorsConfirmed] = useState<boolean>(false);
+  const [favLoading, setFavLoading] = useState(false);
+  const [favNotice, setFavNotice] = useState<string | null>(null);
+  const [matchLoading, setMatchLoading] = useState(false);
+  const [matchNotice, setMatchNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isView) return;
+    if (recipientMode === "all") {
+      setEligibilityMode("all_eligible");
+      fetchApi<any>("/vendors?limit=1&page=1").then((r) => setAllVendorsCount(Number(r?.total || 0))).catch(() => setAllVendorsCount(null));
+    } else {
+      setEligibilityMode("invite_only");
+    }
+  }, [recipientMode, isView]);
+
+  const loadFavouriteRecipients = async () => {
+    const tok = token || (typeof window !== "undefined" ? localStorage.getItem("nb_token") || "" : "");
+    if (!tok) { setFavNotice("Sign in as a builder to load favourite vendors."); return; }
+    setFavLoading(true); setFavNotice(null);
+    try {
+      const r: any = await fetchApi("/builder/favourites", { headers: { Authorization: `Bearer ${tok}` } });
+      const items = (r?.items || []).filter((x:any)=>x?.vendor_id && x?.is_favourite !== false);
+      if (!items.length) { setFavNotice("No favourite vendors saved yet."); return; }
+      setSelectedVendors((prev) => {
+        const seen = new Set(prev.map(p=>p.id));
+        const next = [...prev];
+        for (const it of items) { if (!seen.has(it.vendor_id)) { seen.add(it.vendor_id); next.push({ id: it.vendor_id, name: it.vendor_name || "Vendor" }); } }
+        return next;
+      });
+      setFavNotice(`Loaded ${items.length} favourite vendor(s). Review recipients before sending.`);
+    } catch (e:any) { setFavNotice(e?.message || "Could not load favourites."); }
+    finally { setFavLoading(false); }
+  };
+
+  const loadMatchingRecipients = async () => {
+    const first = reqItems.find((l:any) => l.material_id || l.material_name);
+    if (!first) { setMatchNotice("Add at least one material line item first."); return; }
+    setMatchLoading(true); setMatchNotice(null);
+    try {
+      const qs = first.material_id ? `material_id=${encodeURIComponent(first.material_id)}` : `q=${encodeURIComponent(first.material_name)}`;
+      const r: any = await fetchApi(`/vendors?limit=20&${qs}`);
+      const items = r?.items || [];
+      if (!items.length) { setMatchNotice("No matching vendors found for the selected material. Try Select Vendors or All Vendors."); return; }
+      setSelectedVendors((prev) => {
+        const seen = new Set(prev.map(p=>p.id));
+        const next = [...prev];
+        for (const it of items) { if (!seen.has(it.id)) { seen.add(it.id); next.push({ id: it.id, name: it.name || "Vendor" }); } }
+        return next;
+      });
+      setMatchNotice(`Found ${items.length} matching vendor(s) for "${first.material_name || "selected material"}". Review before sending.`);
+    } catch (e:any) { setMatchNotice(e?.message || "Could not load matching vendors."); }
+    finally { setMatchLoading(false); }
+  };
   const [categories, setCategories] = useState<any[]>([]);
   const [vendorQuery, setVendorQuery] = useState("");
   const [vendors, setVendors] = useState<SelectedVendorPrefill[]>([]);
@@ -425,13 +485,13 @@ export default function RequirementFormView({
     }
   };
 
-  const inviteSelectedVendors = async (rfqId: string, vendorIds: string[]) => {
+  const inviteSelectedVendors = async (rfqId: string, vendorIds: string[], autoMatch = false) => {
     const res = await fetchApi<any>(`/procurement/rfqs/${encodeURIComponent(rfqId)}/invite-links`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
       body: JSON.stringify({
         vendor_ids: vendorIds,
-        auto_match: false,
+        auto_match: autoMatch ? true : false, // auto_match: false by default
       }),
     });
 
@@ -558,13 +618,20 @@ export default function RequirementFormView({
       });
 
       const directVendorIds = selectedVendors.map((v) => v.id);
-      if (eligibilityMode === "invite_only" && directVendorIds.length > 0) {
+      if (recipientMode === "all" && !allVendorsConfirmed) {
+        throw new Error("Please confirm sending this RFQ to all eligible vendors.");
+      }
+      if (eligibilityMode === "invite_only" && (directVendorIds.length > 0 || recipientMode === "matching")) {
         if (!res?.rfq_id) {
           throw new Error("Requirement was created, but the RFQ is not available for vendor invitations.");
         }
 
         try {
-          await inviteSelectedVendors(res.rfq_id, directVendorIds);
+          if (recipientMode === "matching" && directVendorIds.length === 0) {
+            await inviteSelectedVendors(res.rfq_id, directVendorIds, true);
+          } else {
+            await inviteSelectedVendors(res.rfq_id, directVendorIds);
+          }
         } catch (inviteErr: any) {
           const message = inviteErr?.message || "Vendor invitation failed.";
           setDirectInviteRetry({
@@ -1236,26 +1303,64 @@ export default function RequirementFormView({
         {/* Distribution Mode & Builder Instructions */}
         {!isView && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 bg-[#FFE1C3]/50 border-3 border-[#2C2624]">
-            <div>
-              <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">
-                RFQ Distribution Mode
+            <div className="space-y-3">
+              <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624]">
+                Send RFQ To (choose one)
               </label>
-              <select
-                value={eligibilityMode}
-                onChange={(e) => setEligibilityMode(e.target.value as any)}
-                className="w-full bg-white border-2 border-[#2C2624] p-2 font-bold text-xs text-[#2C2624]"
-              >
-                <option value="invite_only">Targeted Individual Vendor Selection (Invite Links)</option>
-                <option value="all_eligible">All Eligible Verified Vendors (Auto-Match &amp; Location Filter)</option>
-              </select>
-              {eligibilityMode === "all_eligible" && (
-                <input
-                  type="text"
-                  value={eligibilityLocation}
-                  onChange={(e) => setEligibilityLocation(e.target.value)}
-                  placeholder="Optional town filter (e.g. Nagercoil, Marthandam)"
-                  className="mt-2 w-full bg-white border-2 border-[#2C2624] p-2 font-bold text-xs text-[#2C2624]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {([
+                  ["matching", "Matching Vendors", "Based on selected material/category mapping"],
+                  ["favourites", "Favourite Vendors", "Your saved vendors"],
+                  ["select", "Select Vendors", "Search and pick manually"],
+                  ["all", "All Vendors", "Visible eligible vendors (confirmation required)"],
+                ] as const).map(([value, label, hint]) => (
+                  <label key={value} className={`border-2 p-3 cursor-pointer ${recipientMode===value ? "border-[#B94D24] bg-white" : "border-[#2C2624] bg-[#FEF7EC]"}`}>
+                    <div className="flex items-start gap-2">
+                      <input type="radio" name="recipientMode" checked={recipientMode===value} onChange={() => setRecipientMode(value)} />
+                      <div>
+                        <div className="text-xs font-black uppercase text-[#2C2624]">{label}</div>
+                        <div className="text-[11px] font-medium text-[#2C2624]/70">{hint}</div>
+                      </div>
+                    </div>
+                  </label>
+                ))}
+              </div>
+
+              {recipientMode === "matching" && (
+                <div className="border-2 border-[#2C2624] bg-white p-3 space-y-2">
+                  <div className="text-[11px] font-bold text-[#2C2624]">Find vendors matched to the material(s) in this RFQ. Matching uses material mappings/categories; review before sending.</div>
+                  <button type="button" onClick={loadMatchingRecipients} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-[11px] font-black uppercase">{matchLoading ? "Finding..." : "Find Matching Vendors"}</button>
+                  {matchNotice && <div className="text-[11px] font-semibold text-[#2C2624]">{matchNotice}</div>}
+                </div>
+              )}
+
+              {recipientMode === "favourites" && (
+                <div className="border-2 border-[#2C2624] bg-white p-3 space-y-2">
+                  <div className="text-[11px] font-bold text-[#2C2624]">Load your saved favourite vendors.</div>
+                  <button type="button" onClick={loadFavouriteRecipients} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-[11px] font-black uppercase">{favLoading ? "Loading..." : "Load Favourite Vendors"}</button>
+                  {favNotice && <div className="text-[11px] font-semibold text-[#2C2624]">{favNotice}</div>}
+                </div>
+              )}
+
+              {recipientMode === "all" && (
+                <div className="border-2 border-[#B94D24] bg-white p-3 space-y-2">
+                  <div className="text-[11px] font-bold text-[#2C2624]">This will make the RFQ visible to all eligible vendors{allVendorsCount != null ? ` (currently ${allVendorsCount} vendors)` : ""}. No WhatsApp/spam is sent automatically.</div>
+                  <label className="flex items-start gap-2 text-[11px] font-bold text-[#2C2624]">
+                    <input type="checkbox" checked={allVendorsConfirmed} onChange={(e)=>setAllVendorsConfirmed(e.target.checked)} />
+                    <span>I confirm I want to send this RFQ to all eligible vendors.</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={eligibilityLocation}
+                    onChange={(e) => setEligibilityLocation(e.target.value)}
+                    placeholder="Optional town filter (e.g. Nagercoil, Marthandam)"
+                    className="w-full bg-white border-2 border-[#2C2624] p-2 font-bold text-xs text-[#2C2624]"
+                  />
+                </div>
+              )}
+
+              {(recipientMode === "select" || recipientMode === "matching" || recipientMode === "favourites") && (
+                <div className="text-[11px] font-semibold text-[#2C2624]/75">Selected recipients: {selectedVendors.length}. You can add/remove vendors below.</div>
               )}
             </div>
             <div>
@@ -1263,7 +1368,7 @@ export default function RequirementFormView({
                 General Instructions for Suppliers / Contractors
               </label>
               <textarea
-                rows={2}
+                rows={4}
                 value={reqInstructions}
                 onChange={(e) => setReqInstructions(e.target.value)}
                 placeholder="Site access hours, unloading notes, operator fuel inclusion, GST invoice terms..."
