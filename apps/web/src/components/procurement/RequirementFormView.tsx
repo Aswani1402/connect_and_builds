@@ -187,7 +187,6 @@ export default function RequirementFormView({
     isView ? (requirementData?.eligibility_mode === "all_eligible" ? "all" : "select")
            : (initialEligibilityMode === "all_eligible" ? "all" : ((initialVendorIds && initialVendorIds.length > 0) ? "select" : "select"))
   );
-  const [allVendorsCount, setAllVendorsCount] = useState<number | null>(null);
   const [allVendorsConfirmed, setAllVendorsConfirmed] = useState<boolean>(false);
   const [favLoading, setFavLoading] = useState(false);
   const [favNotice, setFavNotice] = useState<string | null>(null);
@@ -206,9 +205,6 @@ export default function RequirementFormView({
     }
     if (recipientMode === "all") {
       setEligibilityMode("all_eligible");
-      const params = new URLSearchParams({ limit: "1", page: "1" });
-      if (eligibilityLocation.trim()) params.set("town", eligibilityLocation.trim());
-      fetchApi<any>(`/vendors?${params.toString()}`).then((r) => setAllVendorsCount(Number(r?.total || 0))).catch(() => setAllVendorsCount(null));
     } else {
       setEligibilityMode("invite_only");
     }
@@ -1358,7 +1354,7 @@ export default function RequirementFormView({
 
               {recipientMode === "all" && (
                 <div className="border-2 border-[#B94D24] bg-white p-3 space-y-2">
-                  <div className="text-[11px] font-bold text-[#2C2624]">This will make the RFQ visible to all eligible vendors{allVendorsCount != null ? ` (currently ${allVendorsCount} vendors)` : ""}. No WhatsApp/spam is sent automatically.</div>
+                  <div className="text-[11px] font-bold text-[#2C2624]">This makes the RFQ visible to suppliers eligible for the requested items and location. No WhatsApp messages are sent automatically.</div>
                   <label className="flex items-start gap-2 text-[11px] font-bold text-[#2C2624]">
                     <input type="checkbox" checked={allVendorsConfirmed} onChange={(e)=>setAllVendorsConfirmed(e.target.checked)} />
                     <span>I confirm I want to send this RFQ to all eligible vendors.</span>
