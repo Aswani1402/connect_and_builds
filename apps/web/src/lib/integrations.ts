@@ -1838,6 +1838,22 @@ export async function configureIntegrationWebhook(user: SessionUser, body: any) 
     return errResp(422, "Webhook URL must be a public HTTPS endpoint.");
   }
 
+  const suppliedSecret = body?.signing_secret;
+  const customSecret = suppliedSecret === null || suppliedSecret === undefined ? null : suppliedSecret;
+  if (customSecret !== null) {
+    if (typeof customSecret !== "string" || !customSecret.trim() ||
+        Buffer.byteLength(customSecret, "utf8") < 16 || Buffer.byteLength(customSecret, "utf8") > 512 ||
+        Array.from(customSecret).some((ch: string) => {
+          const code = ch.codePointAt(0) || 0;
+          return code < 32 || code === 127 || (code >= 0xD800 && code <= 0xDFFF);
+        })) {
+      return errResp(422, "Custom signing secret must be 16–512 UTF-8 bytes with no control characters.");
+    }
+    if (body?.rotate_secret) {
+      return errResp(422, "Choose either a custom signing secret or automatic rotation, not both.");
+    }
+  }
+
   const rawEvents = Array.isArray(body?.subscribed_events) ? body.subscribed_events : [];
   let events = rawEvents.filter((e: any) => ALLOWED_WEBHOOK_EVENTS.has(String(e)));
   if (events.length === 0) events = ALL_WEBHOOK_EVENTS;
@@ -1848,7 +1864,7 @@ export async function configureIntegrationWebhook(user: SessionUser, body: any) 
   let ep: any;
 
   if (!existing) {
-    plaintextSecret = `whsec_${crypto.randomBytes(24).toString("hex")}`;
+    plaintextSecret = customSecret ?? `whsec_${crypto.randomBytes(24).toString("hex")}`;
     ep = await sqlOne<any>(
       `insert into webhook_endpoints
         (id, integration_id, org_id, url, signing_secret_encrypted, secret_prefix, subscribed_events, is_enabled, created_at, updated_at)
@@ -1860,20 +1876,20 @@ export async function configureIntegrationWebhook(user: SessionUser, body: any) 
         org.id,
         cleanUrl,
         encryptWebhookSecret(plaintextSecret),
-        plaintextSecret.slice(0, 14),
+        customSecret !== null ? "custom" : plaintextSecret.slice(0, 14),
         JSON.stringify(events),
         isEnabled,
       ]
     );
   } else {
-    if (body?.rotate_secret) {
-      plaintextSecret = `whsec_${crypto.randomBytes(24).toString("hex")}`;
+    if (customSecret !== null || body?.rotate_secret) {
+      plaintextSecret = customSecret ?? `whsec_${crypto.randomBytes(24).toString("hex")}`;
       ep = await sqlOne<any>(
         `update webhook_endpoints
          set url = $1, subscribed_events = $2, is_enabled = $3,
              signing_secret_encrypted = $4, secret_prefix = $5, updated_at = now()
          where id = $6 returning *`,
-        [cleanUrl, JSON.stringify(events), isEnabled, encryptWebhookSecret(plaintextSecret), plaintextSecret.slice(0, 14), existing.id]
+        [cleanUrl, JSON.stringify(events), isEnabled, encryptWebhookSecret(plaintextSecret), customSecret !== null ? "custom" : plaintextSecret.slice(0, 14), existing.id]
       );
     } else {
       ep = await sqlOne<any>(
@@ -1898,7 +1914,9 @@ export async function configureIntegrationWebhook(user: SessionUser, body: any) 
     subscribed_events: events,
     is_enabled: Boolean(ep.is_enabled),
   };
-  if (plaintextSecret) resp.signing_secret = plaintextSecret;
+  // The caller already knows a supplied secret; never echo it or expose any of its characters.
+  if (plaintextSecret && customSecret === null) resp.signing_secret = plaintextSecret;
+  if (customSecret !== null) resp.custom_secret_saved = true;
   return j(resp);
 }
 

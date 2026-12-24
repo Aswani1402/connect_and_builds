@@ -41,6 +41,8 @@ A selected order may still require approval. Handle invalid state (400 or 409), 
 
 ## Receive events
 
+The authorised builder can save AMAL's custom signing secret in Builder → Integrations → Builder Webhook URL. Alternatively, Connect and Build generates a secret. The optional management field is `signing_secret` on `PUT /api/v1/integrations/webhook` (builder session, not the external API key). A custom value must be 16–512 UTF-8 bytes without control characters; exact bytes are preserved, encrypted at rest, and the response does not echo the secret. Omit the field to retain the existing secret, or request automatic rotation separately. A supplied custom secret and `rotate_secret: true` are mutually exclusive.
+
 Save the signing secret separately. Verify `X-ConnectAndBuilds-Signature` as `sha256=` followed by the hex HMAC-SHA256 of the ASCII `X-ConnectAndBuilds-Timestamp`, a period and the exact raw body, using the UTF-8 secret and a constant-time comparison. Reject timestamps outside five minutes and deduplicate by `X-ConnectAndBuilds-Event-Id`. Legacy X-Nanjil-* headers remain available and carry identical values. Return 2xx after persisting the event. Use the settings test to check the recorded response.
 
 ## Local contract exercise

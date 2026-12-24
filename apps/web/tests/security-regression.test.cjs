@@ -2861,6 +2861,55 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     assert.equal(ownRead.body.requirement_id, first.body.requirement_id);
   });
 
+  it("accepts a custom AMAL secret without exposing it and signs with its exact bytes", async () => {
+    const token = freshBuilderToken();
+    await issueBuilderKey(token);
+    const url = "https://example.com/hooks/procurement";
+    const custom = crypto.randomBytes(32).toString("hex") + " AMAL ";
+    const save = (body) => callRoute("PUT", "/api/v1/integrations/webhook", { token, body: { url, ...body } });
+    const saved = await save({ signing_secret: custom });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.custom_secret_saved, true);
+    assert.equal(saved.body.signing_secret, undefined);
+    assert.equal(saved.body.secret_prefix, "custom");
+    const ep = activeMockDb.state.webhook_endpoints[0];
+    const encrypted = ep.signing_secret_encrypted;
+    assert.ok(encrypted.startsWith("enc_v1:"));
+    assert.equal(encrypted.includes(custom), false);
+    const cfg = await callRoute("GET", "/api/v1/integrations/config", { token });
+    assert.equal(JSON.stringify(cfg.body).includes(custom), false);
+    assert.equal((await save({})).status, 200);
+    for (const body of [{ signing_secret: "short" }, { signing_secret: custom, rotate_secret: true }, { signing_secret: custom + "\n" }, { signing_secret: "x".repeat(513) }]) {
+      assert.equal((await save(body)).status, 422);
+      assert.equal(activeMockDb.state.webhook_endpoints[0].signing_secret_encrypted, encrypted);
+    }
+    const captured = [];
+    integrationsLib.setWebhookPostTransport(async (url, raw, headers) => {
+      captured.push({ raw, headers });
+      return { status: 200, body: "ok" };
+    });
+    try {
+      const test = async (key) => {
+        const response = await callRoute("POST", "/api/v1/integrations/webhook/test", { token });
+        assert.equal(response.status, 200);
+        assert.equal(response.body.status, "delivered");
+        const { raw, headers } = captured.at(-1);
+        const expected = "sha256=" + crypto.createHmac("sha256", Buffer.from(key, "utf8"))
+          .update(headers["X-ConnectAndBuilds-Timestamp"] + ".").update(raw).digest("hex");
+        assert.equal(headers["X-ConnectAndBuilds-Signature"], expected);
+      };
+      await test(custom);
+      const replacement = crypto.randomBytes(32).toString("hex");
+      assert.equal((await save({ signing_secret: replacement })).body.custom_secret_saved, true);
+      await test(replacement);
+      const rotated = await save({ rotate_secret: true });
+      assert.ok(rotated.body.signing_secret.startsWith("whsec_"));
+      await test(rotated.body.signing_secret);
+    } finally {
+      integrationsLib.setWebhookPostTransport(null);
+    }
+  });
+
   it("configures signed webhooks, verifies signatures, retries failures and gates cron with CRON_SECRET", async () => {
     const token = freshBuilderToken();
     await issueBuilderKey(token);

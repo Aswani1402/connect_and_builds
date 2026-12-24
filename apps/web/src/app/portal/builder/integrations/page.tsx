@@ -36,6 +36,7 @@ export default function BuilderIntegrationsPage() {
   const [webhookEnabled, setWebhookEnabled] = useState<boolean>(true);
   const [webhookEvents, setWebhookEvents] = useState<string[]>(ALL_EVENTS);
   const [revealedWebhookSecret, setRevealedWebhookSecret] = useState<string | null>(null);
+  const [customWebhookSecret, setCustomWebhookSecret] = useState<string>("");
   const [testing, setTesting] = useState<boolean>(false);
   const [testResult, setTestResult] = useState<any>(null);
   const [retryingId, setRetryingId] = useState<string | null>(null);
@@ -156,7 +157,13 @@ export default function BuilderIntegrationsPage() {
   const handleSaveWebhook = async (rotateSecret = false) => {
     setError(null);
     setNotice(null);
+    if (rotateSecret && customWebhookSecret) {
+      setError("Clear the custom secret field to generate a new secret instead.");
+      return;
+    }
     if (rotateSecret && !window.confirm("Rotate the signing secret? Update the receiver before the next delivery.")) return;
+    if (customWebhookSecret && data?.webhooks?.[0] &&
+        !window.confirm("Replace the current signing secret with the AMAL-provided value? Update the receiver before the next delivery.")) return;
     setTestResult(null);
     if (webhookEvents.length === 0) {
       setError("Select at least one event for the webhook to receive.");
@@ -171,10 +178,16 @@ export default function BuilderIntegrationsPage() {
           subscribed_events: webhookEvents,
           is_enabled: webhookEnabled,
           rotate_secret: rotateSecret,
+          ...(customWebhookSecret ? { signing_secret: customWebhookSecret } : {}),
         }),
       });
-      if (res.signing_secret) setRevealedWebhookSecret(res.signing_secret);
-      setNotice(rotateSecret ? "Webhook saved and signing secret rotated." : "Webhook URL saved.");
+      if (res.custom_secret_saved) {
+        setRevealedWebhookSecret(null);
+        setCustomWebhookSecret("");
+      } else if (res.signing_secret) {
+        setRevealedWebhookSecret(res.signing_secret);
+      }
+      setNotice(res.custom_secret_saved ? "Custom AMAL signing secret saved securely." : rotateSecret ? "Webhook saved and signing secret rotated." : "Webhook URL saved.");
       await loadConfig(token);
     } catch (err: any) {
       setError(err?.message || "Failed to save the webhook URL.");
@@ -662,6 +675,27 @@ export default function BuilderIntegrationsPage() {
           />
         </div>
 
+        <div className="space-y-1">
+          <label htmlFor="custom-webhook-secret" className="block text-xs font-black uppercase">
+            Custom AMAL webhook signing secret (optional)
+          </label>
+          <input
+            id="custom-webhook-secret"
+            type="password"
+            autoComplete="new-password"
+            spellCheck={false}
+            value={customWebhookSecret}
+            onChange={(e) => setCustomWebhookSecret(e.target.value)}
+            placeholder="Enter the shared secret from AMAL"
+            maxLength={512}
+            className="w-full border-2 border-[#2C2624] p-2.5 font-mono text-xs font-bold"
+          />
+          <p className="text-[11px] font-bold text-[#2C2624]/70">
+            Leave blank to keep your existing secret, or generate one for a new endpoint. Enter an AMAL-provided
+            secret (16–512 UTF-8 bytes) to use it exactly as supplied. It is encrypted and never displayed again.
+          </p>
+        </div>
+
         <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-black uppercase">
           <input
             type="checkbox"
@@ -735,7 +769,8 @@ export default function BuilderIntegrationsPage() {
           <button
             type="button"
             onClick={() => handleSaveWebhook(true)}
-            className="border-2 border-[#2C2624] bg-white px-4 py-2 text-xs font-black uppercase hover:bg-[#FEF7EC]"
+            disabled={Boolean(customWebhookSecret)}
+            className="border-2 border-[#2C2624] bg-white px-4 py-2 text-xs font-black uppercase hover:bg-[#FEF7EC] disabled:cursor-not-allowed disabled:opacity-60"
           >
             Rotate Signing Secret
           </button>

@@ -153,3 +153,46 @@ def test_stage3_webhook_config_validation_ssrf_and_secret_redaction(monkeypatch)
     assert "signing_secret_encrypted" not in wh
     assert "signing_secret" not in wh
     assert wh.get("secret_prefix")
+
+def test_stage3_custom_amal_webhook_secret(monkeypatch):
+    import hashlib
+    import hmac
+    import secrets
+
+    captured = []
+    def _fake_post(url, body_bytes, headers, timeout=5.0):
+        captured.append((body_bytes, headers))
+        return 200, "ok"
+
+    monkeypatch.setattr(wh_mod, "http_post_transport", _fake_post)
+    suf = _suf()
+    auth = _register_builder(f"stage3_custom_{suf}@builder.test", f"Stage3 Custom {suf}")
+    custom = secrets.token_hex(32) + " AMAL "
+    def save(**body):
+        return client.put(f"{API}/integrations/webhook", json={"url": "https://example.com/hooks/amal", **body}, headers=auth)
+
+    response = save(signing_secret=custom)
+    assert response.status_code == 200, response.text
+    assert response.json()["custom_secret_saved"] is True
+    assert "signing_secret" not in response.json()
+    assert response.json()["secret_prefix"] == "custom"
+    assert custom not in client.get(f"{API}/integrations/config", headers=auth).text
+    assert save().status_code == 200
+    for bad in (dict(signing_secret="short"), dict(signing_secret=custom, rotate_secret=True), dict(signing_secret=custom + "\n")):
+        assert save(**bad).status_code == 422
+
+    def check_signature(secret):
+        response = client.post(f"{API}/integrations/webhook/test", headers=auth)
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "delivered"
+        raw, headers = captured[-1]
+        expected = "sha256=" + hmac.new(secret.encode(), str(headers["X-Nanjil-Timestamp"]).encode() + b"." + raw, hashlib.sha256).hexdigest()
+        assert headers["X-Nanjil-Signature"] == expected
+
+    check_signature(custom)
+    replacement = secrets.token_hex(32)
+    assert save(signing_secret=replacement).json()["custom_secret_saved"] is True
+    check_signature(replacement)
+    generated = save(rotate_secret=True).json()["signing_secret"]
+    assert generated.startswith("whsec_")
+    check_signature(generated)

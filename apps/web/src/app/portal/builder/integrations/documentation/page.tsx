@@ -134,6 +134,7 @@ Content-Type: application/json
       </Section>
 
       <Section title="Outbound webhooks">
+        <p>Connect and Build can generate a signing secret, or the authorised builder can supply AMAL&apos;s custom secret from Integrations → Builder Webhook URL. A supplied secret must be 16–512 UTF-8 bytes without control characters; it is stored encrypted and is never returned in settings. Management requests may send <code>signing_secret</code> on <code>PUT /api/v1/integrations/webhook</code> using a builder session. Omit it to keep an existing secret; automatic rotation and a custom secret cannot be requested together.</p>
         <p>Supported events: <code>rfq.created</code>, <code>quote.received</code>, <code>quotation.submitted</code>, <code>quotation.revised</code>, <code>rfq.comparison_ready</code>, <code>rfq.comparison.ready</code>, <code>rfq.completed</code>, <code>rfq.collection_extended</code>, <code>purchase_order.created</code>, <code>purchase_order.status_updated</code>, plus on-demand <code>webhook.test</code>. Event availability depends on the workflow action; treat unknown fields as forward-compatible.</p>
         <p>Every delivery is a JSON POST with the Connect and Build headers below. The legacy X-Nanjil headers are still sent with identical values to support existing clients.</p>
         <ul className="space-y-1">

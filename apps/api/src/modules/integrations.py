@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -231,6 +231,7 @@ class ConfigureWebhookRequest(BaseModel):
     subscribed_events: List[str] = Field(default_factory=lambda: ["rfq.created", "quote.received", "rfq.completed"])
     is_enabled: bool = True
     rotate_secret: bool = False
+    signing_secret: Optional[SecretStr] = None
 
 
 @router.get("/config")
@@ -602,6 +603,16 @@ def configure_webhook_endpoint(
     clean_url = req.url.strip()
     if not _is_valid_webhook_url(clean_url):
         raise HTTPException(status_code=422, detail="Webhook URL must be a public HTTPS endpoint.")
+    custom_secret = req.signing_secret.get_secret_value() if req.signing_secret is not None else None
+    if custom_secret is not None:
+        try:
+            secret_bytes = custom_secret.encode("utf-8")
+        except UnicodeEncodeError:
+            raise HTTPException(status_code=422, detail="Custom signing secret must be valid UTF-8.")
+        if not custom_secret.strip() or not 16 <= len(secret_bytes) <= 512 or any(ord(ch) < 32 or ord(ch) == 127 for ch in custom_secret):
+            raise HTTPException(status_code=422, detail="Custom signing secret must be 16–512 UTF-8 bytes with no control characters.")
+        if req.rotate_secret:
+            raise HTTPException(status_code=422, detail="Choose either a custom signing secret or automatic rotation, not both.")
     events = [ev for ev in req.subscribed_events if ev in ALLOWED_WEBHOOK_EVENTS]
     if not events:
         events = ["rfq.created", "quote.received", "rfq.completed"]
@@ -609,13 +620,13 @@ def configure_webhook_endpoint(
     ep = db.query(WebhookEndpoint).filter(WebhookEndpoint.integration_id == intg.id).first()
     plaintext_secret: Optional[str] = None
     if not ep:
-        plaintext_secret = f"whsec_{secrets.token_hex(24)}"
+        plaintext_secret = custom_secret if custom_secret is not None else f"whsec_{secrets.token_hex(24)}"
         ep = WebhookEndpoint(
             integration_id=intg.id,
             org_id=org.id,
             url=clean_url,
             signing_secret_encrypted=encrypt_webhook_secret(plaintext_secret),
-            secret_prefix=plaintext_secret[:14],
+            secret_prefix="custom" if custom_secret is not None else plaintext_secret[:14],
             subscribed_events=json.dumps(events),
             is_enabled=req.is_enabled,
         )
@@ -624,10 +635,10 @@ def configure_webhook_endpoint(
         ep.url = clean_url
         ep.subscribed_events = json.dumps(events)
         ep.is_enabled = req.is_enabled
-        if req.rotate_secret:
-            plaintext_secret = f"whsec_{secrets.token_hex(24)}"
+        if custom_secret is not None or req.rotate_secret:
+            plaintext_secret = custom_secret if custom_secret is not None else f"whsec_{secrets.token_hex(24)}"
             ep.signing_secret_encrypted = encrypt_webhook_secret(plaintext_secret)
-            ep.secret_prefix = plaintext_secret[:14]
+            ep.secret_prefix = "custom" if custom_secret is not None else plaintext_secret[:14]
     db.commit()
     db.refresh(ep)
 
@@ -648,8 +659,10 @@ def configure_webhook_endpoint(
         "subscribed_events": events,
         "is_enabled": bool(ep.is_enabled),
     }
-    if plaintext_secret:
+    if plaintext_secret and custom_secret is None:
         resp["signing_secret"] = plaintext_secret
+    if custom_secret is not None:
+        resp["custom_secret_saved"] = True
     return resp
 
 
