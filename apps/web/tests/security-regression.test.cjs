@@ -265,6 +265,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         state.requirement_line_items.push({
           id: item.id,
           requirement_id: p.requirement_id,
+          external_item_id: item.external_item_id ?? null,
           material_id: item.material_id || null,
           service_id: item.service_id || null,
           material_name: item.material_name,
@@ -463,6 +464,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
           state.requirement_line_items.push({
             id: item.id,
             requirement_id: req.id,
+            external_item_id: item.external_item_id ?? null,
             material_id: item.material_id || null,
             service_id: item.service_id || null,
             material_name: item.material_name,
@@ -963,6 +965,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select rli.material_name") && q.includes("from rfq_line_items")) {
       return [];
     }
+    if (q === "select id as po_id, po_number, status, quote_id from purchase_orders where org_id = $1 and rfq_id = $2 order by created_at") {
+      return state.purchase_orders.filter(x => x.org_id === params[0] && x.rfq_id === params[1]).map(x => ({ ...x, po_id: x.id }));
+    }
     if (q.startsWith("select rfi.id as rfq_line_item_id, rli.* from rfq_line_items")) {
       return state.rfq_line_items
         .filter((x) => x.rfq_id === params[0])
@@ -1301,6 +1306,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         payment_terms: params[9], delivery_timeline: params[15] || null, notes: params[10],
         submission_fingerprint: fingerprint || null,
         submission_outcome: params[21] || null,
+        other_charges_paise: params[22] || 0,
+        revision_number: params[25] || 1,
+        previous_quote_id: params[26] || null,
         created_at: nextIso(), updated_at: nextIso(),
       };
       let updatedInv = invRow;
@@ -2279,7 +2287,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         .map((x) => {
           const v = state.vendors.find((vv) => vv.id === x.vendor_id);
           const ext = state.external_vendor_references.find((e) => e.org_id === params[1] && e.shadow_vendor_id === x.vendor_id);
-          return { vendor_id: x.vendor_id, vendor_name: v?.name || "Supplier", external_vendor_ref: ext?.external_vendor_ref || null };
+          return { ...x, vendor_id: x.vendor_id, vendor_name: v?.name || "Supplier", external_vendor_ref: ext?.external_vendor_ref || null };
         });
     }
     if (q.startsWith("insert into active_rfq_line_item_claims")) {
@@ -2859,6 +2867,79 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     });
     assert.equal(ownRead.status, 200);
     assert.equal(ownRead.body.requirement_id, first.body.requirement_id);
+  });
+
+  it("maps same-name AMAL lines through create, RFQ revisions, quote revisions and signed webhooks", async () => {
+    const token = freshBuilderToken();
+    const { api_key: apiKey } = await issueBuilderKey(token);
+    const config = await callRoute("PUT", "/api/v1/integrations/webhook", {
+      token, body: { url: "https://example.com/hooks/amal-items", subscribed_events: ["rfq.created", "quote.received"] },
+    });
+    assert.equal(config.status, 200);
+    const events = [];
+    integrationsLib.setWebhookPostTransport(async (url, raw, headers) => {
+      events.push(JSON.parse(raw.toString("utf8")));
+      return { status: 200, body: "ok" };
+    });
+    try {
+      const body = { ...inboundRequirementBody(), builder_reference: "AMAL-MAPPED", items: [
+        { external_item_id: "AMAL-01", material: "OPC 53 Cement", quantity: 2, unit: "Bags" },
+        { external_item_id: "AMAL-02", material: "OPC 53 Cement", quantity: 3, unit: "Bags" },
+      ] };
+      const create = async (payload, key) => callRoute("POST", "/api/v1/integrations/requirements", { apiKey, body: payload, headers: { "idempotency-key": key } });
+      const bad = await create({...body, items: [body.items[0], body.items[0]]}, "invalid-items");
+      assert.equal(bad.status, 422);
+      const missing = await create({...body, items: [body.items[0], {...body.items[1], external_item_id: null}]}, "missing-items");
+      assert.equal(missing.status, 422);
+      const first = await create(body, "mapped-items");
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      const ids = rows => Object.fromEntries(rows.map(x => [x.external_item_id, x]));
+      assert.deepEqual(Object.keys(ids(first.body.items)), ["AMAL-01","AMAL-02"]);
+      const original = ids(first.body.items);
+      assert.notEqual(original["AMAL-01"].requirement_line_item_id, original["AMAL-02"].requirement_line_item_id);
+      assert.deepEqual((await create(body,"mapped-items")).body.items, first.body.items);
+      assert.equal((await create({...body, items: [...body.items].reverse()}, "mapped-items")).status,409);
+      const revise = (rfq, items) => callRoute("POST", `/api/v1/integrations/rfqs/${rfq}/revise`, {apiKey, body: {items}});
+      const lost = await revise(first.body.rfq_id, [{...body.items[0], external_item_id: null}]);
+      assert.equal(lost.status,422);
+      const reused = await revise(first.body.rfq_id, []);
+      assert.equal(reused.status,200,JSON.stringify(reused.body));
+      const reusedIds = ids(reused.body.items);
+      assert.equal(reusedIds["AMAL-01"].requirement_line_item_id,original["AMAL-01"].requirement_line_item_id);
+      assert.notEqual(reusedIds["AMAL-01"].rfq_line_item_id,original["AMAL-01"].rfq_line_item_id);
+      const revised = await revise(reused.body.rfq_id,[{...body.items[1], quantity: 4},body.items[0]]);
+      assert.equal(revised.status,200,JSON.stringify(revised.body));
+      const current = ids(revised.body.items);
+      assert.equal(current["AMAL-02"].quantity,4);
+      assert.notEqual(current["AMAL-02"].requirement_line_item_id,original["AMAL-02"].requirement_line_item_id);
+      const history = await callRoute("GET", `/api/v1/integrations/rfqs/${first.body.rfq_id}`, {apiKey});
+      assert.equal(ids(history.body.items)["AMAL-02"].quantity,3);
+      const read = await callRoute("GET", `/api/v1/integrations/rfqs/${revised.body.rfq_id}`,{apiKey});
+      assert.equal(read.status,200);
+      assert.deepEqual(ids(read.body.items),current);
+      const inviteToken = new URL("https://example.com"+read.body.quote_links[0].signed_path).searchParams.get("t");
+      assert.ok(inviteToken);
+      const makeQuote = rate => ({rfq_id: revised.body.rfq_id, invite_token: inviteToken, business_name: "Synthetic AMAL Supplier", contact_person: "Test Supplier", phone: "9876543210", gstin: "33AAAAA0000A1Z5", delivery_timeline: "3 days", payment_terms: "Net 20", items: revised.body.items.map(x => ({requirement_line_item_id:x.requirement_line_item_id, material_name:x.material, quantity:x.quantity, unit:x.unit, unit_price_paise:rate,tax_rate_bps:1800,external_item_id:"IGNORED-VENDOR-INPUT"}))});
+      const q1 = await callRoute("POST","/api/v1/procurement/quotes",{body:makeQuote(10003)});
+      assert.equal(q1.status,200,JSON.stringify(q1.body));
+      const q2 = await callRoute("POST","/api/v1/procurement/quotes",{body:makeQuote(10000)});
+      assert.equal(q2.status,200,JSON.stringify(q2.body));
+      const cmp = await callRoute("GET",`/api/v1/integrations/rfqs/${revised.body.rfq_id}/quotes`,{apiKey});
+      assert.equal(cmp.status,200,JSON.stringify(cmp.body));
+      assert.equal(cmp.body.comparison_matrix.length,2);
+      for(const q of cmp.body.comparison_matrix){
+        assert.deepEqual(Object.keys(ids(q.items)).sort(),["AMAL-01","AMAL-02"]);
+        for(const line of q.items) assert.equal(line.rfq_line_item_id,current[line.external_item_id].rfq_line_item_id);
+      }
+      const latest = cmp.body.comparison_matrix.find(q => q.is_latest_revision);
+      assert.equal(latest.quote_id,q2.body.quote_id);
+      assert.equal(latest.previous_quote_id,q1.body.quote_id);
+      const quoteEvents = events.filter(x => x.event === "quote.received");
+      assert.equal(quoteEvents.length,2);
+      assert.equal(quoteEvents[1].quote.revision_number,2);
+      for(const ev of quoteEvents) assert.deepEqual(Object.keys(ids(ev.quote.items)).sort(),["AMAL-01","AMAL-02"]);
+      assert.deepEqual(Object.keys(ids(events.find(x => x.event === "rfq.created").items)),["AMAL-01","AMAL-02"]);
+    } finally { integrationsLib.setWebhookPostTransport(null); }
   });
 
   it("accepts a custom AMAL secret without exposing it and signs with its exact bytes", async () => {

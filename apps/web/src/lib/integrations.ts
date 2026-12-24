@@ -320,6 +320,8 @@ export async function buildRfqComparisonData(rfq: any) {
 
   const expectedItems = rfqItems.map((it: any) => ({
     requirement_line_item_id: it.id,
+    rfq_line_item_id: it.rfq_line_item_id,
+    external_item_id: it.external_item_id ?? null,
     ...catalogueIds(it),
     material_name: it.material_name,
     requirement_kind: it.requirement_kind || (it.service_id ? "service" : "material"),
@@ -332,6 +334,7 @@ export async function buildRfqComparisonData(rfq: any) {
     target_price_paise: it.target_price_paise !== null && it.target_price_paise !== undefined ? num(it.target_price_paise) : null,
   }));
 
+  const identityByRli = new Map(expectedItems.map(item => [item.requirement_line_item_id, item]));
   const summary = {
     invited_vendors: invitedVendorIds.size,
     quotes_received: quotes.length,
@@ -433,6 +436,8 @@ export async function buildRfqComparisonData(rfq: any) {
       const lineEntry = {
         quote_line_item_id: li.id,
         requirement_line_item_id: li.requirement_line_item_id,
+        rfq_line_item_id: identityByRli.get(li.requirement_line_item_id)?.rfq_line_item_id ?? null,
+        external_item_id: identityByRli.get(li.requirement_line_item_id)?.external_item_id ?? null,
         material_name: li.material_name,
         brand: li.brand || null,
         manufacturer: li.manufacturer || null,
@@ -461,6 +466,8 @@ export async function buildRfqComparisonData(rfq: any) {
       lineByName[nameKey] = bucket;
       lineList.push({
         requirement_line_item_id: li.requirement_line_item_id,
+        rfq_line_item_id: identityByRli.get(li.requirement_line_item_id)?.rfq_line_item_id ?? null,
+        external_item_id: identityByRli.get(li.requirement_line_item_id)?.external_item_id ?? null,
         material: li.material_name,
         brand: li.brand || null,
         manufacturer: li.manufacturer || null,
@@ -1043,6 +1050,7 @@ export async function emitIntegrationEvent(opts: {
           body.rfq_id = opts.rfq.id;
           body.revision = num(opts.rfq.revision) || 1;
           body.quote_links = buildBoundQuoteLinks(opts.rfq.id, invs);
+          body.items = await inboundLines(opts.rfq.id);
         } else if (opts.eventType === "quote.received" && opts.rfq && opts.quote) {
           const v = await sqlOne<any>(`select name, contact_person from vendors where id = $1`, [opts.quote.vendor_id]);
           const ext = await sqlOne<any>(
@@ -1051,6 +1059,7 @@ export async function emitIntegrationEvent(opts: {
           );
           const qLines = await sql<any>(`select * from quote_line_items where quote_id = $1`, [opts.quote.id]);
           const comp = await buildRfqComparisonData(opts.rfq);
+          const itemIdentity = new Map((comp.requirement_items || []).map((it: any) => [it.requirement_line_item_id, it]));
           const storedInbound = await readStoredInboundPayload(opts.rfq.requirement_id);
           const externalPoId = storedInbound?.external_po_id || storedInbound?.builder_reference || opts.reqRow?.external_id || null;
           const externalProjectId = storedInbound?.external_project_id || storedInbound?.project?.external_id || null;
@@ -1069,6 +1078,8 @@ export async function emitIntegrationEvent(opts: {
             quote_id: opts.quote.quote_number,
             id: opts.quote.id,
             quote_number: opts.quote.quote_number,
+            revision_number: num(opts.quote.revision_number) || 1,
+            previous_quote_id: opts.quote.previous_quote_id ?? null,
             vendor: {
               vendor_id: opts.quote.vendor_id,
               vendor_ref: ext?.external_vendor_ref || opts.quote.vendor_id,
@@ -1078,6 +1089,8 @@ export async function emitIntegrationEvent(opts: {
             },
             items: qLines.map((li) => ({
               requirement_line_item_id: li.requirement_line_item_id,
+              rfq_line_item_id: itemIdentity.get(li.requirement_line_item_id)?.rfq_line_item_id ?? null,
+              external_item_id: itemIdentity.get(li.requirement_line_item_id)?.external_item_id ?? null,
               material: li.material_name,
               brand: li.brand || null,
               requested_quantity: num(li.quantity),
@@ -2190,7 +2203,26 @@ async function replayRequirement(orgId: string, stored: any) {
   return j({
     detail: "Duplicate idempotency key; returning existing requirement.", duplicate: true, ...stored,
     ...fields, collection_deadline: fields.collection_original_deadline ?? fields.collection_deadline,
+    items: rfq ? await inboundLines(stored.rfq_id) : [],
   }, 200);
+}
+
+// An opaque, case-sensitive partner line ID; no implicit trimming, renaming or name matching.
+function validateExternalItemIds(items: any[], requireAll = false): Response | null {
+  const supplied = items.some(item => item?.external_item_id !== undefined && item?.external_item_id !== null);
+  if (!supplied && !requireAll) return null;
+  const seen = new Set<string>();
+  for (let i = 0; i < items.length; i++) {
+    const value = items[i]?.external_item_id;
+    if (typeof value !== "string" || !value || value !== value.trim() ||
+        Array.from(value).length > 128 ||
+        Array.from(value).some(ch => { const n = ch.codePointAt(0)!; return n < 32 || n === 127 || (n >= 0xd800 && n <= 0xdfff); })) {
+      return errResp(422, `Item #${i + 1}: external_item_id must be a nonblank string of 1–128 characters without surrounding spaces or control characters; provide it for every item when mapping is enabled.`);
+    }
+    if (seen.has(value)) return errResp(422, "Duplicate external_item_id in this RFQ revision.");
+    seen.add(value);
+  }
+  return null;
 }
 
 export async function handleInboundRequirement(req: NextRequest, body: any) {
@@ -2209,6 +2241,8 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
   if (!delivLoc) return errResp(422, "delivery_location is required.");
   const items = Array.isArray(body?.items) ? body.items : [];
   if (items.length === 0) return errResp(422, "At least one material or service item is required.");
+  const itemIdError = validateExternalItemIds(items);
+  if (itemIdError) return itemIdError;
 
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
@@ -2233,7 +2267,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
     "nanjil_vendor_ids", "external_vendors", "comparison_window_minutes", "notes", "currency",
   ]);
   const KNOWN_ITEM_KEYS = new Set([
-    "material", "material_name", "material_id", "material_code", "service_id", "service_code",
+    "external_item_id", "material", "material_name", "material_id", "material_code", "service_id", "service_code",
     "brand_id", "product_id", "product_variant_id", "orderable_variant_id",
     "subcategory_name", "quantity", "unit", "duration_text", "capacity_or_workers", "target_price_paise",
     "specifications", "spec_notes", "size", "size_dimensions", "dimensions", "grade", "grade_type",
@@ -2349,6 +2383,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
         ? Math.round(Number(targetPriceRaw))
         : null;
     resolvedItems.push({
+      externalItemId: item.external_item_id ?? null,
       ids: ref.ids,
       materialId: ref.matId,
       serviceId: ref.svcId,
@@ -2428,6 +2463,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
       comparison_window_minutes: rfqWindow === null ? null : rfqWindow,
       items: resolvedItems.map((it) => ({
         id: newId("rli"),
+        external_item_id: it.externalItemId,
         ...it.ids,
         material_id: it.materialId || "",
         service_id: it.serviceId || "",
@@ -2529,7 +2565,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
 
   await scheduleComparisonWindowIfConfigured(orgId, newRfq);
 
-  return j({ ...respPayload, ...collectionFields(newRfq) }, 200);
+  return j({ ...respPayload, ...collectionFields(newRfq), items: await inboundLines(newRfq.id) }, 200);
 }
 
 export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: any) {
@@ -2550,6 +2586,11 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
   if (!reqRow) return errResp(404, "Parent requirement not found");
 
   const rawItems = Array.isArray(body?.items) && body.items.length > 0 ? body.items : [];
+  if (rawItems.length) {
+    const previousLines = await inboundLines(oldRfq.id);
+    const itemIdError = validateExternalItemIds(rawItems, previousLines.some(row => row.external_item_id !== null));
+    if (itemIdError) return itemIdError;
+  }
   const revisedItems: any[] = [];
   for (let i = 0; i < rawItems.length; i++) {
     const item = rawItems[i];
@@ -2563,6 +2604,7 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
     if (!itemName) return errResp(422, `Revised item #${i + 1} requires a material or service reference.`);
     revisedItems.push({
       id: newId("rli"),
+      external_item_id: item.external_item_id ?? null,
       ...ref.ids,
       material_id: ref.matId || "",
       service_id: ref.svcId || "",
@@ -2654,6 +2696,7 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
     rfq_id: newRfq.id,
     nanjil_rfq_id: newRfq.rfq_number,
     revision: newRevision,
+    items: await inboundLines(newRfq.id),
   });
 }
 
@@ -2673,6 +2716,7 @@ async function inboundLines(rfqId: string) {
      where rfi.rfq_id = $1 order by rfi.issue_order, rli.id`, [rfqId]);
   return rows.map(row => ({
     ...catalogueIds(row), requirement_line_item_id: row.id, rfq_line_item_id: row.rfq_line_item_id,
+    external_item_id: row.external_item_id ?? null,
     material: row.material_name, quantity: num(row.quantity), unit: row.unit, specifications: row.spec_notes,
   }));
 }

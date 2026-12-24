@@ -99,7 +99,7 @@ def _register_vendor(suf: str):
     return headers, vendor_id
 
 
-def _setup_ctx(*, with_platform: bool = True):
+def _setup_ctx(*, with_platform: bool = True, external_item_id=None):
     suf = _suf()
     buyer_h = _register_builder(suf)
     key_resp = client.post(f"{API}/integrations/api-keys", json={"label": f"Stage2 {suf}"}, headers=buyer_h)
@@ -128,6 +128,8 @@ def _setup_ctx(*, with_platform: bool = True):
         "items": [{"material": "OPC 53 Grade Cement", "quantity": 50, "unit": "Bags", "specifications": "st2"}],
         "external_vendors": [{"vendor_ref": f"EXT-{suf}", "name": f"Stage2 External Supplier {suf}"}],
     }
+    if external_item_id is not None:
+        body["items"][0]["external_item_id"] = external_item_id
     if platform_vendor_id:
         body["nanjil_vendor_ids"] = [platform_vendor_id]
     r = client.post(
@@ -151,6 +153,8 @@ def _setup_ctx(*, with_platform: bool = True):
     ctx = {
         "suf": suf,
         "buyer_h": buyer_h,
+        "api_h": {"Authorization": f"Bearer {raw_key}"},
+        "created": data,
         "rfq_id": data["rfq_id"],
         "ext_vendor_id": ext_link["vendor_id"],
         "ext_ref": ext_link.get("external_vendor_ref") or f"EXT-{suf}",
@@ -572,3 +576,46 @@ def test_vendor_history_notes_and_line_failure_rollback(captured, monkeypatch):
 
     assert len(_quote_events(captured, ctx["rfq_id"])) == 2
     assert client.post(path, json=body).json()["revision_number"] == 3
+
+def test_amal_external_item_reference_and_vendor_revisions(captured):
+    ctx = _setup_ctx(with_platform=False, external_item_id="AMAL-ITEM-01")
+    auth, old = ctx["api_h"], ctx["rfq_id"]
+    first = ctx["created"]["items"][0]
+    assert first["external_item_id"] == "AMAL-ITEM-01"
+    assert first["requirement_line_item_id"]
+    assert first["rfq_line_item_id"]
+    for rate in (10003, 10000):
+        payload = _quote_payload(ctx, token=ctx["ext_token"], line=ctx["line"], price=rate)
+        if rate == 10003:
+            payload["items"][0]["external_item_id"] = "UNTRUSTED"
+            assert client.post(f"{API}/procurement/quotes", json=payload).status_code == 422
+            payload["items"][0].pop("external_item_id")
+        res = client.post(f"{API}/procurement/quotes", json=payload)
+        assert res.status_code == 200, res.text
+    compare = client.get(f"{API}/integrations/rfqs/{old}/quotes", headers=auth).json()
+    assert len(compare["comparison_matrix"]) == 2
+    latest = next(q for q in compare["comparison_matrix"] if q["is_latest_revision"])
+    assert latest["revision_number"] == 2
+    for q in compare["comparison_matrix"]:
+        assert q["items"][0]["external_item_id"] == "AMAL-ITEM-01"
+        assert q["items"][0]["rfq_line_item_id"] == first["rfq_line_item_id"]
+    events = _quote_events(captured, old)
+    assert len(events) == 2
+    for event in events:
+        assert event["json"]["quote"]["items"][0]["external_item_id"] == "AMAL-ITEM-01"
+    assert events[-1]["json"]["quote"]["revision_number"] == 2
+    bad = client.post(f"{API}/integrations/rfqs/{old}/revise", json={"items":[{"material":"OPC 53 Grade Cement","quantity":55,"unit":"Bags"}]}, headers=auth)
+    assert bad.status_code == 422
+    reuse = client.post(f"{API}/integrations/rfqs/{old}/revise", json={}, headers=auth)
+    assert reuse.status_code == 200, reuse.text
+    reused = reuse.json()["items"][0]
+    assert reused["external_item_id"] == first["external_item_id"]
+    assert reused["requirement_line_item_id"] == first["requirement_line_item_id"]
+    assert reused["rfq_line_item_id"] != first["rfq_line_item_id"]
+    new = client.post(f"{API}/integrations/rfqs/{reuse.json()['rfq_id']}/revise", json={"items":[{"external_item_id":"AMAL-ITEM-01","material":"OPC 53 Grade Cement","quantity":55,"unit":"Bags"}]}, headers=auth)
+    assert new.status_code == 200, new.text
+    revised = new.json()["items"][0]
+    assert revised["external_item_id"] == first["external_item_id"]
+    assert revised["quantity"] == 55
+    assert revised["requirement_line_item_id"] != first["requirement_line_item_id"]
+    assert client.get(f"{API}/integrations/rfqs/{old}",headers=auth).json()["items"][0]["quantity"] == 50

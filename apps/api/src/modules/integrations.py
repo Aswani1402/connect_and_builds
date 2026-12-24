@@ -767,6 +767,7 @@ class IntegrationProjectInput(BaseModel):
 
 
 class IntegrationItemInput(BaseModel):
+    external_item_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     material: Optional[str] = None
     material_name: Optional[str] = None
     material_code: Optional[str] = None
@@ -779,6 +780,39 @@ class IntegrationItemInput(BaseModel):
     spec_notes: Optional[str] = None
     subcategory_name: Optional[str] = None
     brand: Optional[str] = Field(default=None, max_length=255)
+
+
+def _validate_external_item_ids(items, require_all=False):
+    """Preserve exact partner IDs, only unique within an RFQ revision."""
+    if not require_all and not any(item.external_item_id is not None for item in items):
+        return
+    seen = set()
+    for idx, item in enumerate(items, 1):
+        value = item.external_item_id
+        if not isinstance(value, str) or not value or value != value.strip() or len(value) > 128 or any(ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+            raise HTTPException(status_code=422, detail=f"Item #{idx}: external_item_id must be a nonblank string of 1–128 characters without surrounding spaces or control characters; provide it for every item when mapping is enabled.")
+        if value in seen:
+            raise HTTPException(status_code=422, detail="Duplicate external_item_id in this RFQ revision.")
+        seen.add(value)
+
+
+def _integration_rfq_items(rfq):
+    if not rfq:
+        return []
+    rows = sorted(rfq.line_items, key=lambda ri: (ri.issue_order is None, ri.issue_order or 0, ri.id))
+    return [{
+        "requirement_line_item_id": ri.requirement_line_item.id,
+        "rfq_line_item_id": ri.id,
+        "external_item_id": ri.requirement_line_item.external_item_id,
+        "material_id": ri.requirement_line_item.material_id,
+        "service_id": ri.requirement_line_item.service_id,
+        "material": ri.requirement_line_item.material_name,
+        "material_name": ri.requirement_line_item.material_name,
+        "quantity": int(ri.requirement_line_item.quantity),
+        "unit": ri.requirement_line_item.unit,
+        "specifications": ri.requirement_line_item.spec_notes,
+        "spec_notes": ri.requirement_line_item.spec_notes,
+    } for ri in rows if ri.requirement_line_item]
 
 
 class ExternalVendorInput(BaseModel):
@@ -1067,6 +1101,7 @@ def ingest_integration_requirement(
     if len(req.items) > 200:
         raise HTTPException(status_code=422, detail="At most 200 purchase items are allowed per request.")
 
+    _validate_external_item_ids(req.items)
     for idx, item in enumerate(req.items):
         mat_label = (item.material or item.material_name or "").strip()
         if not mat_label and not (item.material_id or item.material_code or item.service_id or item.service_code):
@@ -1085,7 +1120,12 @@ def ingest_integration_requirement(
         if rfq_window < 0 or rfq_window > 1440:
             raise HTTPException(status_code=422, detail="comparison_window_minutes must be between 0 and 1440.")
 
-    canonical_payload = json.dumps(req.model_dump(mode="json"), sort_keys=True)
+    canonical_data = req.model_dump(mode="json")
+    # Preserve hashes of pre-0048 requests that omitted the optional field.
+    for item_data in canonical_data["items"]:
+        if item_data.get("external_item_id") is None:
+            item_data.pop("external_item_id", None)
+    canonical_payload = json.dumps(canonical_data, sort_keys=True)
     req_hash = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
 
     # Check idempotency record
@@ -1177,6 +1217,7 @@ def ingest_integration_requirement(
         brand = (item.brand or "").strip() or None
         rli = RequirementLineItem(
             requirement_id=new_req.id,
+            external_item_id=item.external_item_id,
             material_id=mat_id,
             service_id=svc_id,
             material_name=r_name[:255],
@@ -1272,6 +1313,9 @@ def ingest_integration_requirement(
         quote_links = []
         public_link = None
 
+    mapped_items = _integration_rfq_items(new_rfq)
+    for result, mapped in zip(match_results, mapped_items):
+        result.update(mapped)
     resp_payload = {
         "nanjil_requirement_id": new_req.requirement_code,
         "requirement_id": new_req.id,
@@ -1375,8 +1419,8 @@ def revise_integration_rfq(
     )
     if not old_rfq:
         raise HTTPException(status_code=404, detail="RFQ not found")
-    if (old_rfq.status or "").lower() == "awarded":
-        raise HTTPException(status_code=400, detail="Cannot revise an already-awarded RFQ.")
+    if (old_rfq.status or "").lower() in {"closed", "awarded", "cancelled"}:
+        raise HTTPException(status_code=400, detail="Cannot revise a closed, awarded or cancelled RFQ.")
 
     req_obj = db.query(Requirement).filter(Requirement.id == old_rfq.requirement_id).first()
     rev_window = (
@@ -1386,6 +1430,8 @@ def revise_integration_rfq(
     )
     if rev_window is not None and (rev_window < 0 or rev_window > 1440):
         raise HTTPException(status_code=422, detail="comparison_window_minutes must be between 0 and 1440.")
+    if req.items:
+        _validate_external_item_ids(req.items, any(ri.requirement_line_item and ri.requirement_line_item.external_item_id is not None for ri in old_rfq.line_items))
     old_rfq.status = "closed"
     db.query(ActiveRFQLineItemClaim).filter(ActiveRFQLineItemClaim.rfq_id == old_rfq.id).delete(synchronize_session=False)
 
@@ -1397,6 +1443,7 @@ def revise_integration_rfq(
             mat_id, svc_id, r_name, r_sub, _match_info = _resolve_catalog_ref(db, item)
             rli = RequirementLineItem(
                 requirement_id=req_obj.id,
+                external_item_id=item.external_item_id,
                 material_id=mat_id,
                 service_id=svc_id,
                 material_name=r_name[:255],
@@ -1455,6 +1502,7 @@ def revise_integration_rfq(
         **collection_fields(new_rfq),
         "nanjil_rfq_id": new_rfq.rfq_number,
         "revision": new_rfq.revision,
+        "items": _integration_rfq_items(new_rfq),
     }
 
 
@@ -2302,6 +2350,7 @@ def get_integration_requirement(
         "status": req_obj.status,
         "delivery_address": req_obj.delivery_address,
         "delivery_date": req_obj.delivery_date.isoformat() if req_obj.delivery_date else None,
+        "items": _integration_rfq_items(rfqs[0]) if rfqs else [],
         "rfqs": [
             {"id": r.id, "rfq_number": r.rfq_number, "revision": getattr(r, "revision", 1), "status": r.status, **collection_fields(r)}
             for r in rfqs
@@ -2323,19 +2372,7 @@ def get_integration_rfq(
     )
     if not rfq:
         raise HTTPException(status_code=404, detail="RFQ not found")
-    items = []
-    for ri in rfq.line_items:
-        rli = ri.requirement_line_item
-        if rli:
-            items.append({
-                "requirement_line_item_id": rli.id,
-                "material_id": rli.material_id,
-                "service_id": getattr(rli, "service_id", None),
-                "material_name": rli.material_name,
-                "quantity": int(rli.quantity),
-                "unit": rli.unit,
-                "spec_notes": rli.spec_notes,
-            })
+    items = _integration_rfq_items(rfq)
     invs = db.query(RFQVendorInvitation).filter(RFQVendorInvitation.rfq_id == rfq.id).all()
     return {
         "id": rfq.id,

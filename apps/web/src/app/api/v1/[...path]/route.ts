@@ -5349,9 +5349,9 @@ async function submitQuote(req: NextRequest, body: any) {
         `update vendors
             set name = $1,
                 contact_person = $2,
-                phone = $3,
-                gstin = case when $5 <> '' then $5 else gstin end,
-                whatsapp_opt_in = case when phone is distinct from $3 then false else whatsapp_opt_in end,
+                phone = $3::text,
+                gstin = case when $5::text <> '' then $5::text else gstin end,
+                whatsapp_opt_in = case when phone is distinct from $3::text then false else whatsapp_opt_in end,
                 updated_at = now()
           where id = $4`,
         [submitterBusinessName, submitterContactName, submitterPhone, vendor.id, submitterGstin],

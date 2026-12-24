@@ -48,3 +48,14 @@ Save the signing secret separately. Verify `X-ConnectAndBuilds-Signature` as `sh
 ## Local contract exercise
 
 Run `python docs/architecture/amal_local.py` with a disposable local key at the hidden prompt. It uses loopback port 3415 and the C2.1 fixture. It creates a test requirement, checks replay and conflict, retrieves it, revises it, then checks an invalid selection. The separate `select_fixture` method is for an explicitly approved local fixture after quotation submission. Never use real procurement data.
+
+
+## Stable AMAL item identity (API v1)
+
+Supply an optional opaque, case-sensitive `external_item_id` of 1–128 characters for every item in a mapped requirement. No surrounding whitespace or control characters; duplicates in the same RFQ revision and partial mapping return 422. Omit on every item for a legacy unmapped request. A replacement revision of a mapped RFQ must supply unique IDs for every replacement item; reuse the same AMAL ID for the same logical line. Omitted/empty items reuse the existing lines. The original line records are immutable; RFQ line IDs change on every RFQ revision and requirement line IDs change for replacement lists.
+
+Create and revision responses return `items` with `external_item_id`, `requirement_line_item_id` and `rfq_line_item_id`. The same mapping appears in requirement/RFQ GET, `requirement_items` and quotation comparison `items` / `line_items_by_requirement_id`, RFQ-created events, and quotation submitted/revised webhook items. No vendor-supplied external ID is trusted: the response resolves the identity from the RFQ's persisted requirement line. Legacy lines return null. IDs are scoped to the authenticated organisation and requirement revision, not globally unique. Replaying a create request with the same idempotency key returns the original RFQ's mapping.
+
+**Tax and discounts:** vendor unit rates are GST-exclusive. `line_amount_paise = quantity × quoted_unit_rate_paise`; `tax_paise = floor(line_amount_paise × tax_rate_bps / 10000)`; `line_total_paise = line_amount_paise + tax_paise`. Sum line subtotals/taxes then add nonnegative delivery and other charges. All money is whole INR paise, 1800 basis points = 18%. No separate CGST/SGST/IGST split, inclusive rate input or structured discount allocation is currently implemented; the negotiated pre-tax rate may be entered as a net price. Do not subtract another discount or infer one.
+
+See [AMAL item-mapping OpenAPI contract](AMAL_ITEM_MAPPING.openapi.json) and [controlled partner test procedure](AMAL_ITEM_MAPPING_TEST.md).

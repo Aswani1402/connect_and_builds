@@ -58,6 +58,7 @@ export default function BuilderIntegrationDocumentationPage() {
           <li><code>GET /integrations/requirements/&#123;ref&#125;</code> — fetch by Connect and Build reference or your external reference.</li>
           <li><code>GET /integrations/rfqs/&#123;ref&#125;</code> — RFQ details plus signed vendor quotation links.</li>
           <li><code>POST /integrations/rfqs/&#123;ref&#125;/revise</code> — create the next RFQ revision.</li>
+          <li><code>external_item_id</code>: optional 1–128 character AMAL line reference; supply unique IDs for every item when using mapping. Keep the same ID for each logical line in replacement revisions. Create, RFQ reads/revisions, comparison and quotation webhooks return it alongside internal line IDs; old unmapped lines return null.</li>
           <li><code>GET /integrations/rfqs/&#123;ref&#125;/quotes</code> — quotations and the comparison matrix.</li>
           <li><code>POST /integrations/rfqs/&#123;ref&#125;/selection</code> — select a quotation and create the Purchase Order.</li>
         </ul>

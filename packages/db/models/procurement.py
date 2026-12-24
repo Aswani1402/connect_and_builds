@@ -60,6 +60,7 @@ class RequirementLineItem(Base):
 
     id = Column(String(32), primary_key=True, default=lambda: generate_ulid("rli"))
     requirement_id = Column(String(32), ForeignKey("requirements.id"), nullable=False, index=True)
+    external_item_id = Column(String(128), nullable=True)
     material_id = Column(String(32), ForeignKey("materials.id"), nullable=True, index=True)
     service_id = Column(String(32), ForeignKey("services.id"), nullable=True, index=True)
     category_id = Column(String(32), ForeignKey("material_categories.id", name="fk_requirement_category_id"), nullable=True)

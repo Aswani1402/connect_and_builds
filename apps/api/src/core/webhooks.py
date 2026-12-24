@@ -223,6 +223,8 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
             continue
         expected_items.append({
             "requirement_line_item_id": rli.id,
+            "rfq_line_item_id": ri.id,
+            "external_item_id": getattr(rli, "external_item_id", None),
             "material_name": rli.material_name,
             "requirement_kind": getattr(rli, "requirement_kind", None) or ("service" if getattr(rli, "service_id", None) else "material"),
             "subcategory_name": rli.subcategory_name or "General",
@@ -234,6 +236,7 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
             "target_price_paise": int(rli.target_price_paise) if getattr(rli, "target_price_paise", None) is not None else None,
         })
 
+    identity_by_rli = {item["requirement_line_item_id"]: item for item in expected_items}
     invitation_rows = db.query(RFQVendorInvitation).filter(RFQVendorInvitation.rfq_id == rfq.id).all()
     invited_ids = {
         i.vendor_id for i in invitation_rows
@@ -293,6 +296,8 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
             item_entry = {
                 "quote_line_item_id": li.id,
                 "requirement_line_item_id": li.requirement_line_item_id,
+                "rfq_line_item_id": identity_by_rli.get(li.requirement_line_item_id, {}).get("rfq_line_item_id"),
+                "external_item_id": identity_by_rli.get(li.requirement_line_item_id, {}).get("external_item_id"),
                 "material_id": getattr(li, "material_id", None),
                 "material_name": li.material_name,
                 "material_id": getattr(li, "material_id", None),
@@ -445,6 +450,7 @@ def _build_rfq_created_payload(db: Session, rfq: RFQ, req_obj: Optional[Requirem
         "rfq_id": rfq.id,
         "revision": getattr(rfq, "revision", 1) or 1,
         "quote_links": quote_links,
+        "items": [{"requirement_line_item_id": ri.requirement_line_item.id, "rfq_line_item_id": ri.id, "external_item_id": getattr(ri.requirement_line_item, "external_item_id", None), "material": ri.requirement_line_item.material_name, "quantity": int(ri.requirement_line_item.quantity), "unit": ri.requirement_line_item.unit} for ri in rfq.line_items if ri.requirement_line_item],
     }
 
 
@@ -456,6 +462,7 @@ def _build_quote_received_payload(db: Session, rfq: RFQ, req_obj: Optional[Requi
     ).first()
     lines = db.query(QuoteLineItem).filter(QuoteLineItem.quote_id == quote.id).all()
     comp = build_rfq_comparison_data(db, rfq)
+    identity_by_rli = {item["requirement_line_item_id"]: item for item in comp.get("requirement_items", [])}
     return {
         "builder_reference": req_obj.external_id if req_obj else None,
         "nanjil_requirement_id": req_obj.requirement_code if req_obj else rfq.requirement_id,
@@ -478,6 +485,8 @@ def _build_quote_received_payload(db: Session, rfq: RFQ, req_obj: Optional[Requi
             "items": [
                 {
                     "requirement_line_item_id": li.requirement_line_item_id,
+                    "rfq_line_item_id": identity_by_rli.get(li.requirement_line_item_id, {}).get("rfq_line_item_id"),
+                    "external_item_id": identity_by_rli.get(li.requirement_line_item_id, {}).get("external_item_id"),
                     "material_id": getattr(li, "material_id", None),
                     "material": li.material_name,
                     "material_id": getattr(li, "material_id", None),
