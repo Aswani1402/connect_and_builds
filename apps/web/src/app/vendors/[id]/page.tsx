@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { fetchApi } from "@/lib/api";
+import { isVendorDisplayVerified, VendorVerificationTick } from "@/components/vendors/VendorVerificationTick";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]";
 
@@ -12,16 +13,8 @@ function telHref(phone: unknown): string {
   const digits = raw.replace(/[^0-9+]/g, "");
   return digits ? `tel:${digits}` : "";
 }
-function badgeState(v: any) {
-  const business = Boolean(v?.business_verified ?? v?.is_verified) || String(v?.verification_status || "") === "verified";
-  const phone = Boolean(v?.phone_confirmed_by_builder);
-  return { business, phone };
-}
 function cardTone(v: any) {
-  const { business, phone } = badgeState(v);
-  if (business) return "bg-[#F2FAF2] border-[#2E7D32]";
-  if (phone) return "bg-[#FFF4E8] border-[#D97706]";
-  return "bg-white border-[#2C2624]";
+  return isVendorDisplayVerified(v) ? "bg-[#F2FAF2] border-[#2E7D32]" : "bg-white border-[#2C2624]";
 }
 
 export default function VendorDetailPage() {
@@ -71,7 +64,14 @@ export default function VendorDetailPage() {
   useEffect(() => {
     if (!authToken || !isBuilder || !vendorId) return;
     fetchApi(`/vendors/${vendorId}/favourite`, { headers: { Authorization: `Bearer ${authToken}` } })
-      .then((r: any) => setFav(r?.favourite || null))
+      .then((r: any) => {
+        const f = r?.favourite || null;
+        setFav(f);
+        if (new URLSearchParams(window.location.search).get("fav") === "1" && f) {
+          setMaterials((f.reported_material_names || []).map((name: string, i: number) => ({ id: f.reported_material_ids?.[i] || name, name })));
+          setNotes(f.notes || "");
+        }
+      })
       .catch(() => setFav(null));
   }, [authToken, isBuilder, vendorId]);
 
@@ -96,7 +96,8 @@ export default function VendorDetailPage() {
 
   const saveFavourite = async () => {
     if (!authToken) { setErr("Please sign in as a builder."); return; }
-    if (contacted !== "yes" && contacted !== "no") { setErr("Please confirm whether the vendor phone number was valid."); return; }
+    const needsPhoneConfirmation = !isVendorDisplayVerified(vendor) && Boolean(vendor?.phone);
+    if (needsPhoneConfirmation && contacted !== "yes" && contacted !== "no") { setErr("Please confirm whether the vendor phone number was valid."); return; }
     setSavingFav(true); setErr(null);
     try {
       await fetchApi(`/vendors/${vendorId}/favourite`, {
@@ -104,15 +105,15 @@ export default function VendorDetailPage() {
         headers: { Authorization: `Bearer ${authToken}` },
         body: JSON.stringify({
           vendor_id: vendorId,
-          confirm_phone: true,
-          phone_confirmation_submitted: true,
+          confirm_phone: needsPhoneConfirmation,
+          phone_confirmation_submitted: needsPhoneConfirmation,
           phone_valid: contacted === "yes",
           reported_material_ids: materials.map((m) => m.id).filter(Boolean),
           reported_material_names: materials.map((m) => m.name).filter(Boolean),
           notes,
         }),
       });
-      setMsg(contacted === "yes" ? "Saved to favourites. Phone confirmed by builder." : "Saved to favourites. Phone marked as not confirmed.");
+      setMsg(needsPhoneConfirmation && contacted === "yes" ? "Saved to favourites. Vendor verified." : "Saved to favourites.");
       setModalOpen(false);
       await loadVendor();
       const r: any = await fetchApi(`/vendors/${vendorId}/favourite`, { headers: { Authorization: `Bearer ${authToken}` } });
@@ -138,7 +139,7 @@ export default function VendorDetailPage() {
   if (loading) return <div className="py-20 text-center text-sm font-black uppercase tracking-wide text-[#2C2624]">Loading vendor profile…</div>;
   if (!vendor) return <div className="py-20 text-center text-sm font-black uppercase tracking-wide text-[#2C2624]">Vendor profile not found.</div>;
 
-  const { business, phone } = badgeState(vendor);
+  const verified = isVendorDisplayVerified(vendor);
   const tone = cardTone(vendor);
   const phoneValue = vendor.phone || "Not provided";
   const addressValue = vendor.address || "Not provided";
@@ -158,18 +159,10 @@ export default function VendorDetailPage() {
       <div className={`border-4 ${tone} p-6 sm:p-8 shadow-[6px_6px_0px_#2C2624] space-y-6`} data-testid="vendor-detail-card">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="space-y-3">
-            <div className="flex flex-wrap gap-2">
-              {business ? (
-                <span className="inline-flex items-center gap-1 border-2 border-green-700 bg-green-100 px-3 py-1.5 text-xs font-black uppercase text-green-800">🛡️ Business Verified ✓</span>
-              ) : (
-                <span className="inline-flex items-center gap-1 border-2 border-[#2C2624] bg-white px-3 py-1.5 text-xs font-black uppercase text-[#2C2624]">⚪ Unverified</span>
-              )}
-              {phone && <span className="inline-flex items-center gap-1 border-2 border-orange-500 bg-orange-100 px-3 py-1.5 text-xs font-black uppercase text-orange-800">📞 Phone Confirmed by Builder ✓</span>}
-            </div>
             <div className="flex items-center gap-4">
               {vendor.logo_url ? <img src={vendor.logo_url} alt={`${vendor.name} logo`} className="h-16 w-16 object-contain border-2 border-[#2C2624] bg-white" /> : null}
               <div>
-                <h1 className="text-3xl sm:text-4xl font-black uppercase tracking-tight text-[#2C2624]">{vendor.name}</h1>
+                <h1 className="flex items-center gap-2 text-3xl sm:text-4xl font-black uppercase tracking-tight text-[#2C2624]"><span>{vendor.name}</span><VendorVerificationTick verified={verified} /></h1>
                 <p className="text-base font-semibold text-[#2C2624]/75">{localityValue}</p>
               </div>
             </div>
@@ -233,13 +226,13 @@ export default function VendorDetailPage() {
         )}
       </div>
 
-      {modalOpen && (
+      {modalOpen && isBuilder && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true">
           <div className="w-full max-w-2xl border-4 border-[#2C2624] bg-[#FEF7EC] p-5 sm:p-6 shadow-[8px_8px_0px_#2C2624] max-h-[90vh] overflow-auto">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-xl font-black uppercase text-[#2C2624]">Add to Favourites</h2>
-                <p className="mt-1 text-sm text-[#2C2624]/80">Confirm this vendor after your call. Your notes stay private.</p>
+                <p className="mt-1 text-sm text-[#2C2624]/80">Save the vendor and the materials they sell. Your notes stay private.</p>
               </div>
               <button type="button" onClick={() => setModalOpen(false)} className={`border-2 border-[#2C2624] bg-white px-2 py-1 text-xs font-black ${focusRing}`}>Close</button>
             </div>
@@ -248,12 +241,12 @@ export default function VendorDetailPage() {
               <div className="border-2 border-[#2C2624] bg-white p-4">
                 <div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">Vendor phone (actual current number)</div>
                 <div className="mt-1 font-mono text-lg font-black text-[#2C2624]">{vendor.phone || "Not provided"}</div>
-                <p className="mt-3 text-sm font-semibold text-[#2C2624]">Did you contact this vendor and confirm this phone number is valid?</p>
+                {verified ? <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-green-800"><VendorVerificationTick verified={true} /> Already verified. No need to verify again.</p> : !vendor.phone ? <p className="mt-3 text-sm">No phone to verify. You can still save this favourite.</p> : <><p className="mt-3 text-sm font-semibold text-[#2C2624]">Did you contact this vendor and confirm this phone number is valid?</p>
                 <div className="mt-2 flex gap-3">
                   <label className="flex items-center gap-2 text-sm font-bold"><input type="radio" name="contacted" checked={contacted==="yes"} onChange={() => setContacted("yes")} /> Yes</label>
                   <label className="flex items-center gap-2 text-sm font-bold"><input type="radio" name="contacted" checked={contacted==="no"} onChange={() => setContacted("no")} /> No</label>
                 </div>
-                <p className="mt-2 text-xs text-[#2C2624]/70">Only a “Yes” after contact confirms the phone badge. “No” will not mark the phone as confirmed.</p>
+                <p className="mt-2 text-xs text-[#2C2624]/70">Only select Yes after confirming the number by phone. No does not verify the vendor.</p></>}
               </div>
 
               <div className="border-2 border-[#2C2624] bg-white p-4">

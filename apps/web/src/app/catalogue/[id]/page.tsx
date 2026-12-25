@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
+import { VendorVerificationTick, isVendorDisplayVerified } from "@/components/vendors/VendorVerificationTick";
 
 interface VendorMatch {
   vendor_id: string;
@@ -13,6 +14,7 @@ interface VendorMatch {
   state: string;
   pincode: string;
   is_verified: boolean;
+  display_verified?: boolean;
   products_summary: string | null;
   match_type: "material_match" | "subcategory_match" | "alias_match" | "keyword_candidate";
   match_types: string[];
@@ -422,7 +424,7 @@ export default function MaterialDetailPage() {
                 return (
                   <div
                     key={vendor.vendor_id}
-                    className="border-4 border-[#2C2624] bg-white shadow-[4px_4px_0px_#2C2624] p-6 flex flex-col justify-between space-y-4"
+                    className={`border-4 ${isVendorDisplayVerified(vendor) ? "border-green-700 bg-green-50" : "border-[#2C2624] bg-white"} shadow-[4px_4px_0px_#2C2624] p-6 flex flex-col justify-between space-y-4`}
                   >
                     <div>
                       {/* Top Badges */}
@@ -431,15 +433,7 @@ export default function MaterialDetailPage() {
                           {matchLabel}
                         </span>
 
-                        {vendor.is_verified ? (
-                          <span className="text-[10px] font-black uppercase px-2 py-0.5 bg-[#2C2624] text-white border-2 border-[#2C2624]">
-                            ✓ VERIFIED VENDOR
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-black uppercase px-2 py-0.5 bg-white text-[#2C2624] border-2 border-[#2C2624]">
-                            UNVERIFIED DIRECTORY LISTING
-                          </span>
-                        )}
+                        <VendorVerificationTick verified={isVendorDisplayVerified(vendor)} />
                       </div>
 
                       {/* Vendor Name & Location */}

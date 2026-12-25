@@ -314,6 +314,8 @@ def send_whatsapp_otp(
     local development and tests can complete the flow without any paid service
     or real message.
     """
+    if (req.purpose or "").startswith("vendor_verify:"):
+        raise HTTPException(status_code=403, detail="Use the authenticated supplier verification route.")
     phone = normalize_phone(req.phone)
     if not phone:
         raise HTTPException(status_code=400, detail="Enter a valid mobile number.")
@@ -338,6 +340,8 @@ def verify_whatsapp_otp(
     req: OTPVerifyRequest,
     db: Session = Depends(get_db),
 ):
+    if (req.purpose or "").startswith("vendor_verify:"):
+        raise HTTPException(status_code=403, detail="Use the authenticated supplier verification route.")
     try:
         row = verify_otp(
             db,

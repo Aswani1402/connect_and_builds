@@ -641,12 +641,21 @@ export async function verifyOtp(
     ]);
     throw new OTPError("Incorrect verification code.", Math.max(0, maxAttempts - attempts - 1));
   }
-  await sql(
-    `update whatsapp_otps
-        set consumed_at = now(), delivery_status = 'verified', updated_at = now()
-      where id = $1`,
-    [row.id]
-  );
+  if (purpose.startsWith("vendor_verify:")) {
+    // A concurrent phone edit or newer OTP must not resurrect an invalidated proof.
+    const confirmed = await sqlOne<any>(`update whatsapp_otps
+      set consumed_at=now(), delivery_status='verified', updated_at=now()
+      where id=$1 and consumed_at is null and delivery_status <> 'invalidated'
+        and expires_at > now() and attempts < max_attempts returning id`, [row.id]);
+    if (!confirmed) throw new OTPError("Verification code is no longer active. Request a new one.");
+  } else {
+    await sql(
+      `update whatsapp_otps
+          set consumed_at = now(), delivery_status = 'verified', updated_at = now()
+        where id = $1`,
+      [row.id]
+    );
+  }
   return { ...row, consumed_at: new Date().toISOString(), delivery_status: "verified" };
 }
 

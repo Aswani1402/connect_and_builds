@@ -47,6 +47,8 @@ export function serializePublicVendor(row: any) {
     is_verified: businessVerified,
     business_verified: businessVerified,
     phone_confirmed_by_builder: phoneConfirmed,
+    phone_confirmed_by_vendor: Boolean(row.phone_confirmed_by_vendor),
+    display_verified: businessVerified || phoneConfirmed || Boolean(row.phone_confirmed_by_vendor),
     phone_confirmed_at: row.phone_confirmed_at || null,
     phone: maskVendorPhone(row.phone),
   };
@@ -65,6 +67,7 @@ export function serializePublicVendorMatch(row: any) {
     description: row.description ?? null,
     logo_url: row.logo_url ?? null,
     is_verified: Boolean(row.is_verified),
+    display_verified: serializePublicVendor(row).display_verified,
     phone_masked: maskVendorPhone(row.phone),
   };
 }

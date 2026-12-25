@@ -28,3 +28,59 @@ test("phone badge SQL normalizes formatted numbers without JavaScript escape los
   assert.match(route, /regexp_replace\(coalesce\(vpc\.phone_normalized,''\), '\[\^0-9\]','',\s*'g'\)/);
   assert.match(route, /regexp_replace\(coalesce\(v\.phone,''\), '\[\^0-9\]','',\s*'g'\)/);
 });
+test("exactly three RFQ distribution choices, direct and link-only remain separate", () => {
+  assert.match(form, /type RecipientMode = "matching" \| "favourites" \| "all";/);
+  assert.doesNotMatch(form, /\["select", "Select Vendors"/);
+  assert.ok(form.includes("directVendorFlow"));
+  assert.ok(form.includes("Create shareable RFQ link only"));
+  assert.ok(form.includes("directVendorIds.length = 0"));
+  assert.ok(form.includes("loadedMappingKey !== mappingKey"));
+  assert.ok(form.includes("request !== recipientRequest.current"));
+});
+
+function recipientHelpers(fetchApi) {
+  const ts = require("typescript");
+  const start = form.indexOf("async function fetchRecipientPages(");
+  const end = form.indexOf("interface ProjectOption", start);
+  assert.ok(start >= 0 && end > start);
+  const compiled = ts.transpileModule(form.slice(start, end), {compilerOptions: {target:ts.ScriptTarget.ES2022}});
+  return new Function("fetchApi", compiled.outputText + "; return {fetchRecipientPages,fetchMatchingRecipients};")(fetchApi);
+}
+
+test("matching scans every mapped material/service and page, skips custom lines, and deduplicates IDs", async () => {
+  const calls = [];
+  const fake = async url => {
+    calls.push(url);
+    const query = new URL("https://test.invalid" + url).searchParams;
+    const page = Number(query.get("page"));
+    if (query.get("material_id") === "m/1") {
+      return {page, pages: 2, items: page === 1 ? [{id:"v1",name:"Vendor 1"}] : [{id:"v2",name:"Vendor 2"}]};
+    }
+    if (query.get("material_id") === "m2") return {page, pages:1, items:[{id:"v2",name:"Vendor 2"},{id:"v3",name:"Vendor 3"}]};
+    if (query.get("service_id") === "s1") return {page,pages:1,items:[{id:"v4",name:"Supplier 4"}]};
+    throw new Error("Unexpected unfiltered/text lookup");
+  };
+  const {fetchMatchingRecipients} = recipientHelpers(fake);
+  const out = await fetchMatchingRecipients(fake, [
+    {material_id:"m/1"},{material_id:"m2"},{material_id:"m/1"},
+    {service_id:"s1"},{material_name:"Custom item"}
+  ]);
+  assert.equal(out.unmapped,1);
+  assert.deepEqual(out.vendors.map(v=>v.id),["v1","v2","v3","v4"]);
+  assert.equal(calls.length,4);
+  assert.ok(calls.every(url=>!url.includes("&q=")));
+});
+
+test("All paginates the active public directory and fails closed on an incomplete page", async () => {
+  let calls = 0;
+  const fake = async url => {
+    calls++;
+    assert.doesNotMatch(url,/material_id|service_id|&q=/);
+    const page = Number(new URL("https://test.invalid"+url).searchParams.get("page"));
+    return {page,pages:3,items:[{id:"v"+page, name:"Vendor "+page}]};
+  };
+  const {fetchRecipientPages} = recipientHelpers(fake);
+  assert.deepEqual((await fetchRecipientPages(fake)).map(x=>x.id),["v1","v2","v3"]);
+  assert.equal(calls,3);
+  await assert.rejects(fetchRecipientPages(async()=>({items:[]})),/incomplete page/);
+});

@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
+import { isVendorDisplayVerified, VendorVerificationTick } from "@/components/vendors/VendorVerificationTick";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]";
 
@@ -48,7 +49,7 @@ export default function BuilderFavouritesPage() {
       <div className="flex items-end justify-between gap-4 border-b-4 border-[#2C2624] pb-4">
         <div>
           <h1 className="text-3xl font-black uppercase tracking-tight text-[#2C2624]">My Favourite Vendors</h1>
-          <p className="mt-1 text-sm font-semibold text-[#2C2624]/70">Private to your builder account. Shared phone confirmations are shown as badges, but your notes are not public.</p>
+          <p className="mt-1 text-sm font-semibold text-[#2C2624]/70">Private to your builder account. Verified vendors have a small green tick. Your notes are not public.</p>
         </div>
         <Link href="/vendors" className={`border-2 border-[#2C2624] bg-white px-4 py-2 text-xs font-black uppercase ${focusRing}`}>Browse Vendors</Link>
       </div>
@@ -60,18 +61,13 @@ export default function BuilderFavouritesPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {filtered.map((v) => {
-            const business = Boolean(v.business_verified ?? v.vendor_is_verified);
-            const phoneConfirmed = Boolean(v.phone_confirmed_by_builder);
-            const tone = business ? "bg-[#F2FAF2] border-[#2E7D32]" : phoneConfirmed ? "bg-[#FFF4E8] border-[#D97706]" : "bg-white border-[#2C2624]";
+            const verified = isVendorDisplayVerified(v);
+            const tone = verified ? "bg-[#F2FAF2] border-[#2E7D32]" : "bg-white border-[#2C2624]";
             return (
               <div key={v.vendor_id} className={`border-2 ${tone} p-5 shadow-[3px_3px_0px_#2C2624] space-y-3`}>
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <Link href={`/vendors/${v.vendor_id}`} className="text-lg font-black text-[#2C2624] hover:text-[#B94D24] underline">{v.vendor_name}</Link>
-                    <div className="mt-1 flex flex-wrap gap-1.5">
-                      {business ? <span className="text-[10px] font-black px-2 py-0.5 border border-green-700 bg-green-100 text-green-800">🛡️ Business Verified ✓</span> : <span className="text-[10px] font-black px-2 py-0.5 border border-[#2C2624] bg-white">⚪ Unverified</span>}
-                      {phoneConfirmed && <span className="text-[10px] font-black px-2 py-0.5 border border-orange-500 bg-orange-100 text-orange-800">📞 Phone Confirmed ✓</span>}
-                    </div>
+                    <div className="flex items-center gap-2"><Link href={`/vendors/${v.vendor_id}`} className="text-lg font-black text-[#2C2624] hover:text-[#B94D24] underline">{v.vendor_name}</Link><VendorVerificationTick verified={verified} /></div>
                   </div>
                   <button type="button" onClick={() => remove(v.vendor_id)} className={`text-xs font-black uppercase text-red-700 underline ${focusRing}`}>Remove</button>
                 </div>

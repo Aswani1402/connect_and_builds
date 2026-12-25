@@ -46,6 +46,39 @@ interface SelectedVendorPrefill {
   name: string;
 }
 
+// Recipient discovery is deliberately ID-based; free-text product/name search is not a mapping.
+async function fetchRecipientPages(fetcher: typeof fetchApi, filter = ""): Promise<SelectedVendorPrefill[]> {
+  const byId = new Map<string, SelectedVendorPrefill>();
+  let pages = 1;
+  for (let page = 1; page <= pages; page++) {
+    const result: any = await fetcher(`/vendors?limit=100&page=${page}${filter ? "&" + filter : ""}`);
+    if (!Array.isArray(result?.items) || !Number.isInteger(result.pages) || result.pages < 0 ||
+        (result.page !== undefined && result.page !== page)) {
+      throw new Error("Vendor directory returned an incomplete page. Try again.");
+    }
+    pages = Math.max(pages, result.pages);
+    for (const item of result.items) {
+      if (item?.id && !byId.has(item.id)) byId.set(item.id, { id: item.id, name: item.name || "Vendor" });
+    }
+  }
+  return Array.from(byId.values());
+}
+
+async function fetchMatchingRecipients(fetcher: typeof fetchApi, lines: RequirementLineInput[]) {
+  const filters = new Set<string>();
+  let unmapped = 0;
+  for (const line of lines) {
+    if (line.material_id) filters.add("material_id=" + encodeURIComponent(line.material_id));
+    else if (line.service_id) filters.add("service_id=" + encodeURIComponent(line.service_id));
+    else unmapped++;
+  }
+  const byId = new Map<string, SelectedVendorPrefill>();
+  for (const filter of filters) {
+    for (const vendor of await fetchRecipientPages(fetcher, filter)) byId.set(vendor.id, vendor);
+  }
+  return { vendors: Array.from(byId.values()), unmapped };
+}
+
 interface ProjectOption {
   id: string;
   name: string;
@@ -172,104 +205,70 @@ export default function RequirementFormView({
       cancelled = true;
     };
   }, [isView, token]);
-  const [eligibilityMode, setEligibilityMode] = useState<"invite_only" | "all_eligible">(
-    isView
-      ? requirementData?.eligibility_mode === "all_eligible"
-        ? "all_eligible"
-        : "invite_only"
-      : initialEligibilityMode
-  );
-  const [eligibilityLocation, setEligibilityLocation] = useState<string>(
-    isView ? requirementData?.eligibility_location || "" : ""
-  );
-  type RecipientMode = "matching" | "favourites" | "select" | "all";
-  const [recipientMode, setRecipientMode] = useState<RecipientMode>(
-    isView ? (requirementData?.eligibility_mode === "all_eligible" ? "all" : "select")
-           : (initialEligibilityMode === "all_eligible" ? "all" : ((initialVendorIds && initialVendorIds.length > 0) ? "select" : "select"))
-  );
-  const [allVendorsConfirmed, setAllVendorsConfirmed] = useState<boolean>(false);
-  const [favLoading, setFavLoading] = useState(false);
-  const [favNotice, setFavNotice] = useState<string | null>(null);
-  const [matchLoading, setMatchLoading] = useState(false);
-  const [matchNotice, setMatchNotice] = useState<string | null>(null);
-
-  const prevModeRef = React.useRef<RecipientMode>(recipientMode);
-  useEffect(() => {
-    if (isView) return;
-    if (prevModeRef.current !== recipientMode) {
-      // clear stale recipients when switching modes
-      setSelectedVendors([]);
-      setFavNotice(null);
-      setMatchNotice(null);
-      prevModeRef.current = recipientMode;
-    }
-    if (recipientMode === "all") {
-      setEligibilityMode("all_eligible");
-    } else {
-      setEligibilityMode("invite_only");
-    }
-  }, [recipientMode, isView, eligibilityLocation]);
-
-  useEffect(() => { setAllVendorsConfirmed(false); }, [recipientMode, eligibilityLocation, reqTitle, reqDeliveryAddress]);
-
-  const loadFavouriteRecipients = async () => {
-    const tok = token || (typeof window !== "undefined" ? localStorage.getItem("nb_token") || "" : "");
-    if (!tok) { setFavNotice("Sign in as a builder to load favourite vendors."); return; }
-    setFavLoading(true); setFavNotice(null);
-    try {
-      const r: any = await fetchApi("/builder/favourites", { headers: { Authorization: `Bearer ${tok}` } });
-      const items = (r?.items || []).filter((x:any)=>x?.vendor_id && x?.is_favourite !== false);
-      if (!items.length) { setFavNotice("No favourite vendors saved yet."); return; }
-      setSelectedVendors((prev) => {
-        const seen = new Set(prev.map(p=>p.id));
-        const next = [...prev];
-        for (const it of items) { if (!seen.has(it.vendor_id)) { seen.add(it.vendor_id); next.push({ id: it.vendor_id, name: it.vendor_name || "Vendor" }); } }
-        return next;
-      });
-      setFavNotice(`Loaded ${items.length} favourite vendor(s). Review recipients before sending.`);
-    } catch (e:any) { setFavNotice(e?.message || "Could not load favourites."); }
-    finally { setFavLoading(false); }
+  const eligibilityMode = isView && requirementData?.eligibility_mode === "all_eligible" ? "all_eligible" : "invite_only";
+  const eligibilityLocation = isView ? requirementData?.eligibility_location || "" : "";
+  const directVendorFlow = !isView && initialVendorIds.length > 0;
+  type RecipientMode = "matching" | "favourites" | "all";
+  const [recipientMode, setRecipientMode] = useState<RecipientMode>(initialEligibilityMode === "all_eligible" ? "all" : "matching");
+  const [allVendorsConfirmed, setAllVendorsConfirmed] = useState(false);
+  const [linkOnly, setLinkOnly] = useState(false);
+  const [recipientLoading, setRecipientLoading] = useState(false);
+  const [recipientNotice, setRecipientNotice] = useState<string | null>(null);
+  const [loadedMappingKey, setLoadedMappingKey] = useState<string | null>(null);
+  const recipientRequest = useRef(0);
+  const changeRecipientMode = (next: RecipientMode) => {
+    recipientRequest.current++;
+    setRecipientMode(next);
+    setSelectedVendors([]);
+    setRecipientNotice(null);
+    setRecipientLoading(false);
+    setLoadedMappingKey(null);
+    setAllVendorsConfirmed(false);
+    setLinkOnly(false);
   };
 
-  const loadMatchingRecipients = async () => {
-    const lines = reqItems.filter((l:any) => l.material_id || (l.material_name && l.material_name.trim()));
-    if (!lines.length) { setMatchNotice("Add at least one material line item first."); return; }
-    setMatchLoading(true); setMatchNotice(null);
+  const loadRecipients = async () => {
+    const request = ++recipientRequest.current;
+    const mode = recipientMode;
+    const requestedMappingKey = mappingKey;
+    setSelectedVendors([]);
+    setLoadedMappingKey(null);
+    setAllVendorsConfirmed(false);
+    setRecipientLoading(true);
+    setRecipientNotice(null);
     try {
-      const byId = new Map<string, SelectedVendorPrefill>();
-      for (const line of lines) {
-        const qs = line.material_id ? `material_id=${encodeURIComponent(line.material_id)}` : `q=${encodeURIComponent(String(line.material_name).trim())}`;
-        const r: any = await fetchApi(`/vendors?limit=100&${qs}`);
-        for (const it of (r?.items || [])) {
-          if (it?.id && !byId.has(it.id)) byId.set(it.id, { id: it.id, name: it.name || "Vendor" });
+      let vendors: SelectedVendorPrefill[];
+      let notice: string;
+      if (mode === "matching") {
+        const result = await fetchMatchingRecipients(fetchApi, reqItems);
+        vendors = result.vendors;
+        notice = `Found ${vendors.length} mapped vendor(s) across all selected line items.${result.unmapped ? ` ${result.unmapped} custom/unmapped line(s) could not be matched.` : ""}`;
+      } else if (mode === "favourites") {
+        const tok = token || (typeof window !== "undefined" ? localStorage.getItem("nb_token") || "" : "");
+        if (!tok) throw new Error("Sign in as a builder to load favourite vendors.");
+        const result: any = await fetchApi("/builder/favourites", { headers: { Authorization: `Bearer ${tok}` } });
+        const byId = new Map<string, SelectedVendorPrefill>();
+        if (!Array.isArray(result?.items)) throw new Error("Favourite list was unavailable.");
+        for (const it of result.items) {
+          if (it?.vendor_id && it.is_favourite !== false) byId.set(it.vendor_id, { id: it.vendor_id, name: it.vendor_name || "Vendor" });
         }
+        vendors = Array.from(byId.values());
+        notice = `Found ${vendors.length} favourite vendor(s).`;
+      } else {
+        vendors = await fetchRecipientPages(fetchApi);
+        notice = `Found ${vendors.length} active public directory vendor(s).`;
       }
-      const items = Array.from(byId.values());
-      if (!items.length) { setMatchNotice("No matching vendors found for the selected materials. Try Select Vendors or All Vendors."); return; }
-      setSelectedVendors(items); // explicit reviewed set; replaces stale recipients
-      setMatchNotice(`Found ${items.length} matching vendor(s) across ${lines.length} line item(s). Review and adjust before sending.`);
-    } catch (e:any) { setMatchNotice(e?.message || "Could not load matching vendors."); }
-    finally { setMatchLoading(false); }
+      if (request !== recipientRequest.current) return;
+      setSelectedVendors(vendors);
+      if (mode === "matching") setLoadedMappingKey(requestedMappingKey);
+      setRecipientNotice(notice + (vendors.length ? " Review the recipient list before sending." : " No invitations will be sent. Choose another recipient mode or create a shareable RFQ link only."));
+    } catch (e: any) {
+      if (request === recipientRequest.current) setRecipientNotice(e?.message || "Could not load recipient list.");
+    } finally {
+      if (request === recipientRequest.current) setRecipientLoading(false);
+    }
   };
   const [categories, setCategories] = useState<any[]>([]);
-  const [vendorQuery, setVendorQuery] = useState("");
-  const [vendors, setVendors] = useState<SelectedVendorPrefill[]>([]);
-  const [vendorNotice, setVendorNotice] = useState("");
-  useEffect(() => {
-    setVendors([]);
-    setVendorNotice("");
-    if (vendorQuery.trim().length < 2) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      fetchApi<any>("/vendors?limit=12&q=" + encodeURIComponent(vendorQuery.trim()), {signal:controller.signal})
-        .then(data => {
-          if (controller.signal.aborted) return;
-          setVendors(data.items);
-          if (!data.items.length) setVendorNotice("No matching suppliers.");
-        }).catch(() => {if (!controller.signal.aborted) setVendorNotice("Supplier search unavailable.");});
-    },250);
-    return () => {clearTimeout(timer);controller.abort();};
-  }, [vendorQuery]);
 
   const [serviceCategories, setServiceCategories] = useState<any[]>([]);
 
@@ -307,6 +306,22 @@ export default function RequirementFormView({
     return [{ ...DEFAULT_ROW, id:"first" }];
   });
 
+  const mappingKey = JSON.stringify(reqItems.map((line) => [line.material_id, line.service_id, line.material_name]));
+  const previousMappingKey = useRef(mappingKey);
+  useEffect(() => {
+    if (previousMappingKey.current === mappingKey) return;
+    previousMappingKey.current = mappingKey;
+    setAllVendorsConfirmed(false);
+    if (!directVendorFlow && recipientMode === "matching") {
+      recipientRequest.current++;
+      setSelectedVendors([]);
+      setLoadedMappingKey(null);
+      setRecipientLoading(false);
+      setRecipientNotice("Line items changed. Find matching vendors again.");
+    }
+  }, [mappingKey, directVendorFlow, recipientMode]);
+  useEffect(() => { setAllVendorsConfirmed(false); }, [reqTitle, reqDeliveryAddress, reqDeliveryDate, reqInstructions]);
+
   const [createReqError, setCreateReqError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [reviewStep, setReviewStep] = useState<boolean>(false);
@@ -327,12 +342,6 @@ export default function RequirementFormView({
       setReqItems(initialItems);
     }
   }, [isView, initialItems]);
-
-  useEffect(() => {
-    if (!isView && initialEligibilityMode) {
-      setEligibilityMode(initialEligibilityMode);
-    }
-  }, [isView, initialEligibilityMode]);
 
   useEffect(() => {
     if (!isView && initialTitle) setReqTitle(initialTitle);
@@ -574,17 +583,26 @@ export default function RequirementFormView({
       setCreateReqError("Please fix the highlighted fields before continuing.");
       return;
     }
+    if (!directVendorFlow && !linkOnly) {
+      if (recipientLoading) {
+        setCreateReqError("Wait for recipient discovery to finish.");
+        return;
+      }
+      if (recipientMode === "all" && !allVendorsConfirmed) {
+        setCreateReqError("Please confirm sending this RFQ to all eligible vendors before creating the requirement.");
+        return;
+      }
+      if (recipientMode === "matching" && loadedMappingKey !== mappingKey) {
+        setCreateReqError("Find matching vendors for the current line items first.");
+        return;
+      }
+      if (selectedVendors.length === 0) {
+        setCreateReqError("Select at least one vendor recipient before creating the requirement. No vendors were auto-sent.");
+        return;
+      }
+    }
     if (!reviewStep) {
       setReviewStep(true);
-      return;
-    }
-
-    if (recipientMode === "all" && !allVendorsConfirmed) {
-      setCreateReqError("Please confirm sending this RFQ to all eligible vendors before creating the requirement.");
-      return;
-    }
-    if ((recipientMode === "matching" || recipientMode === "favourites" || recipientMode === "select") && selectedVendors.length === 0) {
-      setCreateReqError("Select at least one vendor recipient before creating the requirement. No vendors were auto-sent.");
       return;
     }
     setIsCreatingReq(true);
@@ -635,6 +653,7 @@ export default function RequirementFormView({
       });
 
       const directVendorIds = selectedVendors.map((v) => v.id);
+      if (linkOnly && !directVendorFlow) directVendorIds.length = 0;
       if (eligibilityMode === "invite_only" && directVendorIds.length > 0) {
         if (!res?.rfq_id) {
           throw new Error("Requirement was created, but the RFQ is not available for vendor invitations.");
@@ -753,14 +772,14 @@ export default function RequirementFormView({
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Project</span><span className="font-bold">{selectedProjectObj ? `[${selectedProjectObj.project_code}] ${selectedProjectObj.name}` : "No project (direct requirement)"}</span></div>
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Delivery Address</span><span className="font-bold">{reqDeliveryAddress}</span></div>
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Required Delivery Date</span><span className="font-bold">{reqDeliveryDate}</span></div>
-                <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Supplier Distribution</span><span className="font-bold">{eligibilityMode === "all_eligible" ? "All eligible verified vendors" : "Selected vendors only (invite links)"}</span></div>
+                <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Supplier Distribution</span><span className="font-bold">{linkOnly && !directVendorFlow ? "Shareable link only (no invitations)" : directVendorFlow ? "Direct supplier invitation" : recipientMode === "all" ? "All active public directory vendors" : recipientMode === "matching" ? "Matching vendors" : "Favourite vendors"}</span></div>
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Builder contact (internal)</span><span className="font-bold">{builderContactName.trim() || "Account default"}{builderContactPhone.trim() ? ` · ${builderContactPhone.trim()}` : ""}</span></div>
                 {eligibilityMode === "all_eligible" && eligibilityLocation.trim() && <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Supplier town filter</span><span className="font-bold">{eligibilityLocation.trim()}</span></div>}
               </div>
               {eligibilityMode === "invite_only" && (
                 <div className="text-xs">
                   <span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Selected suppliers to invite</span>
-                  {selectedVendors.length ? (
+                  {selectedVendors.length && !linkOnly ? (
                     <ul className="list-disc pl-5 mt-1 font-bold">{selectedVendors.map((v) => <li key={v.id}>{v.name} <span className="text-[10px] font-mono">({v.id})</span></li>)}</ul>
                   ) : <p className="font-bold">No supplier selected yet. This creates an RFQ; invite links can be generated afterwards.</p>}
                 </div>
@@ -963,34 +982,9 @@ export default function RequirementFormView({
           </div>
         )}
 
-        {!isView && eligibilityMode === "invite_only" && <div className="space-y-1 text-xs font-bold">
-          <label>Invite suppliers
-            <input className="mt-1 block w-full border-2 border-black p-2" placeholder="Search suppliers by business name"
-              value={vendorQuery} onChange={e=>setVendorQuery(e.target.value)} />
-          </label>
-          {vendorNotice && <p role="status">{vendorNotice}</p>}
-          {vendors.filter(v=>!selectedVendors.some(row=>row.id===v.id)).map(v=>
-            <button key={v.id} type="button" className="block w-full bg-[#FEF7EC] p-2 text-left hover:bg-[#FFE1C3]"
-              onClick={()=>{setSelectedVendors(prev=>[...prev,v]);setVendorQuery("");}}>Invite {v.name}</button>)}
-        </div>}
-        {!isView && eligibilityMode === "invite_only" && selectedVendors.length > 0 && (
-          <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-black uppercase text-[#2C2624]">
-              Pre-selected Supplier Invitations:{" "}
-              {selectedVendors.map((v) => (
-                <span key={v.id} className="inline-flex items-center gap-1 ml-1 px-2 py-0.5 bg-white border border-[#2C2624]">
-                  {v.name}
-                  <button
-                    type="button"
-                    aria-label={`Remove supplier ${v.name}`}
-                    onClick={() => setSelectedVendors((prev) => prev.filter((x) => x.id !== v.id))}
-                    className="text-[#7D301A] font-black ml-1"
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
+        {directVendorFlow && (
+          <div className="p-3 bg-[#FFE1C3] border-2 border-[#2C2624] text-xs font-black">
+            Direct supplier invitation: {selectedVendors.map(v => v.name).join(", ")}
           </div>
         )}
 
@@ -1314,64 +1308,52 @@ export default function RequirementFormView({
         {!isView && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 bg-[#FFE1C3]/50 border-3 border-[#2C2624]">
             <div className="space-y-3">
-              <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624]">
-                Send RFQ To (choose one)
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {([
-                  ["matching", "Matching Vendors", "Based on selected material/category mapping"],
-                  ["favourites", "Favourite Vendors", "Your saved vendors"],
-                  ["select", "Select Vendors", "Search and pick manually"],
-                  ["all", "All Vendors", "Visible eligible vendors (confirmation required)"],
-                ] as const).map(([value, label, hint]) => (
-                  <label key={value} className={`border-2 p-3 cursor-pointer ${recipientMode===value ? "border-[#B94D24] bg-white" : "border-[#2C2624] bg-[#FEF7EC]"}`}>
-                    <div className="flex items-start gap-2">
-                      <input type="radio" name="recipientMode" checked={recipientMode===value} onChange={() => setRecipientMode(value)} />
-                      <div>
-                        <div className="text-xs font-black uppercase text-[#2C2624]">{label}</div>
-                        <div className="text-[11px] font-medium text-[#2C2624]/70">{hint}</div>
-                      </div>
+              {!directVendorFlow && (
+                <>
+                  <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624]">Send RFQ To (choose one)</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {([
+                      ["matching", "Matching Vendors", "Mapped to any requested material or service"],
+                      ["favourites", "Favourite Vendors", "Your saved vendors"],
+                      ["all", "All Vendors", "All active public directory vendors"],
+                    ] as const).map(([value, label, hint]) => (
+                      <label key={value} className={`border-2 p-3 cursor-pointer ${!linkOnly && recipientMode===value ? "border-[#B94D24] bg-white" : "border-[#2C2624] bg-[#FEF7EC]"}`}>
+                        <div className="flex items-start gap-2">
+                          <input type="radio" name="recipientMode" checked={!linkOnly && recipientMode===value} onChange={() => changeRecipientMode(value)} />
+                          <div><div className="text-xs font-black uppercase">{label}</div><div className="text-[11px] font-medium">{hint}</div></div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                  {!linkOnly && (
+                    <div className="border-2 border-[#2C2624] bg-white p-3 space-y-2">
+                      <button type="button" onClick={loadRecipients} disabled={recipientLoading} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-[11px] font-black uppercase disabled:opacity-50">
+                        {recipientLoading ? "Loading..." : recipientMode === "matching" ? "Find Matching Vendors" : recipientMode === "favourites" ? "Load Favourite Vendors" : "Load All Vendors"}
+                      </button>
+                      {recipientNotice && <p role="status" className="text-[11px] font-semibold">{recipientNotice}</p>}
+                      <p className="text-[11px] font-bold">Selected recipients: {selectedVendors.length}</p>
+                      {selectedVendors.length > 0 && (
+                        <ul className="max-h-48 overflow-auto space-y-1 text-[11px] font-bold">
+                          {selectedVendors.map(v => <li key={v.id} className="flex items-center justify-between gap-2">{v.name}
+                            {recipientMode !== "all" && <button type="button" aria-label={`Remove supplier ${v.name}`} onClick={() => setSelectedVendors(prev => prev.filter(x => x.id !== v.id))}>Remove</button>}
+                          </li>)}
+                        </ul>
+                      )}
+                      {recipientMode === "all" && (
+                        <label className="flex items-start gap-2 text-[11px] font-bold">
+                          <input type="checkbox" disabled={!selectedVendors.length || recipientLoading} checked={allVendorsConfirmed} onChange={e => setAllVendorsConfirmed(e.target.checked)} />
+                          <span>I confirm creating RFQ invitations for all {selectedVendors.length} listed vendors. No messages are automatically sent.</span>
+                        </label>
+                      )}
                     </div>
+                  )}
+                  <label className="flex items-start gap-2 text-[11px] font-bold">
+                    <input type="checkbox" checked={linkOnly} onChange={e => { recipientRequest.current++; setLinkOnly(e.target.checked); setSelectedVendors([]); setLoadedMappingKey(null); setRecipientLoading(false); setAllVendorsConfirmed(false); setRecipientNotice(null); }} />
+                    <span>Create shareable RFQ link only (no vendor invitations now)</span>
                   </label>
-                ))}
-              </div>
-
-              {recipientMode === "matching" && (
-                <div className="border-2 border-[#2C2624] bg-white p-3 space-y-2">
-                  <div className="text-[11px] font-bold text-[#2C2624]">Find vendors matched to the material(s) in this RFQ. Matching uses material mappings/categories; review before sending.</div>
-                  <button type="button" onClick={loadMatchingRecipients} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-[11px] font-black uppercase">{matchLoading ? "Finding..." : "Find Matching Vendors"}</button>
-                  {matchNotice && <div className="text-[11px] font-semibold text-[#2C2624]">{matchNotice}</div>}
-                </div>
+                </>
               )}
-
-              {recipientMode === "favourites" && (
-                <div className="border-2 border-[#2C2624] bg-white p-3 space-y-2">
-                  <div className="text-[11px] font-bold text-[#2C2624]">Load your saved favourite vendors.</div>
-                  <button type="button" onClick={loadFavouriteRecipients} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-[11px] font-black uppercase">{favLoading ? "Loading..." : "Load Favourite Vendors"}</button>
-                  {favNotice && <div className="text-[11px] font-semibold text-[#2C2624]">{favNotice}</div>}
-                </div>
-              )}
-
-              {recipientMode === "all" && (
-                <div className="border-2 border-[#B94D24] bg-white p-3 space-y-2">
-                  <div className="text-[11px] font-bold text-[#2C2624]">This makes the RFQ visible to suppliers eligible for the requested items and location. No WhatsApp messages are sent automatically.</div>
-                  <label className="flex items-start gap-2 text-[11px] font-bold text-[#2C2624]">
-                    <input type="checkbox" checked={allVendorsConfirmed} onChange={(e)=>setAllVendorsConfirmed(e.target.checked)} />
-                    <span>I confirm I want to send this RFQ to all eligible vendors.</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={eligibilityLocation}
-                    onChange={(e) => setEligibilityLocation(e.target.value)}
-                    placeholder="Optional town filter (e.g. Nagercoil, Marthandam)"
-                    className="w-full bg-white border-2 border-[#2C2624] p-2 font-bold text-xs text-[#2C2624]"
-                  />
-                </div>
-              )}
-
-              {(recipientMode === "select" || recipientMode === "matching" || recipientMode === "favourites") && (
-                <div className="text-[11px] font-semibold text-[#2C2624]/75">Selected recipients: {selectedVendors.length}. You can add/remove vendors below.</div>
-              )}
+              {directVendorFlow && <p className="text-xs font-bold">The supplier selected in the directory will receive an invitation link. No message is sent automatically.</p>}
             </div>
             <div>
               <label className="block text-xs font-black uppercase tracking-wider mb-1 text-[#2C2624]">

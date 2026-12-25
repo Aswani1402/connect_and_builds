@@ -528,6 +528,23 @@ async function recordInvitationQuoted(rfqId: string, vendorId: string) {
 
 /* ----------------------------- Vendors ----------------------------- */
 
+// Contact confidence is distinct from administrative business approval.
+const VENDOR_PHONE_OTP_PREFIX = "vendor_verify:";
+const VENDOR_SELF_VERIFIED_SQL = `exists (
+  select 1 from whatsapp_otps wot
+  where wot.purpose = 'vendor_verify:' || v.id
+    and wot.delivery_status = 'verified' and wot.consumed_at is not null
+    and wot.phone = '+91' || right(regexp_replace(coalesce(v.phone,''), '[^0-9]','','g'),10)
+    and regexp_replace(coalesce(v.phone,''), '[^0-9]','','g') ~ '^(0091|91|0)?[6-9][0-9]{9}$'
+)`;
+const VENDOR_BUILDER_VERIFIED_SQL = `exists (
+  select 1 from vendor_phone_confirmations vpc
+  where vpc.vendor_id = v.id and vpc.status = 'confirmed' and vpc.invalidated_at is null
+    and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10) <> ''
+    and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10)
+      = right(regexp_replace(coalesce(v.phone,''), '[^0-9]','','g'),10)
+)`;
+
 async function listVendors(req: NextRequest) {
   const url = new URL(req.url);
   const q = (url.searchParams.get("q") || "").trim();
@@ -551,7 +568,7 @@ async function listVendors(req: NextRequest) {
     );
   }
   if (verifiedOnly) {
-    where.push(`v.is_verified = true`);
+    where.push(`(v.is_verified = true or v.verification_status = 'verified' or ${VENDOR_BUILDER_VERIFIED_SQL} or ${VENDOR_SELF_VERIFIED_SQL})`);
   }
   if (materialId) {
     params.push(materialId);
@@ -587,9 +604,10 @@ async function listVendors(req: NextRequest) {
                 and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10) <> ''
                 and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10)
                     = right(regexp_replace(coalesce(v.phone,''), '[^0-9]','','g'),10)
-            ) as phone_confirmed_by_builder
+            ) as phone_confirmed_by_builder,
+            ${VENDOR_SELF_VERIFIED_SQL} as phone_confirmed_by_vendor
      from vendors v ${whereSql}
-     order by v.is_verified desc, phone_confirmed_by_builder desc, v.id asc
+     order by (v.is_verified or v.verification_status = 'verified' or ${VENDOR_BUILDER_VERIFIED_SQL} or ${VENDOR_SELF_VERIFIED_SQL}) desc, v.id asc
      limit $${listParams.length - 1} offset $${listParams.length}`,
     listParams
   ).catch(async (err: any) => {
@@ -765,7 +783,9 @@ async function listBuilderFavourites(user: SessionUser) {
                 where vpc.vendor_id = v.id and vpc.status='confirmed' and vpc.invalidated_at is null
                   and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10) <> ''
                   and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10) = right(regexp_replace(coalesce(v.phone,''), '[^0-9]','','g'),10)
-              ) as phone_confirmed_by_builder
+              ) as phone_confirmed_by_builder,
+              ${VENDOR_SELF_VERIFIED_SQL} as phone_confirmed_by_vendor,
+              v.verification_status as vendor_verification_status
        from builder_vendor_favourites f
        join vendors v on v.id = f.vendor_id
        where f.org_id = $1 and f.builder_user_id = $2 and f.is_favourite = true and v.is_active = true and v.is_public_directory = true
@@ -782,8 +802,10 @@ async function listBuilderFavourites(user: SessionUser) {
       vendor_address: r.vendor_address,
       vendor_products_summary: r.vendor_products_summary,
       vendor_is_verified: Boolean(r.vendor_is_verified),
-      business_verified: Boolean(r.vendor_is_verified),
+      business_verified: Boolean(r.vendor_is_verified) || r.vendor_verification_status === "verified",
       phone_confirmed_by_builder: Boolean(r.phone_confirmed_by_builder),
+      phone_confirmed_by_vendor: Boolean(r.phone_confirmed_by_vendor),
+      display_verified: Boolean(r.vendor_is_verified) || r.vendor_verification_status === "verified" || Boolean(r.phone_confirmed_by_builder) || Boolean(r.phone_confirmed_by_vendor),
       phone_confirmed_status: r.phone_confirmed_status || 'unconfirmed',
       confirmed_phone: r.confirmed_phone || null,
       phone_confirmed_at: iso(r.phone_confirmed_at),
@@ -938,12 +960,17 @@ async function getVendorPhoneConfirmationState(vendorId: string, vendorPhone: un
          where vpc.vendor_id = $1 and vpc.status = 'confirmed' and vpc.invalidated_at is null
            and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10)
                = right(regexp_replace(coalesce($2::text,''), '[^0-9]','','g'),10)
-       ) as phone_confirmed_at`,
-      [vendorId, String(vendorPhone || "")]
+       ) as phone_confirmed_at,
+       exists (
+         select 1 from whatsapp_otps wot
+         where wot.purpose = $3 and wot.phone = $4
+           and wot.delivery_status = 'verified' and wot.consumed_at is not null
+       ) as phone_confirmed_by_vendor`,
+      [vendorId, String(vendorPhone || ""), VENDOR_PHONE_OTP_PREFIX + vendorId, normalizePhone(vendorPhone)]
     );
-    return { phone_confirmed_by_builder: Boolean(row?.phone_confirmed_by_builder), phone_confirmed_at: row?.phone_confirmed_at || null };
+    return { phone_confirmed_by_builder: Boolean(row?.phone_confirmed_by_builder), phone_confirmed_by_vendor: Boolean(row?.phone_confirmed_by_vendor), phone_confirmed_at: row?.phone_confirmed_at || null };
   } catch {
-    return { phone_confirmed_by_builder: false, phone_confirmed_at: null };
+    return { phone_confirmed_by_builder: false, phone_confirmed_by_vendor: false, phone_confirmed_at: null };
   }
 }
 
@@ -952,6 +979,7 @@ async function getVendor(id: string, opts?: { internal?: boolean }) {
   if (!v) fail(404, "Vendor not found");
   const phoneConfirm = await getVendorPhoneConfirmationState(v.id, v.phone);
   (v as any).phone_confirmed_by_builder = phoneConfirm.phone_confirmed_by_builder;
+  (v as any).phone_confirmed_by_vendor = phoneConfirm.phone_confirmed_by_vendor;
   (v as any).phone_confirmed_at = phoneConfirm.phone_confirmed_at;
   const [cats, matMappings, svcMappings] = await Promise.all([
     sql<any>(`select category_name, subcategory_name from vendor_categories where vendor_id = $1`, [id]),
@@ -1007,6 +1035,7 @@ async function getVendor(id: string, opts?: { internal?: boolean }) {
     whatsapp_number: v.whatsapp_number || null,
     source_url: v.source_url,
     is_verified: v.is_verified,
+    display_verified: Boolean(v.is_verified) || v.verification_status === "verified" || phoneConfirm.phone_confirmed_by_builder || phoneConfirm.phone_confirmed_by_vendor,
     verification_status: v.verification_status,
     whatsapp_opt_in: v.whatsapp_opt_in,
     is_active: v.is_active !== false,
@@ -1184,6 +1213,12 @@ async function updateVendor(user: SessionUser, id: string, body: any) {
   );
 
   if (phoneChanged) {
+    // Phone number changed: invalidate both forms of contact confirmation.
+    await sql(
+      `update whatsapp_otps set delivery_status='invalidated', consumed_at=coalesce(consumed_at,now()), updated_at=now()
+        where purpose = $1 and (delivery_status='verified' or consumed_at is null)`,
+      [VENDOR_PHONE_OTP_PREFIX + id]
+    );
     // Phone number changed: invalidate builder phone confirmations for old number.
     await sql(
       `update vendor_phone_confirmations
@@ -2147,7 +2182,6 @@ async function materialVendors(req: NextRequest, id: string) {
 
   function addVendor(vendor: any, type: string, explanation: string) {
     if (!vendor || !vendor.is_active || !vendor.is_public_directory) return;
-    if (verifiedOnly && !vendor.is_verified) return;
     const existing = matched.get(vendor.id);
     if (!existing) {
       matched.set(vendor.id, { vendor, types: [type], explanations: [explanation] });
@@ -2213,6 +2247,16 @@ async function materialVendors(req: NextRequest, id: string) {
     return -s;
   }
 
+  if (matched.size) {
+    const params: any[] = [];
+    const ids = inClause(Array.from(matched.keys()), params);
+    const proofs = await sql<any>(`select v.id, ${VENDOR_BUILDER_VERIFIED_SQL} as phone_confirmed_by_builder,
+      ${VENDOR_SELF_VERIFIED_SQL} as phone_confirmed_by_vendor from vendors v where v.id in (${ids})`, params);
+    for (const proof of proofs) {
+      const item = matched.get(proof.id);
+      if (item) Object.assign(item.vendor, proof);
+    }
+  }
   const vendors = Array.from(matched.values())
     .sort((a, b) => score(a) - score(b))
     .map((item) => ({
@@ -2220,7 +2264,7 @@ async function materialVendors(req: NextRequest, id: string) {
       match_type: item.types[0],
       match_types: item.types,
       match_explanation: item.explanations.join("; "),
-    }));
+    })).filter(v => !verifiedOnly || v.display_verified);
 
   const approvedListingsRows = await sql<any>(
     `select vpl.*, v.name as vendor_name, v.town as vendor_town, v.is_verified as vendor_is_verified,
@@ -2238,7 +2282,7 @@ async function materialVendors(req: NextRequest, id: string) {
     [m.id]
   ).catch(() => []);
 
-  const verifiedCount = vendors.filter((v) => v.is_verified).length;
+  const verifiedCount = vendors.filter((v) => v.display_verified).length;
   return json({
     material_id: m.id,
     material_name: m.name,
@@ -3866,7 +3910,21 @@ async function inviteVendorsForRfq(user: SessionUser, rfqId: string, body: any) 
   }
 
   const vendorEligibility = new Map<string, boolean>();
-  for (const vid of vendorIds) {
+  if (vendorIds.length > 20) {
+    // Large, reviewed All-vendor selections must not time out on per-vendor queries.
+    const params: any[] = [rfq.org_id];
+    const placeholders = inClause(vendorIds, params);
+    const eligible = await sql<any>(
+      `select id from vendors where id in (${placeholders}) and is_active = true
+         and (is_public_directory = true or exists (
+           select 1 from external_vendor_references evr
+           where evr.shadow_vendor_id = vendors.id and evr.org_id = $1
+         ))`,
+      params
+    );
+    const eligibleIds = new Set(eligible.map(v => String(v.id)));
+    for (const vid of vendorIds) vendorEligibility.set(vid, eligibleIds.has(vid));
+  } else for (const vid of vendorIds) {
     const exists = await sqlOne<any>(
       `select id from vendors where id = $1 and is_active = true
          and (is_public_directory = true or exists (
@@ -3885,7 +3943,22 @@ async function inviteVendorsForRfq(user: SessionUser, rfqId: string, body: any) 
     fail(400, "One or more selected vendors could not be invited.");
   }
 
-  for (const vid of vendorIds) {
+  if (vendorIds.length > 20) {
+    const eligibleIds = vendorIds.filter(vid => vendorEligibility.get(vid));
+    for (let offset = 0; offset < eligibleIds.length; offset += 500) {
+      const args: any[] = [];
+      const values = eligibleIds.slice(offset, offset + 500).map(vid => {
+        const i = args.length;
+        args.push(newId("rvi"), rfq.id, vid, crypto.randomBytes(24).toString("hex"));
+        return `($${i+1},$${i+2},$${i+3},'invited',$${i+4},now(),now())`;
+      });
+      await sql(
+        `insert into rfq_vendor_invitations (id, rfq_id, vendor_id, status, token_nonce, created_at, updated_at)
+         values ${values.join(", ")} on conflict (rfq_id, vendor_id) do nothing`,
+        args
+      );
+    }
+  } else for (const vid of vendorIds) {
     if (!vendorEligibility.get(vid)) continue;
     await sql(
       `insert into rfq_vendor_invitations (id, rfq_id, vendor_id, status, token_nonce, created_at, updated_at)
@@ -9836,7 +9909,35 @@ async function revokeWhatsAppConsent(req: NextRequest, body: any) {
   return json({ status: "success", phone: normalizePhone(targetPhone), granted: false });
 }
 
+async function vendorPhoneVerification(req: NextRequest, user: SessionUser, action: string, body: any) {
+  if (!isVendor(user)) fail(403, "Only the owning supplier may verify its phone.");
+  const vendor = await resolveVendorForUser(user);
+  if (!vendor.is_active || vendor.org_id !== user.org_id) fail(403, "Supplier profile is unavailable.");
+  const phone = normalizePhone(vendor.phone);
+  if (!/^\+91[6-9]\d{9}$/.test(phone)) fail(400, "Save a valid Indian mobile number in your store profile first.");
+  const state = await getVendorPhoneConfirmationState(vendor.id, vendor.phone);
+  if (vendor.is_verified || vendor.verification_status === "verified" || state.phone_confirmed_by_builder || state.phone_confirmed_by_vendor) {
+    return json({ verified: true, already_verified: true });
+  }
+  const purpose = VENDOR_PHONE_OTP_PREFIX + vendor.id;
+  try {
+    if (action === "send") {
+      if (!checkOtpRateLimit(phone)) fail(429, "Too many verification code requests. Try again later.");
+      const payload = await issueOtp(phone, { purpose, requestedIp: clientIp(req) });
+      if (payload.delivery_status === "failed") fail(503, "Could not deliver the verification code. Try again later.");
+      return json({ status: "success", ...payload });
+    }
+    await verifyOtp(phone, String(body?.code || ""), { purpose });
+    await audit("VENDOR_PHONE_SELF_VERIFIED", "vendor", vendor.id, { orgId: user.org_id, userId: user.id });
+    return json({ verified: true });
+  } catch (error) {
+    if (error instanceof OTPError) return json({ detail: { message: error.message } }, 400);
+    throw error;
+  }
+}
+
 async function sendWhatsAppOtp(req: NextRequest, body: any) {
+  if (String(body?.purpose || "").startsWith(VENDOR_PHONE_OTP_PREFIX)) fail(403, "Use the authenticated supplier verification route.");
   const phone = normalizePhone(body.phone);
   if (!phone) fail(400, "Enter a valid mobile number.");
   if (!checkOtpRateLimit(phone)) {
@@ -9850,6 +9951,7 @@ async function sendWhatsAppOtp(req: NextRequest, body: any) {
 }
 
 async function verifyWhatsAppOtp(body: any) {
+  if (String(body?.purpose || "").startsWith(VENDOR_PHONE_OTP_PREFIX)) fail(403, "Use the authenticated supplier verification route.");
   try {
     const row = await verifyOtp(String(body.phone || ""), String(body.code || ""), {
       purpose: String(body.purpose || OTP_PURPOSE_PHONE_VERIFICATION),
@@ -10201,6 +10303,9 @@ async function dispatch(req: NextRequest, path: string[]) {
     if (p1 === "me") {
       const user = await requireUser(req);
       if (!p2 && method === "GET") return getMyVendor(user);
+      if (p2 === "phone-verification" && (p3 === "send" || p3 === "verify") && !p4 && method === "POST") {
+        return vendorPhoneVerification(req, user, p3, await req.json().catch(() => ({})));
+      }
       if (!p2 && (method === "PUT" || method === "PATCH")) return updateMyVendor(user, await req.json().catch(() => ({})));
       if (p2 === "quotes" && method === "GET") return listMyVendorQuotes(user);
       if (p2 === "listings") {

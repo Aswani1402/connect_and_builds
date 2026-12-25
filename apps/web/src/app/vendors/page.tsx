@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { fetchApi } from "@/lib/api";
+import { isVendorDisplayVerified, VendorVerificationTick } from "@/components/vendors/VendorVerificationTick";
 
 interface Vendor {
   id: string;
@@ -493,9 +494,8 @@ export default function VendorsDirectoryPage() {
       ) : (
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
           {vendors.map((v: any) => {
-            const business = Boolean((v as any).business_verified ?? v.is_verified);
-            const phoneConfirmed = Boolean((v as any).phone_confirmed_by_builder);
-            const tone = business ? "bg-[#F2FAF2] border-[#2E7D32]" : phoneConfirmed ? "bg-[#FFF4E8] border-[#D97706]" : "bg-white border-[#2C2624]";
+            const verified = isVendorDisplayVerified(v);
+            const tone = verified ? "bg-[#F2FAF2] border-[#2E7D32]" : "bg-white border-[#2C2624]";
             const fav = favByVendor[v.id];
             return (
             <div key={v.id} role="link" tabIndex={0}
@@ -505,11 +505,7 @@ export default function VendorsDirectoryPage() {
               <div className="space-y-3">
                 <div className="flex justify-between items-start gap-2">
                   <div>
-                    <div className="text-lg font-black text-[#2C2624] hover:text-[#B94D24]">{v.name}</div>
-                    <div className="mt-1 flex flex-wrap gap-1.5">
-                      {business ? <span className="text-[10px] font-black px-2 py-0.5 border border-green-700 bg-green-100 text-green-800 whitespace-nowrap">??? Business Verified ?</span> : <span className="text-[10px] font-black px-2 py-0.5 border border-[#2C2624] bg-white text-[#2C2624] whitespace-nowrap">? Unverified</span>}
-                      {phoneConfirmed && <span className="text-[10px] font-black px-2 py-0.5 border border-orange-500 bg-orange-100 text-orange-800 whitespace-nowrap">?? Phone Confirmed ?</span>}
-                    </div>
+                    <div className="flex items-center gap-2 text-lg font-black text-[#2C2624] hover:text-[#B94D24]"><span>{v.name}</span><VendorVerificationTick verified={verified} /></div>
                   </div>
                   {isBuilder && (
                     <button type="button" aria-label="Save favourite" onClick={(e) => { e.stopPropagation(); saveQuickFavourite(v); }} className={`shrink-0 border-2 border-[#2C2624] bg-white px-2 py-1 text-lg leading-none shadow-[2px_2px_0px_#2C2624] ${focusRing}`}>{fav?.is_favourite ? "??" : "??"}</button>

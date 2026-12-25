@@ -107,6 +107,7 @@ export default function VendorPortalPage() {
     logo_url: "",
     whatsapp_opt_in: true,
     is_verified: false,
+    display_verified: false,
     verification_status: "pending",
     latest_verification: null as any,
   });
@@ -120,6 +121,11 @@ export default function VendorPortalPage() {
   const [isSubmittingVerification, setIsSubmittingVerification] = useState<boolean>(false);
   const [verificationMessage, setVerificationMessage] = useState<string | null>(null);
   const [verificationError, setVerificationError] = useState<string | null>(null);
+  const [selfCode, setSelfCode] = useState("");
+  const [selfSent, setSelfSent] = useState(false);
+  const [selfBusy, setSelfBusy] = useState(false);
+  const [selfError, setSelfError] = useState("");
+  const [selfMessage, setSelfMessage] = useState("");
 
   // WhatsApp notification consent & OTP lifecycle
   const [waProvider, setWaProvider] = useState<any>(null);
@@ -369,6 +375,7 @@ export default function VendorPortalPage() {
           logo_url: v.logo_url || v.logo || "",
           whatsapp_opt_in: v.whatsapp_opt_in ?? true,
           is_verified: v.is_verified ?? false,
+          display_verified: Boolean(v.display_verified ?? v.is_verified),
           verification_status: v.verification_status || "pending",
           latest_verification: v.latest_verification || null,
         });
@@ -684,12 +691,32 @@ export default function VendorPortalPage() {
           latest_verification: updated.latest_verification ?? prev.latest_verification,
         }));
       }
+      if (token) await loadVendorProfile(token);
       setStoreSaveMessage("Store profile and catalog details saved successfully.");
     } catch (err: any) {
       setStoreSaveError(err?.message || "Could not save store profile. Please review the highlighted values and retry.");
     } finally {
       setIsSavingStore(false);
     }
+  };
+
+  const selfVerifyPhone = async (action: "send" | "verify") => {
+    if (!token) return;
+    setSelfBusy(true); setSelfError(""); setSelfMessage("");
+    try {
+      const res: any = await fetchApi("/vendors/me/phone-verification/" + action, {
+        method: "POST", headers: { Authorization: "Bearer " + token },
+        body: JSON.stringify(action === "verify" ? { code: selfCode } : {}),
+      });
+      if (res.verified) {
+        setSelfSent(false); setSelfCode(""); setSelfMessage("Vendor verified.");
+        await loadVendorProfile(token);
+      } else {
+        setSelfSent(true);
+        setSelfMessage(res.debug_code ? "Local test code: " + res.debug_code : "Verification code sent to your registered mobile number.");
+      }
+    } catch (e: any) { setSelfError(e?.message || "Verification failed. Please retry."); }
+    finally { setSelfBusy(false); }
   };
 
   const handleSubmitVerification = async (e: React.FormEvent) => {
@@ -1432,14 +1459,14 @@ export default function VendorPortalPage() {
                 </p>
               </div>
               <span className={`text-[10px] font-black uppercase px-2 py-0.5 border border-[#2C2624] ${
-                storeData.verification_status === "approved" || storeData.is_verified
-                  ? "bg-[#FFE1C3] text-[#2C2624]"
+                storeData.display_verified
+                  ? "bg-green-100 text-green-800"
                   : storeData.verification_status === "rejected"
                   ? "bg-[#B94D24] text-white"
                   : "bg-white text-[#2C2624]"
               }`}>
-                {storeData.is_verified || storeData.verification_status === "approved"
-                  ? "Verified Supplier"
+                {storeData.display_verified
+                  ? String.fromCharCode(10003) + " Verified"
                   : storeData.verification_status === "rejected"
                   ? "Verification Rejected"
                   : storeData.verification_status === "correction_requested" ? "Correction Requested" : "Pending Verification"}
@@ -1695,6 +1722,18 @@ export default function VendorPortalPage() {
               </span>
             </div>
 
+            <div className={`border-2 p-4 space-y-3 ${storeData.display_verified ? "border-green-700 bg-green-50" : "border-[#2C2624] bg-white"}`}>
+              <h4 className="text-sm font-black uppercase">{storeData.display_verified ? String.fromCharCode(10003) + " Verified" : "Verify your registered phone"}</h4>
+              {storeData.display_verified ? <p className="text-sm">Your vendor is already verified. No further verification is needed.</p> : <>
+                <p className="text-sm">Receive a one-time code on your saved business mobile number. Verification is independent of WhatsApp marketing consent.</p>
+                <p className="font-mono text-sm font-bold">{storeData.phone || "Save your mobile number first."}</p>
+                <button type="button" disabled={selfBusy || !storeData.phone} onClick={() => selfVerifyPhone("send")} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-xs font-black uppercase disabled:opacity-50">{selfSent ? "Resend code" : "Send verification code"}</button>
+                {selfSent && <div className="flex gap-2"><input aria-label="Verification code" inputMode="numeric" maxLength={6} value={selfCode} onChange={e => setSelfCode(e.target.value)} className="w-32 border-2 border-[#2C2624] p-2" /><button type="button" disabled={selfBusy || selfCode.length !== 6} onClick={() => selfVerifyPhone("verify")} className="border-2 border-[#2C2624] px-3 py-2 text-xs font-black uppercase">Verify</button></div>}
+              </>}
+              {selfMessage && <p role="status" className="text-sm text-green-800">{selfMessage}</p>}
+              {selfError && <p role="alert" className="text-sm text-red-700">{selfError}</p>}
+            </div>
+            <h4 className="text-sm font-black uppercase">Optional business document review</h4>
             {storeData.latest_verification && (
               <div className="p-3 bg-[#FEF7EC] border-2 border-[#2C2624] text-xs font-bold space-y-1">
                 <div>
