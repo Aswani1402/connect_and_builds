@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Connect and Build – AMAL item-reference integration",
-    "version": "1.2",
+    "version": "1.3",
     "description": "Focused partner contract for item mapping and quotations. Additional response fields may be present. Synthetic examples. Unmapped legacy external_item_id values are null. All IDs are organisation scoped. All money is integer INR paise."
   },
   "servers": [
@@ -460,6 +460,79 @@
             "builderSessionBearer": []
           }
         ]
+      }
+    },
+    "/integrations/auth-check": {
+      "get": {
+        "description": "Verify the Bearer credential without returning procurement records.",
+        "responses": {
+          "200": {
+            "description": "Authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "authenticated"
+                    },
+                    "organization_id": {
+                      "type": "string"
+                    },
+                    "key_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "organization_id"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or revoked key"
+          },
+          "403": {
+            "description": "Integration or organisation inactive"
+          }
+        }
+      }
+    },
+    "/integrations/purchase-orders": {
+      "get": {
+        "description": "List purchase orders for the authenticated organisation; existing clients can use as a read-only auth check.",
+        "responses": {
+          "200": {
+            "description": "Purchase orders (may be empty)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "purchase_orders": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "purchase_orders"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or revoked key"
+          }
+        }
       }
     }
   },
@@ -1231,6 +1304,13 @@
             "items": {
               "$ref": "#/components/schemas/ReturnedItem"
             }
+          },
+          "rfq_share_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
           }
         },
         "required": [
@@ -1264,6 +1344,13 @@
             "items": {
               "$ref": "#/components/schemas/ReturnedItem"
             }
+          },
+          "rfq_share_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
           }
         },
         "required": [
@@ -1319,6 +1406,13 @@
               "required": [],
               "additionalProperties": true
             }
+          },
+          "rfq_share_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
           }
         },
         "required": [
@@ -1576,6 +1670,13 @@
             "items": {
               "$ref": "#/components/schemas/ReturnedItem"
             }
+          },
+          "rfq_share_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
           }
         },
         "required": [

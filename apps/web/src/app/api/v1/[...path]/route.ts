@@ -38,6 +38,8 @@ import {
   dispatchDueComparisonJobs,
   emitIntegrationEventBestEffort,
   getIntegrationConfig,
+  getIntegrationActivity,
+  handleIntegrationAuthCheck,
   handleCronDispatch,
   handleInboundRequirement,
   handleIntegrationGetRequirement,
@@ -10825,6 +10827,12 @@ async function dispatch(req: NextRequest, path: string[]) {
   }
 
   if (p0 === "integrations") {
+    if (p1 === "auth-check" && !p2 && method === "GET") return handleIntegrationAuthCheck(req);
+    if (p1 === "activity" && p2 && !p3 && method === "GET") {
+      const user = await requireUser(req);
+      requireBuilder(user);
+      return getIntegrationActivity(user, p2);
+    }
     if (p1 === "config") {
       const user = await requireUser(req);
       requireBuilder(user);

@@ -611,9 +611,13 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q === "select nanjil_revise_rfq($1::jsonb) as result") {
       return [{ result: runReviseRfqMock(JSON.parse(params[0])) }];
     }
-    if (q === "select created_at, collection_original_deadline, collection_deadline from rfqs where id = $1 and org_id = $2") {
+    if (q === "select created_at, collection_original_deadline, collection_deadline, id, org_id, status, submission_deadline, requirement_id from rfqs where id = $1 and org_id = $2") {
       return state.rfqs.filter((r) => r.id === params[0] && r.org_id === params[1]);
     }
+    if (q === "select * from rfqs where id = $1 and org_id = $2") return state.rfqs.filter(r=>r.id===params[0] && r.org_id===params[1]);
+    if (q === "select * from requirements where id = $1 and org_id = $2 and (integration_id is not null or external_id is not null)") return state.requirements.filter(r=>r.id===params[0] && r.org_id===params[1] && (r.integration_id || r.external_id));
+    if (q.startsWith("select q.id, q.quote_number, q.revision_number, q.previous_quote_id, q.status, q.total_paise,")) return state.quotes.filter(r=>r.rfq_id===params[0]).map(r=>({...r,vendor_name:state.vendors.find(v=>v.id===r.vendor_id)?.name}));
+    if (q.startsWith("select id,event_id,event_type,entity_type,entity_id,status,attempt_count,last_http_status,last_error,")) return state.webhook_deliveries.filter(d=>d.org_id===params[0] && ((d.entity_type==="rfq" && d.entity_id===params[1]) || (d.entity_type==="quote" && state.quotes.some(q=>q.rfq_id===params[1] && q.id===d.entity_id))));
     if (q === "select * from rfqs where id = $1") return state.rfqs.filter((r) => r.id === params[0]);
     if (q === "select * from rfqs where rfq_number = $1") return state.rfqs.filter((r) => r.rfq_number === params[0]);
     if (q === "select * from rfqs where id = $1 or rfq_number = $1") return state.rfqs.filter((r) => r.id === params[0] || r.rfq_number === params[0]);
@@ -2693,7 +2697,8 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     assert.equal(config.status, 200);
     assert.equal(config.body.integration.comparison_window_minutes, 60);
     assert.equal(config.body.integration.default_comparison_window_minutes, 60);
-    assert.equal(config.body.api.inbound_endpoints.length, 6);
+    assert.equal(config.body.api.inbound_endpoints.length, 7);
+    assert.ok(config.body.api.inbound_endpoints.some(e=>e.method==="GET" && e.path==="/integrations/auth-check"));
     assert.ok(String(config.body.api.api_base_url).endsWith("/api/v1"));
     assert.equal(config.body.api_keys.length, 1);
     assert.equal(config.body.api_keys[0].key_prefix, created.key_prefix);
@@ -2872,6 +2877,11 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
   it("maps same-name AMAL lines through create, RFQ revisions, quote revisions and signed webhooks", async () => {
     const token = freshBuilderToken();
     const { api_key: apiKey } = await issueBuilderKey(token);
+    const authCheck = await callRoute("GET", "/api/v1/integrations/auth-check", {apiKey});
+    assert.equal(authCheck.status,200);
+    assert.equal(authCheck.body.organization_id,"org_builder");
+    assert.equal(authCheck.body.status,"authenticated");
+    assert.equal((await callRoute("GET","/api/v1/integrations/auth-check",{apiKey:"invalid_test_token_12345"})).status,401);
     const config = await callRoute("PUT", "/api/v1/integrations/webhook", {
       token, body: { url: "https://example.com/hooks/amal-items", subscribed_events: ["rfq.created", "quote.received"] },
     });
@@ -2893,6 +2903,10 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
       assert.equal(missing.status, 422);
       const first = await create(body, "mapped-items");
       assert.equal(first.status, 200, JSON.stringify(first.body));
+      const share = new URL(first.body.rfq_share_url);
+      assert.ok(share.searchParams.get("s"));
+      assert.equal(events.find(x=>x.event==="rfq.created").rfq_share_url, first.body.rfq_share_url);
+      assert.ok(serverAuth.verifyRfqShareToken(share.searchParams.get("s"),first.body.rfq_id,activeMockDb.state.rfqs.find(x=>x.id===first.body.rfq_id).org_id));
       const ids = rows => Object.fromEntries(rows.map(x => [x.external_item_id, x]));
       assert.deepEqual(Object.keys(ids(first.body.items)), ["AMAL-01","AMAL-02"]);
       const original = ids(first.body.items);
@@ -2939,6 +2953,16 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
       assert.equal(quoteEvents[1].quote.revision_number,2);
       for(const ev of quoteEvents) assert.deepEqual(Object.keys(ids(ev.quote.items)).sort(),["AMAL-01","AMAL-02"]);
       assert.deepEqual(Object.keys(ids(events.find(x => x.event === "rfq.created").items)),["AMAL-01","AMAL-02"]);
+      const activity = await callRoute("GET", "/api/v1/integrations/activity/"+revised.body.rfq_id,{token});
+      assert.equal(activity.status,200,JSON.stringify(activity.body));
+      assert.equal(activity.body.quotes.length,2);
+      assert.equal(activity.body.items.length,2);
+      assert.ok(activity.body.deliveries.some(d=>d.event_type==="rfq.created" && d.included_share_link && d.status==="delivered"));
+      assert.ok(activity.body.deliveries.some(d=>d.event_type==="quote.received" && d.status==="delivered"));
+      assert.equal((await callRoute("GET","/api/v1/integrations/activity/"+revised.body.rfq_id,{apiKey})).status,401);
+      assert.equal((await callRoute("GET","/api/v1/integrations/activity/no-such-rfq",{token})).status,404);
+      assert.equal(integrationsLib.integrationShareLink({id:"x",org_id:"org",status:"cancelled"}),null);
+
     } finally { integrationsLib.setWebhookPostTransport(null); }
   });
 

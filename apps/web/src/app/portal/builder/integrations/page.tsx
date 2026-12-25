@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
+import IntegrationActivity from "./IntegrationActivity";
 
 const ALL_EVENTS = [
   "rfq.created",
@@ -22,6 +23,7 @@ function formatTimestamp(value: string | null | undefined): string {
 }
 
 export default function BuilderIntegrationsPage() {
+  const [tab, setTab] = useState<"config" | "activity">("config");
   const [token, setToken] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -35,6 +37,10 @@ export default function BuilderIntegrationsPage() {
   const [showApiKey, setShowApiKey] = useState(false);
   const [savingWebhook, setSavingWebhook] = useState(false);
   const [generatingKey, setGeneratingKey] = useState(false);
+  const [keyToTest, setKeyToTest] = useState("");
+  const [keyTestBusy, setKeyTestBusy] = useState(false);
+  const [keyTestMessage, setKeyTestMessage] = useState("");
+  const [keyTestPassed, setKeyTestPassed] = useState(false);
 
   const [webhookUrl, setWebhookUrl] = useState<string>("");
   const [webhookEnabled, setWebhookEnabled] = useState<boolean>(true);
@@ -94,6 +100,30 @@ export default function BuilderIntegrationsPage() {
     }
     loadConfig(t);
   }, []);
+
+  const testApiKey = async (raw: string) => {
+    setKeyTestMessage(""); setKeyTestPassed(false); setKeyTestBusy(true);
+    try {
+      if (!raw || raw !== raw.trim() || raw.toLowerCase().startsWith("bearer ") || raw.includes("…") || raw.includes("...")) {
+        throw new Error("Use the complete raw API key only (not its masked prefix, quotes or Bearer).");
+      }
+      const headers = { Authorization: "Bearer " + raw };
+      const auth = await fetch("/api/v1/integrations/auth-check",{headers,cache:"no-store",redirect:"error"});
+      const result = await auth.json().catch(()=>({}));
+      if (!auth.ok) throw new Error("HTTP "+auth.status+": "+(result.detail || "API authentication failed."));
+      if (!data?.organization?.id || result.organization_id !== data.organization.id) {
+        throw new Error("This key belongs to another builder organisation. Generate a key in the correct account.");
+      }
+      // Verify the exact legacy GET path already configured by partner applications.
+      const check = await fetch("/api/v1/integrations/purchase-orders",{headers,cache:"no-store",redirect:"error"});
+      const response = await check.json().catch(()=>({}));
+      if (!check.ok || !Array.isArray(response.purchase_orders)) throw new Error("Purchase-order check failed (HTTP "+check.status+").");
+      setKeyTestPassed(true);
+      setKeyTestMessage("API key verified for this organisation. HTTP 200 with valid purchase-order JSON. Your external app must now run its own test using this exact raw key.");
+      await loadConfig(token);
+    } catch(e:any) { setKeyTestMessage(e.message || "API key check failed."); }
+    finally { setKeyToTest(""); setKeyTestBusy(false); }
+  };
 
   const handleGenerateKey = async () => {
     setError(null);
@@ -174,7 +204,7 @@ export default function BuilderIntegrationsPage() {
     }
     if (rotateSecret && !window.confirm("Rotate the signing secret? Update the receiver before the next delivery.")) return;
     if (customWebhookSecret && data?.webhooks?.[0] &&
-        !window.confirm("Replace the current signing secret with the AMAL-provided value? Update the receiver before the next delivery.")) return;
+        !window.confirm("Replace the current signing secret with the external application-provided value? Update the receiver before the next delivery.")) return;
     setTestResult(null);
     if (webhookEvents.length === 0) {
       setError("Select at least one event for the webhook to receive.");
@@ -199,7 +229,7 @@ export default function BuilderIntegrationsPage() {
       } else if (res.signing_secret) {
         setRevealedWebhookSecret(res.signing_secret);
       }
-      setNotice(res.custom_secret_saved ? "Custom AMAL signing secret saved securely." : rotateSecret ? "Webhook saved and signing secret rotated." : "Webhook URL saved.");
+      setNotice(res.custom_secret_saved ? "Custom webhook signing secret saved securely." : rotateSecret ? "Webhook saved and signing secret rotated." : "Webhook URL saved.");
       await loadConfig(token);
     } catch (err: any) {
       setError(err?.message || "Failed to save the webhook URL.");
@@ -294,7 +324,7 @@ export default function BuilderIntegrationsPage() {
           </p>
           <Link
             href="/portal/builder"
-            className="inline-block rounded-lg border border-[#D8D2CD] bg-[#B94D24] px-5 py-2.5 text-sm font-semibold text-white shadow-[3px_3px_0px_#2C2624]"
+            className="inline-block border-2 border-[#2C2624] bg-[#B94D24] px-5 py-2.5 text-sm font-semibold text-white shadow-[3px_3px_0px_#2C2624]"
           >
             Go to Builder Portal
           </Link>
@@ -325,19 +355,19 @@ export default function BuilderIntegrationsPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
-      <div className="flex flex-col gap-2 rounded-2xl border border-[#E0DAD5] bg-white p-5 sm:p-6 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-2 border-4 border-[#2C2624] bg-white p-5 shadow-[4px_4px_0px_#2C2624] sm:p-6 sm:flex-row sm:items-center sm:justify-between">
         <div>
             <div className="mb-1 text-[11px] font-black uppercase tracking-wider text-[#2C2624]">
             Builder Portal → Settings → Integrations
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-[#2C2624]">Builder API Integration</h1>
           <p className="mt-1 text-sm text-[#2C2624]/80">
-            Connect AMAL or another procurement app. Share our API credentials, then save their webhook.
+            Connect your external procurement app. Share our API credentials, then save their webhook.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <span
-            className={`rounded-lg border border-[#D8D2CD] px-3 py-1.5 text-[11px] font-black uppercase ${
+            className={`border-2 border-[#2C2624] px-3 py-1.5 text-[11px] font-black uppercase ${
               isConnected ? "bg-[#15803D] text-white" : "bg-[#FEF7EC] text-[#2C2624]"
             }`}
           >
@@ -347,13 +377,13 @@ export default function BuilderIntegrationsPage() {
             type="button"
             onClick={handleRefresh}
             disabled={refreshing}
-            className="rounded-lg border border-[#D8D2CD] bg-white px-3 py-1.5 text-sm font-semibold hover:bg-[#FEF7EC] disabled:opacity-50"
+            className="border-2 border-[#2C2624] bg-white px-3 py-1.5 text-sm font-semibold hover:bg-[#FEF7EC] disabled:opacity-50"
           >
             {refreshing ? "Refreshing…" : "Refresh Status"}
           </button>
           <Link
             href="/portal/builder/integrations/documentation"
-            className="rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] px-4 py-2 text-sm font-semibold  hover:bg-white"
+            className="border-2 border-[#2C2624] bg-[#FEF7EC] px-4 py-2 text-sm font-semibold  hover:bg-white"
           >
             Documentation →
           </Link>
@@ -361,21 +391,27 @@ export default function BuilderIntegrationsPage() {
       </div>
 
       {error && (
-        <div className="rounded-lg border border-[#D8D2CD] bg-[#B94D24] p-3 text-sm font-semibold text-white">
+        <div className="border-2 border-[#2C2624] bg-[#B94D24] p-3 text-sm font-semibold text-white">
           {error}
         </div>
       )}
       {notice && (
-        <div className="rounded-lg border border-[#D8D2CD] bg-[#FFE1C3] p-3 text-sm font-semibold text-[#2C2624]">
+        <div className="border-2 border-[#2C2624] bg-[#FFE1C3] p-3 text-sm font-semibold text-[#2C2624]">
           {notice}
         </div>
       )}
 
+      <nav aria-label="Integration views" className="flex flex-wrap gap-2 border-2 border-[#2C2624] bg-white p-2">
+        <button type="button" aria-pressed={tab === "config"} onClick={() => setTab("config")} className={tab === "config" ? "border-2 border-[#2C2624] bg-[#B94D24] px-4 py-2 font-semibold text-white" : "border-2 border-transparent px-4 py-2 font-semibold hover:bg-[#FEF7EC]"}>API Configuration</button>
+        <button type="button" aria-pressed={tab === "activity"} onClick={() => setTab("activity")} className={tab === "activity" ? "border-2 border-[#2C2624] bg-[#B94D24] px-4 py-2 font-semibold text-white" : "border-2 border-transparent px-4 py-2 font-semibold hover:bg-[#FEF7EC]"}>Connection &amp; Activity</button>
+      </nav>
+      {tab === "activity" && <IntegrationActivity data={data} token={token} onRefresh={handleRefresh} refreshing={refreshing} onRetry={handleRetryDelivery} retryingId={retryingId} />}
+      {tab === "config" && <>
       {/* A. API CONFIGURATION */}
-      <section className="space-y-5 rounded-2xl border border-[#E0DAD5] bg-white p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7E2DD] pb-3">
-          <h2 className="text-lg font-bold">A. API Configuration — share with AMAL</h2>
-          <span className="rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] px-2 py-0.5 text-[10px] font-black uppercase">
+      <section className="space-y-5 border-4 border-[#2C2624] bg-white p-5 shadow-[4px_4px_0px_#2C2624] sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C2624] pb-3">
+          <h2 className="text-lg font-bold">A. API Configuration — share with your external app</h2>
+          <span className="border-2 border-[#2C2624] bg-[#FEF7EC] px-2 py-0.5 text-[10px] font-black uppercase">
             {data?.organization?.name || "Builder organisation"}
           </span>
         </div>
@@ -392,18 +428,18 @@ export default function BuilderIntegrationsPage() {
             <div key={label} className="min-w-0 space-y-1">
               <label className="block text-sm font-semibold" htmlFor={"partner-" + label.replace(/[^a-zA-Z0-9]+/g, "-")}>{label}</label>
               <div className="flex gap-2">
-                <input id={"partner-" + label.replace(/[^a-zA-Z0-9]+/g, "-")} className="min-w-0 flex-1 rounded-lg border border-[#D8D2CD] bg-[#FAFAF9] p-2.5 text-sm" readOnly value={value} />
-                {label !== "API Secret" && <button type="button" onClick={() => copyText(label, value)} className="rounded-lg border border-[#D8D2CD] px-3 text-sm font-semibold hover:bg-[#FEF7EC]">{copied === label ? "Copied" : "Copy"}</button>}
+                <input id={"partner-" + label.replace(/[^a-zA-Z0-9]+/g, "-")} className="min-w-0 flex-1 border-2 border-[#2C2624] bg-[#FAFAF9] p-2.5 text-sm" readOnly value={value} />
+                {label !== "API Secret" && <button type="button" onClick={() => copyText(label, value)} className="border-2 border-[#2C2624] px-3 text-sm font-semibold hover:bg-[#FEF7EC]">{copied === label ? "Copied" : "Copy"}</button>}
               </div>
             </div>
           ))}
         </div>
-        <p className="text-xs text-[#2C2624]/70">The authenticated GET check lists purchase orders only; it does not create or change any RFQ. An empty list with HTTP 200 is a successful authentication check.</p>
+        <p className="text-xs text-[#2C2624]/70">The authenticated GET check lists purchase orders only; it does not create or change any RFQ. An empty list with HTTP 200 is a successful authentication check. New clients can use /integrations/auth-check to check authentication without loading purchase orders.</p>
         <div className="space-y-3">
           <h3 className="text-sm font-semibold">External API Base URL</h3>
 
         {apiStatus === "unconfigured" || !apiBaseUrl ? (
-          <div className="space-y-2 rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-4">
+          <div className="space-y-2 border-2 border-[#2C2624] bg-[#FEF7EC] p-4">
             <div className="text-sm font-semibold text-[#7D301A]">Configuration required</div>
             <p className="text-xs font-bold text-[#2C2624]">
               The permanent production domain has not been confirmed for this deployment, so no API URL is shown.
@@ -427,12 +463,12 @@ export default function BuilderIntegrationsPage() {
                 aria-label="External API Base URL"
                 value={apiBaseUrl}
                 onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="min-w-0 flex-1 rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-2.5 font-mono text-sm"
+                className="min-w-0 flex-1 border-2 border-[#2C2624] bg-[#FEF7EC] p-2.5 font-mono text-sm"
               />
               <button
                 type="button"
                 onClick={() => copyText("api-url", apiBaseUrl)}
-                className="rounded-lg border border-[#D8D2CD] bg-[#FFE1C3] px-3 py-2.5 text-sm font-semibold "
+                className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2.5 text-sm font-semibold "
               >
                 {copied === "api-url" ? "Copied" : "Copy"}
               </button>
@@ -451,7 +487,7 @@ export default function BuilderIntegrationsPage() {
             </p>
             <details className="space-y-2"><summary className="cursor-pointer text-sm font-semibold">View API endpoints</summary><ul className="space-y-1.5">
               {inboundEndpoints.map((endpoint) => (
-                <li key={`${endpoint.method}-${endpoint.path}`} className="rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-2 text-xs">
+                <li key={`${endpoint.method}-${endpoint.path}`} className="border-2 border-[#2C2624] bg-[#FEF7EC] p-2 text-xs">
                   <span className="mr-2 font-black">{endpoint.method}</span>
                   <code className="font-mono font-bold">{endpoint.path}</code>
                   <div className="mt-0.5 text-xs font-normal text-[#2C2624]/70">{endpoint.description}</div>
@@ -471,16 +507,16 @@ export default function BuilderIntegrationsPage() {
               type="text"
               value={keyLabel}
               onChange={(e) => setKeyLabel(e.target.value)}
-              placeholder="AMAL ERP"
+              placeholder="My Company ERP"
               maxLength={100}
               aria-required="true"
-              className="min-w-0 flex-1 rounded-lg border border-[#D8D2CD] p-2.5 text-sm"
+              className="min-w-0 flex-1 border-2 border-[#2C2624] p-2.5 text-sm"
             />
             <button
               type="button"
               onClick={handleGenerateKey}
               disabled={generatingKey || !data}
-              className="rounded-lg border border-[#D8D2CD] bg-[#B94D24] px-4 py-2.5 text-sm font-semibold text-white "
+              className="border-2 border-[#2C2624] bg-[#B94D24] px-4 py-2.5 text-sm font-semibold text-white "
             >
               {generatingKey ? "Generating…" : "Generate API Key"}
             </button>
@@ -491,7 +527,7 @@ export default function BuilderIntegrationsPage() {
         </div>
 
         {revealedApiKey && (
-          <div className="space-y-2 rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-3">
+          <div className="space-y-2 border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
             <div className="text-sm font-semibold">New key generated — {revealedKeyName || "API key"} (copy it now; it will not be shown again)</div>
             <div className="flex gap-2">
               <input
@@ -500,22 +536,23 @@ export default function BuilderIntegrationsPage() {
                 aria-label="New API key"
                 value={revealedApiKey}
                 onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="min-w-0 flex-1 rounded-lg border border-[#D8D2CD] bg-white p-2 font-mono text-xs font-bold"
+                className="min-w-0 flex-1 border-2 border-[#2C2624] bg-white p-2 font-mono text-xs font-bold"
               />
               <button
                 type="button"
                 onClick={() => copyText("api-key", revealedApiKey)}
-                className="rounded-lg border border-[#D8D2CD] bg-[#FFE1C3] px-3 py-2 text-sm font-semibold "
+                className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-sm font-semibold "
               >
                 {copied === "api-key" ? "Copied" : "Copy"}
               </button>
             </div>
             <div className="flex flex-wrap gap-3">
+              <button type="button" disabled={keyTestBusy} onClick={()=>testApiKey(revealedApiKey)} className="text-sm font-semibold underline">{keyTestBusy?"Testing…":"Test this API key"}</button>
               <button type="button" onClick={() => setShowApiKey(v => !v)} className="text-sm font-semibold underline">{showApiKey ? "Hide key" : "Show key"}</button>
               <button type="button" onClick={() => copyText("api-key-name", revealedKeyName)} className="text-sm font-semibold underline">{copied === "api-key-name" ? "Name copied" : "Copy API key name"}</button>
               <button type="button" onClick={() => { setRevealedApiKey(null); setShowApiKey(false); }} className="text-sm font-semibold underline">Done — hide permanently</button>
             </div>
-            <p className="text-xs">Share the key through a secure channel or enter it directly in AMAL. Never paste it into chat or email.</p>
+            <p className="text-xs">Share the key through a secure channel or enter it directly in your external app. Never paste it into chat or email.</p>
           </div>
         )}
 
@@ -524,7 +561,7 @@ export default function BuilderIntegrationsPage() {
             <p className="text-xs font-bold text-[#2C2624]/70">No API keys yet. Generate one to connect your app.</p>
           )}
           {endpoints.map((k: any) => (
-            <div key={k.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#D8D2CD] p-3 text-xs">
+            <div key={k.id} className="flex flex-wrap items-center justify-between gap-2 border-2 border-[#2C2624] p-3 text-xs">
               <div className="space-y-0.5">
                 <div className="text-[10px] font-black uppercase text-[#2C2624]">{k.label || "Unnamed key"}</div>
                 <div className="font-mono text-[11px] font-black text-[#2C2624]/80">{k.key_prefix}…</div>
@@ -534,7 +571,7 @@ export default function BuilderIntegrationsPage() {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <span
-                  className={`rounded-lg border border-[#D8D2CD] px-2 py-0.5 text-[10px] font-black uppercase ${
+                  className={`border-2 border-[#2C2624] px-2 py-0.5 text-[10px] font-black uppercase ${
                     k.is_active ? "bg-[#15803D] text-white" : "bg-[#E5E0D8] text-[#2C2624]/70"
                   }`}
                 >
@@ -542,18 +579,18 @@ export default function BuilderIntegrationsPage() {
                 </span>
                 {k.is_active && (
                   <>
-                    <button type="button" onClick={() => copyText("key-label-" + k.id, k.label || "")} disabled={!k.label} className="rounded-lg border border-[#D8D2CD] px-2.5 py-1 text-xs font-semibold">{copied === "key-label-" + k.id ? "Copied" : "Copy name"}</button>
+                    <button type="button" onClick={() => copyText("key-label-" + k.id, k.label || "")} disabled={!k.label} className="border-2 border-[#2C2624] px-2.5 py-1 text-xs font-semibold">{copied === "key-label-" + k.id ? "Copied" : "Copy name"}</button>
                     <button
                       type="button"
                       onClick={() => handleRegenerateKey(k.id, k.label || "API key")}
-                      className="rounded-lg border border-[#D8D2CD] bg-white px-2.5 py-1 text-[10px] font-black uppercase hover:bg-[#FEF7EC]"
+                      className="border-2 border-[#2C2624] bg-white px-2.5 py-1 text-[10px] font-black uppercase hover:bg-[#FEF7EC]"
                     >
                       Regenerate
                     </button>
                     <button
                       type="button"
                       onClick={() => handleRevokeKey(k.id)}
-                      className="rounded-lg border border-[#D8D2CD] bg-white px-2.5 py-1 text-[10px] font-black uppercase text-[#7D301A] hover:bg-[#FFE1C3]"
+                      className="border-2 border-[#2C2624] bg-white px-2.5 py-1 text-[10px] font-black uppercase text-[#7D301A] hover:bg-[#FFE1C3]"
                     >
                       Revoke
                     </button>
@@ -563,6 +600,16 @@ export default function BuilderIntegrationsPage() {
             </div>
           ))}
         </div>
+        <div className="space-y-2 border-2 border-[#2C2624] bg-[#FEF7EC] p-4">
+          <h3 className="font-bold">Verify API Key</h3>
+          <p className="text-sm">If your external application reports HTTP 401, enter the complete key here to verify it against the current builder organisation and the actual purchase-order endpoint. This check does not create an RFQ.</p>
+          <label htmlFor="key-to-verify" className="text-sm font-semibold">Full API key</label>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input id="key-to-verify" type="password" autoComplete="off" spellCheck={false} value={keyToTest} onChange={e=>setKeyToTest(e.target.value)} placeholder="Paste full API key (not the prefix)" className="min-w-0 flex-1 border-2 border-[#2C2624] bg-white p-2.5 text-sm font-mono"/>
+            <button type="button" onClick={()=>testApiKey(keyToTest)} disabled={keyTestBusy || !keyToTest || !data} className="border-2 border-[#2C2624] bg-[#B94D24] px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50">{keyTestBusy?"Testing…":"Test API Connection"}</button>
+          </div>
+          {keyTestMessage && <p role="status" className={"text-sm font-semibold "+(keyTestPassed?"text-green-800":"text-[#7D301A]")}>{keyTestMessage}</p>}
+        </div>
         <p className="text-xs font-normal text-[#2C2624]/60">
           Full API keys are shown only once at generation or regeneration. Store the key securely; if it is lost,
           regenerate a new key. Keys are kept only as a SHA-256 hash for authentication. Revoking or regenerating stops
@@ -571,11 +618,11 @@ export default function BuilderIntegrationsPage() {
       </section>
 
       {/* 3. BUILDER WEBHOOK URL */}
-      <section className="space-y-5 rounded-2xl border border-[#E0DAD5] bg-white p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7E2DD] pb-3">
-          <h2 className="text-lg font-bold">B. AMAL Webhook Configuration</h2>
+      <section className="space-y-5 border-4 border-[#2C2624] bg-white p-5 shadow-[4px_4px_0px_#2C2624] sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C2624] pb-3">
+          <h2 className="text-lg font-bold">B. External App Webhook Configuration</h2>
           <span
-            className={`rounded-lg border border-[#D8D2CD] px-2 py-0.5 text-[10px] font-black uppercase ${
+            className={`border-2 border-[#2C2624] px-2 py-0.5 text-[10px] font-black uppercase ${
               webhookActive ? "bg-[#FFE1C3]" : "bg-[#FEF7EC] text-[#2C2624]/60"
             }`}
           >
@@ -584,24 +631,24 @@ export default function BuilderIntegrationsPage() {
         </div>
 
         <p className="text-sm text-[#2C2624]/80">
-          Paste the webhook URL and signing secret supplied by AMAL. Connect and Build sends RFQ, quotation, comparison and purchase order events to this HTTPS receiver.
+          Paste the webhook URL and signing secret supplied by your external application. Connect and Build sends RFQ, quotation, comparison and purchase order events to this HTTPS receiver.
         </p>
 
         <div>
-          <label htmlFor="amal-webhook-url" className="mb-1 block text-sm font-semibold">AMAL Webhook URL</label>
+          <label htmlFor="amal-webhook-url" className="mb-1 block text-sm font-semibold">External Webhook URL</label>
           <input
             id="amal-webhook-url"
             type="url"
             value={webhookUrl}
             onChange={(e) => setWebhookUrl(e.target.value)}
             placeholder="https://your-app.example/webhooks/connect-and-build"
-            className="w-full rounded-lg border border-[#D8D2CD] p-2.5 font-mono text-sm"
+            className="w-full border-2 border-[#2C2624] p-2.5 font-mono text-sm"
           />
         </div>
 
         <div className="space-y-1">
           <label htmlFor="custom-webhook-secret" className="block text-sm font-semibold">
-            AMAL Webhook Signing Secret
+            Webhook Signing Secret
           </label>
           <input
             id="custom-webhook-secret"
@@ -610,13 +657,13 @@ export default function BuilderIntegrationsPage() {
             spellCheck={false}
             value={customWebhookSecret}
             onChange={(e) => setCustomWebhookSecret(e.target.value)}
-            placeholder="Enter the shared secret from AMAL"
+            placeholder="Enter the secret supplied by your external app"
             maxLength={512}
-            className="w-full rounded-lg border border-[#D8D2CD] p-2.5 font-mono text-sm"
+            className="w-full border-2 border-[#2C2624] p-2.5 font-mono text-sm"
           />
           <p className="text-xs font-normal text-[#2C2624]/70">
             {activeWebhook?.secret_prefix ? "A signing secret is saved. " : "No signing secret saved yet. "}
-            Leave blank to keep your existing secret, or generate one for a new endpoint. Enter an AMAL-provided
+            Leave blank to keep your existing secret, or generate one for a new endpoint. Enter an external application-provided
             secret (16–512 UTF-8 bytes) to use it exactly as supplied. It is encrypted and never displayed again.
           </p>
         </div>
@@ -639,7 +686,7 @@ export default function BuilderIntegrationsPage() {
               return (
                 <label
                   key={eventName}
-                  className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] px-2.5 py-1.5 font-mono text-xs font-normal"
+                  className="inline-flex cursor-pointer items-center gap-2 border-2 border-[#2C2624] bg-[#FEF7EC] px-2.5 py-1.5 font-mono text-xs font-normal"
                 >
                   <input
                     type="checkbox"
@@ -659,7 +706,7 @@ export default function BuilderIntegrationsPage() {
         </div>
 
         {revealedWebhookSecret && (
-          <div className="space-y-2 rounded-lg border border-[#D8D2CD] bg-[#FFE1C3]/40 p-3">
+          <div className="space-y-2 border-2 border-[#2C2624] bg-[#FFE1C3]/40 p-3">
             <div className="text-sm font-semibold">Signing secret — copy it now, it is shown only once</div>
             <div className="flex gap-2">
               <input
@@ -667,12 +714,12 @@ export default function BuilderIntegrationsPage() {
                 readOnly
                 value={revealedWebhookSecret}
                 onClick={(e) => (e.target as HTMLInputElement).select()}
-                className="min-w-0 flex-1 rounded-lg border border-[#D8D2CD] bg-white p-2 font-mono text-xs font-bold"
+                className="min-w-0 flex-1 border-2 border-[#2C2624] bg-white p-2 font-mono text-xs font-bold"
               />
               <button
                 type="button"
                 onClick={() => copyText("webhook-secret", revealedWebhookSecret)}
-                className="rounded-lg border border-[#D8D2CD] bg-[#FFE1C3] px-3 py-2 text-sm font-semibold "
+                className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-sm font-semibold "
               >
                 {copied === "webhook-secret" ? "Copied" : "Copy"}
               </button>
@@ -688,7 +735,7 @@ export default function BuilderIntegrationsPage() {
             type="button"
             onClick={() => handleSaveWebhook(false)}
             disabled={savingWebhook || !data || !webhookUrl.trim()}
-            className="rounded-lg border border-[#D8D2CD] bg-[#B94D24] px-4 py-2 text-sm font-semibold text-white hover:bg-[#7D301A] disabled:opacity-50"
+            className="border-2 border-[#2C2624] bg-[#B94D24] px-4 py-2 text-sm font-semibold text-white hover:bg-[#7D301A] disabled:opacity-50"
           >
             {savingWebhook ? "Saving…" : "Save Webhook Configuration"}
           </button>
@@ -696,7 +743,7 @@ export default function BuilderIntegrationsPage() {
             type="button"
             onClick={() => handleSaveWebhook(true)}
             disabled={savingWebhook || Boolean(customWebhookSecret) || !activeWebhook}
-            className="rounded-lg border border-[#D8D2CD] bg-white px-4 py-2 text-sm font-semibold hover:bg-[#FEF7EC] disabled:cursor-not-allowed disabled:opacity-60"
+            className="border-2 border-[#2C2624] bg-white px-4 py-2 text-sm font-semibold hover:bg-[#FEF7EC] disabled:cursor-not-allowed disabled:opacity-60"
           >
             Rotate Signing Secret
           </button>
@@ -704,14 +751,14 @@ export default function BuilderIntegrationsPage() {
             type="button"
             onClick={handleTestEvent}
             disabled={testing || savingWebhook || webhookDirty || !webhookEnabled || !activeWebhook?.is_enabled}
-            className="rounded-lg border border-[#D8D2CD] bg-[#FFE1C3] px-4 py-2 text-sm font-semibold  disabled:cursor-not-allowed disabled:opacity-60"
+            className="border-2 border-[#2C2624] bg-[#FFE1C3] px-4 py-2 text-sm font-semibold  disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {testing ? "Sending…" : "Test Webhook Connection"}
+            {testing ? "Sending…" : "Connect / Test Webhook"}
           </button>
         </div>
 
         {testResult && (
-          <div role="status" className="rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-3 text-xs font-bold text-[#2C2624]">
+          <div role="status" className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3 text-xs font-bold text-[#2C2624]">
             Test event: <span className="font-black uppercase">{String(testResult.status || "unknown")}</span>
             {testResult.http_status ? ` · HTTP ${testResult.http_status}` : ""}
             {testResult.error ? ` · ${testResult.error}` : ""}
@@ -720,20 +767,20 @@ export default function BuilderIntegrationsPage() {
       </section>
 
       {/* 0. CONNECTION STATUS */}
-      <section className="space-y-5 rounded-2xl border border-[#E0DAD5] bg-white p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7E2DD] pb-3">
+      <section className="space-y-5 border-4 border-[#2C2624] bg-white p-5 shadow-[4px_4px_0px_#2C2624] sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C2624] pb-3">
           <h2 className="text-lg font-bold">C. Connection Status</h2>
           <span
-            className={`rounded-lg border border-[#D8D2CD] px-2 py-0.5 text-[10px] font-black uppercase ${
+            className={`border-2 border-[#2C2624] px-2 py-0.5 text-[10px] font-black uppercase ${
               connection.integration_active ? "bg-[#15803D] text-white" : "bg-[#FEF7EC] text-[#2C2624]"
             }`}
           >
             Integration {connection.integration_active ? "Active" : "Inactive"}
           </span>
         </div>
-        <p className="text-sm text-[#2C2624]/80">Configuration is not proof of connection. First run AMAL’s authenticated GET test, then the webhook test here. Check both last successful timestamps below.</p>
+        <p className="text-sm text-[#2C2624]/80">Configuration is not proof of connection. First run your external app’s authenticated GET test, then the webhook test here. Check both last successful timestamps below.</p>
         <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-          <div className="rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-3">
+          <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
             <div className="text-[10px] font-black uppercase text-[#2C2624]/70">API Key Status</div>
             <div className="mt-0.5 font-black text-[#2C2624]">
               {connection.api_key_status === "active"
@@ -744,7 +791,7 @@ export default function BuilderIntegrationsPage() {
               Last successful API request: {formatTimestamp(connection.last_successful_api_request)}
             </div>
           </div>
-          <div className="rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-3">
+          <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
             <div className="text-[10px] font-black uppercase text-[#2C2624]/70">Webhook Status</div>
             <div className="mt-0.5 font-black text-[#2C2624]">
               {connection.webhook_active ? "Active" : "Not configured"}
@@ -753,13 +800,13 @@ export default function BuilderIntegrationsPage() {
               Last successful webhook delivery: {formatTimestamp(connection.last_successful_webhook_delivery)}
             </div>
           </div>
-          <div className="rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-3">
+          <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
             <div className="text-[10px] font-black uppercase text-[#2C2624]/70">Configured Callback URL</div>
             <div className="mt-0.5 break-all font-mono text-xs font-normal text-[#2C2624]">
               {connection.callback_url || "No callback URL configured yet"}
             </div>
           </div>
-          <div className="rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-3">
+          <div className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3">
             <div className="text-[10px] font-black uppercase text-[#2C2624]/70">Latest Error</div>
             <div className="mt-0.5 break-words text-xs font-normal text-[#2C2624]">
               {connection.last_error ? (
@@ -778,7 +825,7 @@ export default function BuilderIntegrationsPage() {
           </div>
         </div>
         {testResult && (
-          <div role="status" className="rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-3 text-xs font-bold text-[#2C2624]">
+          <div role="status" className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3 text-xs font-bold text-[#2C2624]">
             Latest connection test: <span className="font-black uppercase">{String(testResult.status || "unknown")}</span>
             {testResult.http_status ? ` · HTTP ${testResult.http_status}` : ""}
             {testResult.error ? ` · ${testResult.error}` : ""}
@@ -787,8 +834,8 @@ export default function BuilderIntegrationsPage() {
       </section>
 
       {/* 0b. INTEGRATION SETTINGS */}
-      <section className="space-y-5 rounded-2xl border border-[#E0DAD5] bg-white p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7E2DD] pb-3">
+      <section className="space-y-5 border-4 border-[#2C2624] bg-white p-5 shadow-[4px_4px_0px_#2C2624] sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C2624] pb-3">
           <h2 className="text-lg font-bold">Integration Settings</h2>
           <span className="text-[10px] font-black uppercase text-[#2C2624]/70">ID: {data?.integration?.id || "—"}</span>
         </div>
@@ -799,7 +846,7 @@ export default function BuilderIntegrationsPage() {
               type="text"
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              className="w-full rounded-lg border border-[#D8D2CD] p-2.5 text-sm"
+              className="w-full border-2 border-[#2C2624] p-2.5 text-sm"
               placeholder="Integration display name"
             />
           </label>
@@ -811,7 +858,7 @@ export default function BuilderIntegrationsPage() {
               max={1440}
               value={comparisonWindow}
               onChange={(e) => setComparisonWindow(e.target.value)}
-              className="w-full rounded-lg border border-[#D8D2CD] p-2.5 text-sm"
+              className="w-full border-2 border-[#2C2624] p-2.5 text-sm"
             />
           </label>
         </div>
@@ -823,7 +870,7 @@ export default function BuilderIntegrationsPage() {
               display_name: displayName,
               comparison_window_minutes: Number(comparisonWindow || 60),
             }, "Integration settings saved.")}
-            className="rounded-lg border border-[#D8D2CD] bg-[#2C2624] px-4 py-2 text-sm font-semibold text-white hover:bg-[#B94D24] disabled:opacity-50"
+            className="border-2 border-[#2C2624] bg-[#2C2624] px-4 py-2 text-sm font-semibold text-white hover:bg-[#B94D24] disabled:opacity-50"
           >
             {savingConfig ? "Saving…" : "Save Settings"}
           </button>
@@ -831,7 +878,7 @@ export default function BuilderIntegrationsPage() {
             type="button"
             disabled={savingConfig}
             onClick={() => handleSaveIntegrationConfig({ is_enabled: !connection.integration_active }, connection.integration_active ? "Integration disabled. Inbound API requests will be rejected until re-enabled." : "Integration enabled.")}
-            className="rounded-lg border border-[#D8D2CD] bg-white px-4 py-2 text-sm font-semibold hover:bg-[#FEF7EC] disabled:opacity-50"
+            className="border-2 border-[#2C2624] bg-white px-4 py-2 text-sm font-semibold hover:bg-[#FEF7EC] disabled:opacity-50"
           >
             {connection.integration_active ? "Disable Integration" : "Enable Integration"}
           </button>
@@ -842,8 +889,8 @@ export default function BuilderIntegrationsPage() {
       </section>
 
       {/* 4. WEBHOOK DELIVERY HISTORY */}
-      <section className="space-y-5 rounded-2xl border border-[#E0DAD5] bg-white p-5 sm:p-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7E2DD] pb-3">
+      <section className="space-y-5 border-4 border-[#2C2624] bg-white p-5 shadow-[4px_4px_0px_#2C2624] sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C2624] pb-3">
           <h2 className="text-lg font-bold">D. Webhook Delivery History</h2>
           <span className="text-[10px] font-black uppercase text-[#2C2624]/70">
             Latest {Math.min(deliveries.length, 50)} attempts
@@ -855,11 +902,11 @@ export default function BuilderIntegrationsPage() {
         </p>
 
         {deliveries.length === 0 ? (
-          <p className="rounded-lg border border-[#D8D2CD] bg-[#FEF7EC] p-3 text-sm text-[#2C2624]/80">
+          <p className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3 text-sm text-[#2C2624]/80">
             No webhook deliveries yet. Save your callback URL and send a test event to verify the connection.
           </p>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-[#D8D2CD]">
+          <div className="overflow-x-auto border-2 border-[#2C2624]">
             <table className="min-w-full text-left text-xs">
               <thead className="bg-[#FEF7EC] text-[10px] font-black uppercase text-[#2C2624]">
                 <tr>
@@ -910,7 +957,7 @@ export default function BuilderIntegrationsPage() {
                             type="button"
                             onClick={() => handleRetryDelivery(d.id)}
                             disabled={retryingId === d.id}
-                            className="rounded-lg border border-[#D8D2CD] bg-white px-2.5 py-1 text-[10px] font-black uppercase hover:bg-[#FEF7EC] disabled:opacity-50"
+                            className="border-2 border-[#2C2624] bg-white px-2.5 py-1 text-[10px] font-black uppercase hover:bg-[#FEF7EC] disabled:opacity-50"
                           >
                             {retryingId === d.id ? "Retrying…" : "Retry"}
                           </button>
@@ -926,6 +973,7 @@ export default function BuilderIntegrationsPage() {
           </div>
         )}
       </section>
+      </>}
     </div>
   );
 }

@@ -13,7 +13,7 @@ import {
   todayCode,
   yearPrefix,
 } from "@/lib/neon";
-import { signVendorInviteToken, type SessionUser } from "@/lib/server-auth";
+import { signVendorInviteToken, signRfqShareToken, type SessionUser } from "@/lib/server-auth";
 import { getApiBaseUrlDisplay, getPublicBaseUrl } from "@/lib/site-url";
 import { awardQuoteCore, PurchaseAwardError } from "@/lib/purchase-award";
 import { buildPurchaseOrderPdf } from "@/lib/po-pdf";
@@ -979,6 +979,20 @@ function buildBoundQuoteLinks(rfqId: string, invs: any[]) {
   return links;
 }
 
+// A reusable guest link is distinct from a private, vendor-bound invitation.
+export function integrationShareLink(rfq: any, requirement?: any): string | null {
+  if (!rfq?.id || !rfq?.org_id || !["open", "issued", "active", "submitted"].includes(String(rfq.status || "").toLowerCase())) return null;
+  const state = String(requirement?.status || "").toLowerCase();
+  if (state && !["submitted", "rfq_created", "quoted"].includes(state)) return null;
+  const deadline = Date.parse(rfq.collection_deadline);
+  if (Number.isFinite(deadline) && deadline <= Date.now() && deadline > Date.parse(rfq.created_at)) return null;
+  const submission = iso(rfq.submission_deadline)?.slice(0, 10);
+  if (submission && submission < new Date().toISOString().slice(0, 10)) return null;
+  const base = publicBaseUrl();
+  if (!base) return null;
+  return base + "/quote/" + encodeURIComponent(rfq.id) + "?s=" + encodeURIComponent(signRfqShareToken(rfq.id, rfq.org_id));
+}
+
 export async function emitIntegrationEvent(opts: {
   orgId: string;
   eventType: string;
@@ -1050,6 +1064,8 @@ export async function emitIntegrationEvent(opts: {
           body.rfq_id = opts.rfq.id;
           body.revision = num(opts.rfq.revision) || 1;
           body.quote_links = buildBoundQuoteLinks(opts.rfq.id, invs);
+          // Inbound RFQs can also be shared with suppliers outside the directory.
+          if (opts.reqRow?.integration_id || opts.reqRow?.external_id) body.rfq_share_url = integrationShareLink(opts.rfq, opts.reqRow);
           body.items = await inboundLines(opts.rfq.id);
         } else if (opts.eventType === "quote.received" && opts.rfq && opts.quote) {
           const v = await sqlOne<any>(`select name, contact_person from vendors where id = $1`, [opts.quote.vendor_id]);
@@ -1557,6 +1573,8 @@ export async function getIntegrationConfig(user: SessionUser) {
         requirement_code: r.requirement_code,
         builder_reference: r.external_id,
         source: r.source,
+        title: r.title,
+        received_at: iso(r.created_at),
         rfq_id: q.id,
         rfq_number: q.rfq_number,
         revision: num(q.revision) || 1,
@@ -1598,6 +1616,7 @@ export async function getIntegrationConfig(user: SessionUser) {
     api: {
       ...getApiBaseUrlDisplay(),
       inbound_endpoints: [
+        { method: "GET", path: "/integrations/auth-check", description: "Validate an API key without returning procurement records." },
         { method: "POST", path: "/integrations/requirements", description: "Create a purchase requirement and RFQ." },
         { method: "GET", path: "/integrations/requirements/{ref}", description: "Fetch a requirement by Connect and Build reference or builder reference." },
         { method: "GET", path: "/integrations/rfqs/{ref}", description: "Fetch an RFQ with signed vendor quote links." },
@@ -1666,6 +1685,49 @@ export async function getIntegrationConfig(user: SessionUser) {
       webhook_signature_header: "X-ConnectAndBuilds-Signature: sha256=<hmac_sha256(secret, '{timestamp}.{raw_body}')>",
       events: ALL_WEBHOOK_EVENTS,
     },
+  });
+}
+
+/** Read-only activity for one integrated RFQ, restricted to the signed-in organisation. */
+export async function getIntegrationActivity(user: SessionUser, rfqId: string) {
+  const org = await ensureBuilderOrg(user);
+  if (!org) return errResp(403, "Builder organization required.");
+  const rfq = await sqlOne<any>(`select * from rfqs where id = $1 and org_id = $2`, [rfqId, org.id]);
+  if (!rfq) return errResp(404, "Integration RFQ not found.");
+  const requirement = await sqlOne<any>(`select * from requirements where id = $1 and org_id = $2 and (integration_id is not null or external_id is not null)`, [rfq.requirement_id, org.id]);
+  if (!requirement) return errResp(404, "Integration RFQ not found.");
+  const [items, quotes, deliveries] = await Promise.all([
+    inboundLines(rfq.id),
+    sql<any>(`select q.id, q.quote_number, q.revision_number, q.previous_quote_id, q.status, q.total_paise,
+         q.created_at, v.name as vendor_name from quotes q left join vendors v on v.id = q.vendor_id
+         where q.rfq_id = $1 order by q.created_at desc limit 100`, [rfq.id]),
+    sql<any>(`select id,event_id,event_type,entity_type,entity_id,status,attempt_count,last_http_status,last_error,
+        created_at,delivered_at,updated_at,payload_json from webhook_deliveries
+        where org_id = $1 and (
+          (entity_type = 'rfq' and entity_id = $2) or
+          (entity_type = 'quote' and entity_id in (select id from quotes where rfq_id = $2)) or
+          (entity_type = 'purchase_order' and entity_id in (select id from purchase_orders where rfq_id = $2 and org_id = $1))
+        ) order by created_at desc limit 100`, [org.id, rfq.id]),
+  ]);
+  const events = deliveries.map(d => {
+    let includedShareLink = false;
+    try {
+      const payload = typeof d.payload_json === "string" ? JSON.parse(d.payload_json) : d.payload_json;
+      includedShareLink = typeof payload?.rfq_share_url === "string" && Boolean(payload.rfq_share_url);
+    } catch {}
+    return {id:d.id,event_id:d.event_id,event_type:d.event_type,entity_type:d.entity_type,entity_id:d.entity_id,
+      status:d.status,attempt_count:num(d.attempt_count),http_status:d.last_http_status ?? null,error:d.last_error ?? null,
+      created_at:iso(d.created_at),delivered_at:iso(d.delivered_at),updated_at:iso(d.updated_at),included_share_link:includedShareLink};
+  });
+  return j({
+    requirement_id: requirement.id, requirement_code:requirement.requirement_code, builder_reference:requirement.external_id,
+    title:requirement.title, received_at:iso(requirement.created_at), delivery_location:requirement.delivery_address,
+    rfq_id:rfq.id, rfq_number:rfq.rfq_number, revision:num(rfq.revision)||1,status:rfq.status,
+    rfq_share_url:integrationShareLink(rfq,requirement), items,
+    quotes:quotes.map(q=>({id:q.id,quote_number:q.quote_number,revision_number:num(q.revision_number)||1,
+      previous_quote_id:q.previous_quote_id ?? null,status:q.status,total_paise:num(q.total_paise),
+      vendor_name:q.vendor_name || "Supplier",created_at:iso(q.created_at)})),
+    deliveries:events
   });
 }
 
@@ -2037,6 +2099,14 @@ async function authenticateIntegrationRequest(req: NextRequest): Promise<{ cred:
   return { cred, intg, orgId: cred.org_id };
 }
 
+// Machine-to-machine auth probe: no procurement records or secret material returned.
+export async function handleIntegrationAuthCheck(req: NextRequest) {
+  const auth = await authenticateIntegrationRequest(req);
+  if (auth instanceof Response) return auth;
+  return NextResponse.json({status:"authenticated",organization_id:auth.orgId,key_name:auth.cred.key_label || null},
+    {headers:{"Cache-Control":"no-store"}});
+}
+
 async function resolveProjectForOrgReadOnly(
   orgId: string,
   projectInput: any,
@@ -2196,13 +2266,14 @@ async function peekNextSeqCode(prefix: string, table: string, column: string, wi
 // Replays return the original issue window even after a subsequent extension.
 async function replayRequirement(orgId: string, stored: any) {
   const rfq = await sqlOne<any>(
-    `select created_at, collection_original_deadline, collection_deadline
+    `select created_at, collection_original_deadline, collection_deadline, id, org_id, status, submission_deadline, requirement_id
      from rfqs where id = $1 and org_id = $2`, [stored.rfq_id, orgId]
   );
   const fields = collectionFields(rfq);
   return j({
     detail: "Duplicate idempotency key; returning existing requirement.", duplicate: true, ...stored,
     ...fields, collection_deadline: fields.collection_original_deadline ?? fields.collection_deadline,
+    rfq_share_url: rfq ? integrationShareLink(rfq) : null,
     items: rfq ? await inboundLines(stored.rfq_id) : [],
   }, 200);
 }
@@ -2553,6 +2624,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
   const newReq = created.requirement;
   const newRfq = created.rfq;
   const respPayload = created.response;
+  const shareUrl = integrationShareLink(newRfq, newReq);
 
   await emitIntegrationEventBestEffort({
     orgId,
@@ -2561,11 +2633,12 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
     entityId: newRfq.id,
     rfq: newRfq,
     reqRow: newReq,
+    extraData: { rfq_share_url: shareUrl },
   });
 
   await scheduleComparisonWindowIfConfigured(orgId, newRfq);
 
-  return j({ ...respPayload, ...collectionFields(newRfq), items: await inboundLines(newRfq.id) }, 200);
+  return j({ ...respPayload, ...collectionFields(newRfq), rfq_share_url: shareUrl, items: await inboundLines(newRfq.id) }, 200);
 }
 
 export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: any) {
@@ -2677,6 +2750,7 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
 
   const newRfq = revised.rfq;
   const newReq = revised.requirement || reqRow;
+  const shareUrl = integrationShareLink(newRfq, newReq);
 
   await emitIntegrationEventBestEffort({
     orgId,
@@ -2685,12 +2759,14 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
     entityId: newRfq.id,
     rfq: newRfq,
     reqRow: newReq,
+    extraData: { rfq_share_url: shareUrl },
   });
 
   await scheduleComparisonWindowIfConfigured(orgId, newRfq);
 
   return j({
     status: "revised",
+    rfq_share_url: shareUrl,
     previous_rfq_id: oldRfq.id,
     ...collectionFields(newRfq),
     rfq_id: newRfq.id,
@@ -2784,6 +2860,7 @@ export async function handleIntegrationGetRfq(req: NextRequest, rfqRef: string) 
       `select id as po_id, po_number, status, quote_id from purchase_orders where org_id = $1 and rfq_id = $2 order by created_at`,
       [orgId, rfq.id]),
     quote_links: buildBoundQuoteLinks(rfq.id, invs),
+    rfq_share_url: integrationShareLink(rfq),
   });
 }
 

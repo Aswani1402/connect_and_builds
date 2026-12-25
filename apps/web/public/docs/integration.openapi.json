@@ -1,0 +1,1840 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Connect and Build – External procurement integration",
+    "version": "1.3",
+    "description": "Focused partner contract for item mapping and quotations. Additional response fields may be present. Synthetic examples. Unmapped legacy external_item_id values are null. All IDs are organisation scoped. All money is integer INR paise."
+  },
+  "servers": [
+    {
+      "url": "https://connectandbuilds.vercel.app/api/v1"
+    }
+  ],
+  "security": [
+    {
+      "apiKeyBearer": []
+    }
+  ],
+  "paths": {
+    "/integrations/requirements": {
+      "post": {
+        "description": "Create RFQ and persist item identities; same idempotency key and payload replays original mapping. 422 invalid mapping, 409 conflict.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RFQCreated"
+                },
+                "example": {
+                  "status": "rfq_created",
+                  "requirement_id": "req_example",
+                  "rfq_id": "rfq_example_v1",
+                  "nanjil_rfq_id": "RFQ-EXAMPLE-001",
+                  "revision": 1,
+                  "items": [
+                    {
+                      "external_item_id": "ERP-001-L1",
+                      "requirement_line_item_id": "rli_1",
+                      "rfq_line_item_id": "rfl_1",
+                      "material": "PVC pipe",
+                      "quantity": 2,
+                      "unit": "Piece"
+                    },
+                    {
+                      "external_item_id": "ERP-001-L2",
+                      "requirement_line_item_id": "rli_2",
+                      "rfq_line_item_id": "rfl_2",
+                      "material": "PVC pipe",
+                      "quantity": 3,
+                      "unit": "Piece"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: see response detail and HTTP status"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRequirement"
+              },
+              "example": {
+                "source_system": "ERP",
+                "builder_reference": "ERP-INDENT-001",
+                "delivery_location": "Test site",
+                "items": [
+                  {
+                    "external_item_id": "ERP-001-L1",
+                    "material": "PVC pipe",
+                    "quantity": 2,
+                    "unit": "Piece"
+                  },
+                  {
+                    "external_item_id": "ERP-001-L2",
+                    "material": "PVC pipe",
+                    "quantity": 3,
+                    "unit": "Piece"
+                  }
+                ],
+                "external_vendors": [
+                  {
+                    "vendor_ref": "ERP-SUP-1",
+                    "name": "Synthetic supplier"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ]
+      }
+    },
+    "/integrations/requirements/{ref}": {
+      "get": {
+        "description": "Read latest RFQ items and requirement history.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: see response detail and HTTP status"
+          }
+        },
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/integrations/rfqs/{ref}": {
+      "get": {
+        "description": "Read the exact RFQ revision and its mapping, including signed quote links.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RFQView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: see response detail and HTTP status"
+          }
+        },
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/integrations/rfqs/{ref}/revise": {
+      "post": {
+        "description": "Create next RFQ revision; omit or empty items reuses prior lines; supply same external ID on replacement of the same logical line. No blind retry; reconcile RFQ history.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RFQRevised"
+                },
+                "example": {
+                  "status": "revised",
+                  "previous_rfq_id": "rfq_example_v1",
+                  "rfq_id": "rfq_example_v2",
+                  "nanjil_rfq_id": "RFQ-EXAMPLE-002",
+                  "revision": 2,
+                  "items": [
+                    {
+                      "external_item_id": "ERP-001-L2",
+                      "requirement_line_item_id": "rli_3",
+                      "rfq_line_item_id": "rfl_3",
+                      "material": "PVC pipe",
+                      "quantity": 4,
+                      "unit": "Piece"
+                    },
+                    {
+                      "external_item_id": "ERP-001-L1",
+                      "requirement_line_item_id": "rli_4",
+                      "rfq_line_item_id": "rfl_4",
+                      "material": "PVC pipe",
+                      "quantity": 2,
+                      "unit": "Piece"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: see response detail and HTTP status"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevisionRequest"
+              },
+              "example": {
+                "items": [
+                  {
+                    "external_item_id": "ERP-001-L2",
+                    "material": "PVC pipe",
+                    "quantity": 4,
+                    "unit": "Piece"
+                  },
+                  {
+                    "external_item_id": "ERP-001-L1",
+                    "material": "PVC pipe",
+                    "quantity": 2,
+                    "unit": "Piece"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/integrations/rfqs/{ref}/quotes": {
+      "get": {
+        "description": "Read quote history and latest revision flags. GST-exclusive prices; inclusive/CGST/SGST/IGST split and structured discounts not implemented. Tax = floor(quantity × unit price paise × basis points / 10000) per line; sum line taxes and add nonnegative other charges/delivery.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Comparison"
+                },
+                "example": {
+                  "rfq_id": "rfq_example_v2",
+                  "revision": 2,
+                  "quotes_count": 2,
+                  "requirement_items": [
+                    {
+                      "external_item_id": "ERP-001-L2",
+                      "requirement_line_item_id": "rli_3",
+                      "rfq_line_item_id": "rfl_3",
+                      "material": "PVC pipe",
+                      "quantity": 4,
+                      "unit": "Piece",
+                      "material_name": "PVC pipe"
+                    },
+                    {
+                      "external_item_id": "ERP-001-L1",
+                      "requirement_line_item_id": "rli_4",
+                      "rfq_line_item_id": "rfl_4",
+                      "material": "PVC pipe",
+                      "quantity": 2,
+                      "unit": "Piece",
+                      "material_name": "PVC pipe"
+                    }
+                  ],
+                  "comparison_matrix": [
+                    {
+                      "quote_id": "qte_example_2",
+                      "quote_number": "QTE-EXAMPLE-002",
+                      "vendor_id": "vnd_example",
+                      "external_vendor_ref": "ERP-SUP-1",
+                      "revision_number": 2,
+                      "previous_quote_id": "qte_example_1",
+                      "is_latest_revision": true,
+                      "is_superseded": false,
+                      "is_comparable": true,
+                      "can_award": true,
+                      "items": [
+                        {
+                          "external_item_id": "ERP-001-L2",
+                          "requirement_line_item_id": "rli_3",
+                          "rfq_line_item_id": "rfl_3",
+                          "material": "PVC pipe",
+                          "requested_quantity": 4,
+                          "requested_unit": "Piece",
+                          "quoted_unit_rate_paise": 10003,
+                          "gst_percent": 18,
+                          "tax_paise": 7202,
+                          "line_total_paise": 47214
+                        },
+                        {
+                          "external_item_id": "ERP-001-L1",
+                          "requirement_line_item_id": "rli_4",
+                          "rfq_line_item_id": "rfl_4",
+                          "material": "PVC pipe",
+                          "requested_quantity": 2,
+                          "requested_unit": "Piece",
+                          "quoted_unit_rate_paise": 10003,
+                          "gst_percent": 18,
+                          "tax_paise": 3601,
+                          "line_total_paise": 23607
+                        }
+                      ],
+                      "subtotal_paise": 60018,
+                      "tax_paise": 10803,
+                      "delivery_paise": 0,
+                      "other_charges_paise": 0,
+                      "total_paise": 70821
+                    },
+                    {
+                      "quote_id": "qte_example_1",
+                      "quote_number": "QTE-EXAMPLE-001",
+                      "vendor_id": "vnd_example",
+                      "external_vendor_ref": "ERP-SUP-1",
+                      "revision_number": 1,
+                      "previous_quote_id": null,
+                      "is_latest_revision": false,
+                      "is_superseded": true,
+                      "is_comparable": true,
+                      "can_award": false,
+                      "items": [
+                        {
+                          "external_item_id": "ERP-001-L2",
+                          "requirement_line_item_id": "rli_3",
+                          "rfq_line_item_id": "rfl_3",
+                          "material": "PVC pipe",
+                          "requested_quantity": 4,
+                          "requested_unit": "Piece",
+                          "quoted_unit_rate_paise": 10100,
+                          "gst_percent": 18,
+                          "tax_paise": 7272,
+                          "line_total_paise": 47672
+                        },
+                        {
+                          "external_item_id": "ERP-001-L1",
+                          "requirement_line_item_id": "rli_4",
+                          "rfq_line_item_id": "rfl_4",
+                          "material": "PVC pipe",
+                          "requested_quantity": 2,
+                          "requested_unit": "Piece",
+                          "quoted_unit_rate_paise": 10100,
+                          "gst_percent": 18,
+                          "tax_paise": 3636,
+                          "line_total_paise": 23836
+                        }
+                      ],
+                      "subtotal_paise": 60600,
+                      "tax_paise": 10908,
+                      "delivery_paise": 0,
+                      "other_charges_paise": 0,
+                      "total_paise": 71508
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: see response detail and HTTP status"
+          }
+        },
+        "parameters": [
+          {
+            "name": "ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/integrations/webhook": {
+      "put": {
+        "description": "Owner-only: public HTTPS URL, optional custom signing secret, event selection.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookSaved"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: see response detail and HTTP status"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookConfig"
+              },
+              "example": {
+                "url": "https://example.com/amal-webhook",
+                "subscribed_events": [
+                  "rfq.created",
+                  "quotation.submitted",
+                  "quotation.revised",
+                  "rfq.comparison.ready"
+                ],
+                "is_enabled": true
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "builderSessionBearer": []
+          }
+        ]
+      }
+    },
+    "/integrations/webhook/test": {
+      "post": {
+        "description": "Owner-only: test configured receiver; check returned delivery status and receiver HMAC verification.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenericObject"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error: see response detail and HTTP status"
+          }
+        },
+        "security": [
+          {
+            "builderSessionBearer": []
+          }
+        ]
+      }
+    },
+    "/integrations/auth-check": {
+      "get": {
+        "description": "Verify the Bearer credential without returning procurement records.",
+        "responses": {
+          "200": {
+            "description": "Authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "const": "authenticated"
+                    },
+                    "organization_id": {
+                      "type": "string"
+                    },
+                    "key_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "organization_id"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or revoked key"
+          },
+          "403": {
+            "description": "Integration or organisation inactive"
+          }
+        }
+      }
+    },
+    "/integrations/purchase-orders": {
+      "get": {
+        "description": "List purchase orders for the authenticated organisation; existing clients can use as a read-only auth check.",
+        "responses": {
+          "200": {
+            "description": "Purchase orders (may be empty)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "purchase_orders": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "purchase_orders"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or revoked key"
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {
+    "rfq.created": {
+      "post": {
+        "description": "Receive signed event; verify timestamp and HMAC-SHA256(secret, timestamp + dot + exact raw bytes), then durably deduplicate event_id.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "X-ConnectAndBuilds-Event",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Event-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Timestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RFQEvent"
+              },
+              "example": {
+                "event": "rfq.created",
+                "event_id": "evt_created_example",
+                "timestamp": "2027-02-01T09:00:00Z",
+                "rfq_id": "rfq_example_v1",
+                "requirement_id": "req_example",
+                "revision": 1,
+                "items": [
+                  {
+                    "external_item_id": "ERP-001-L1",
+                    "requirement_line_item_id": "rli_1",
+                    "rfq_line_item_id": "rfl_1",
+                    "material": "PVC pipe",
+                    "quantity": 2,
+                    "unit": "Piece"
+                  },
+                  {
+                    "external_item_id": "ERP-001-L2",
+                    "requirement_line_item_id": "rli_2",
+                    "rfq_line_item_id": "rfl_2",
+                    "material": "PVC pipe",
+                    "quantity": 3,
+                    "unit": "Piece"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted"
+          },
+          "default": {
+            "description": "Not accepted; retry policy applies"
+          }
+        }
+      }
+    },
+    "quotation.submitted": {
+      "post": {
+        "description": "Receive signed event; verify timestamp and HMAC-SHA256(secret, timestamp + dot + exact raw bytes), then durably deduplicate event_id.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "X-ConnectAndBuilds-Event",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Event-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Timestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteEvent"
+              },
+              "example": {
+                "event": "quotation.submitted",
+                "event_id": "evt_example_first",
+                "timestamp": "2027-02-01T09:30:00Z",
+                "rfq_id": "rfq_example_v2",
+                "revision": 2,
+                "quote": {
+                  "id": "qte_example_1",
+                  "quote_id": "QTE-EXAMPLE-001",
+                  "revision_number": 1,
+                  "previous_quote_id": null,
+                  "vendor": {
+                    "vendor_id": "vnd_example",
+                    "vendor_ref": "ERP-SUP-1"
+                  },
+                  "items": [
+                    {
+                      "external_item_id": "ERP-001-L2",
+                      "requirement_line_item_id": "rli_3",
+                      "rfq_line_item_id": "rfl_3",
+                      "material": "PVC pipe",
+                      "requested_quantity": 4,
+                      "requested_unit": "Piece",
+                      "quoted_unit_rate_paise": 10100,
+                      "gst_percent": 18,
+                      "tax_paise": 7272,
+                      "line_total_paise": 47672
+                    },
+                    {
+                      "external_item_id": "ERP-001-L1",
+                      "requirement_line_item_id": "rli_4",
+                      "rfq_line_item_id": "rfl_4",
+                      "material": "PVC pipe",
+                      "requested_quantity": 2,
+                      "requested_unit": "Piece",
+                      "quoted_unit_rate_paise": 10100,
+                      "gst_percent": 18,
+                      "tax_paise": 3636,
+                      "line_total_paise": 23836
+                    }
+                  ],
+                  "subtotal_paise": 60600,
+                  "gst_amount_paise": 10908,
+                  "total_amount_paise": 71508,
+                  "currency": "INR"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted"
+          },
+          "default": {
+            "description": "Not accepted; retry policy applies"
+          }
+        }
+      }
+    },
+    "quotation.revised": {
+      "post": {
+        "description": "Receive signed event; verify timestamp and HMAC-SHA256(secret, timestamp + dot + exact raw bytes), then durably deduplicate event_id.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "X-ConnectAndBuilds-Event",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Event-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Timestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteEvent"
+              },
+              "example": {
+                "event": "quotation.revised",
+                "event_id": "evt_example",
+                "timestamp": "2027-02-01T09:30:00Z",
+                "rfq_id": "rfq_example_v2",
+                "revision": 2,
+                "quote": {
+                  "id": "qte_example_2",
+                  "quote_id": "QTE-EXAMPLE-002",
+                  "revision_number": 2,
+                  "previous_quote_id": "qte_example_1",
+                  "vendor": {
+                    "vendor_id": "vnd_example",
+                    "vendor_ref": "ERP-SUP-1"
+                  },
+                  "items": [
+                    {
+                      "external_item_id": "ERP-001-L2",
+                      "requirement_line_item_id": "rli_3",
+                      "rfq_line_item_id": "rfl_3",
+                      "material": "PVC pipe",
+                      "requested_quantity": 4,
+                      "requested_unit": "Piece",
+                      "quoted_unit_rate_paise": 10003,
+                      "gst_percent": 18,
+                      "tax_paise": 7202,
+                      "line_total_paise": 47214
+                    },
+                    {
+                      "external_item_id": "ERP-001-L1",
+                      "requirement_line_item_id": "rli_4",
+                      "rfq_line_item_id": "rfl_4",
+                      "material": "PVC pipe",
+                      "requested_quantity": 2,
+                      "requested_unit": "Piece",
+                      "quoted_unit_rate_paise": 10003,
+                      "gst_percent": 18,
+                      "tax_paise": 3601,
+                      "line_total_paise": 23607
+                    }
+                  ],
+                  "subtotal_paise": 60018,
+                  "gst_amount_paise": 10803,
+                  "total_amount_paise": 70821,
+                  "currency": "INR"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted"
+          },
+          "default": {
+            "description": "Not accepted; retry policy applies"
+          }
+        }
+      }
+    },
+    "quote.received": {
+      "post": {
+        "description": "Receive signed event; verify timestamp and HMAC-SHA256(secret, timestamp + dot + exact raw bytes), then durably deduplicate event_id.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "X-ConnectAndBuilds-Event",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Event-Id",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Timestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-ConnectAndBuilds-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteEvent"
+              },
+              "example": {
+                "event": "quote.received",
+                "event_id": "evt_example",
+                "timestamp": "2027-02-01T09:30:00Z",
+                "rfq_id": "rfq_example_v2",
+                "revision": 2,
+                "quote": {
+                  "id": "qte_example_2",
+                  "quote_id": "QTE-EXAMPLE-002",
+                  "revision_number": 2,
+                  "previous_quote_id": "qte_example_1",
+                  "vendor": {
+                    "vendor_id": "vnd_example",
+                    "vendor_ref": "ERP-SUP-1"
+                  },
+                  "items": [
+                    {
+                      "external_item_id": "ERP-001-L2",
+                      "requirement_line_item_id": "rli_3",
+                      "rfq_line_item_id": "rfl_3",
+                      "material": "PVC pipe",
+                      "requested_quantity": 4,
+                      "requested_unit": "Piece",
+                      "quoted_unit_rate_paise": 10003,
+                      "gst_percent": 18,
+                      "tax_paise": 7202,
+                      "line_total_paise": 47214
+                    },
+                    {
+                      "external_item_id": "ERP-001-L1",
+                      "requirement_line_item_id": "rli_4",
+                      "rfq_line_item_id": "rfl_4",
+                      "material": "PVC pipe",
+                      "requested_quantity": 2,
+                      "requested_unit": "Piece",
+                      "quoted_unit_rate_paise": 10003,
+                      "gst_percent": 18,
+                      "tax_paise": 3601,
+                      "line_total_paise": 23607
+                    }
+                  ],
+                  "subtotal_paise": 60018,
+                  "gst_amount_paise": 10803,
+                  "total_amount_paise": 70821,
+                  "currency": "INR"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted"
+          },
+          "default": {
+            "description": "Not accepted; retry policy applies"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "apiKeyBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Organisation-scoped integration API key; server-side only."
+      },
+      "builderSessionBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Authorised builder portal session for management; NOT the integration API key."
+      }
+    },
+    "schemas": {
+      "InputItem": {
+        "type": "object",
+        "properties": {
+          "external_item_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Case-sensitive opaque ERP line reference, exact value preserved; no surrounding whitespace or control characters; unique within an RFQ revision."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "material": {
+            "type": "string"
+          },
+          "material_name": {
+            "type": "string"
+          },
+          "material_id": {
+            "type": "string"
+          },
+          "material_code": {
+            "type": "string"
+          },
+          "service_id": {
+            "type": "string"
+          },
+          "service_code": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50
+          },
+          "specifications": {
+            "type": "string"
+          },
+          "brand_id": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string"
+          },
+          "product_variant_id": {
+            "type": "string"
+          },
+          "orderable_variant_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "quantity",
+          "unit"
+        ],
+        "additionalProperties": true,
+        "anyOf": [
+          {
+            "required": [
+              "material"
+            ]
+          },
+          {
+            "required": [
+              "material_name"
+            ]
+          },
+          {
+            "required": [
+              "material_id"
+            ]
+          },
+          {
+            "required": [
+              "material_code"
+            ]
+          },
+          {
+            "required": [
+              "service_id"
+            ]
+          },
+          {
+            "required": [
+              "service_code"
+            ]
+          }
+        ]
+      },
+      "CreateRequirement": {
+        "type": "object",
+        "properties": {
+          "builder_reference": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "external_po_id": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "source_system": {
+            "type": "string"
+          },
+          "delivery_location": {
+            "type": "string",
+            "minLength": 1
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputItem"
+            },
+            "minItems": 1,
+            "description": "If one item contains an external ID, every item must contain a unique non-null ID. Legacy requests may omit all IDs. Replacement of a mapped RFQ must provide IDs for all items; no implicit matching by name or position."
+          },
+          "external_vendors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "vendor_ref": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "contact_hint": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "vendor_ref"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "nanjil_vendor_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "required_by": {
+            "type": "string",
+            "format": "date"
+          },
+          "comparison_window_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440
+          }
+        },
+        "required": [
+          "delivery_location",
+          "items"
+        ],
+        "additionalProperties": true,
+        "anyOf": [
+          {
+            "required": [
+              "builder_reference"
+            ]
+          },
+          {
+            "required": [
+              "external_po_id"
+            ]
+          }
+        ]
+      },
+      "RevisionRequest": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InputItem"
+            },
+            "description": "Omit or [] to reuse existing lines; nonempty is a complete replacement. A mapped RFQ must supply unique external IDs for every replacement line."
+          },
+          "title": {
+            "type": "string"
+          },
+          "delivery_location": {
+            "type": "string"
+          },
+          "submission_deadline": {
+            "type": "string"
+          },
+          "comparison_window_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1440
+          }
+        },
+        "required": [],
+        "additionalProperties": true
+      },
+      "ReturnedItem": {
+        "type": "object",
+        "properties": {
+          "external_item_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Case-sensitive opaque ERP line reference, exact value preserved; no surrounding whitespace or control characters; unique within an RFQ revision."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requirement_line_item_id": {
+            "type": "string"
+          },
+          "rfq_line_item_id": {
+            "type": "string"
+          },
+          "material": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "unit": {
+            "type": "string"
+          },
+          "material_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "specifications": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "external_item_id",
+          "requirement_line_item_id",
+          "rfq_line_item_id",
+          "material",
+          "quantity",
+          "unit"
+        ],
+        "additionalProperties": true
+      },
+      "QuoteItem": {
+        "type": "object",
+        "properties": {
+          "external_item_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Case-sensitive opaque ERP line reference, exact value preserved; no surrounding whitespace or control characters; unique within an RFQ revision."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requirement_line_item_id": {
+            "type": "string"
+          },
+          "rfq_line_item_id": {
+            "type": "string"
+          },
+          "material": {
+            "type": "string"
+          },
+          "requested_quantity": {
+            "type": "integer"
+          },
+          "requested_unit": {
+            "type": "string"
+          },
+          "quoted_unit_rate_paise": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gst_percent": {
+            "type": "number"
+          },
+          "tax_paise": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "line_total_paise": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "external_item_id",
+          "requirement_line_item_id",
+          "rfq_line_item_id",
+          "requested_quantity",
+          "requested_unit",
+          "quoted_unit_rate_paise",
+          "gst_percent",
+          "tax_paise",
+          "line_total_paise"
+        ],
+        "additionalProperties": true
+      },
+      "RFQCreated": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "requirement_id": {
+            "type": "string"
+          },
+          "rfq_id": {
+            "type": "string"
+          },
+          "nanjil_rfq_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReturnedItem"
+            }
+          },
+          "rfq_share_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
+          }
+        },
+        "required": [
+          "rfq_id",
+          "requirement_id",
+          "revision",
+          "items"
+        ],
+        "additionalProperties": true
+      },
+      "RFQRevised": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "previous_rfq_id": {
+            "type": "string"
+          },
+          "rfq_id": {
+            "type": "string"
+          },
+          "nanjil_rfq_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReturnedItem"
+            }
+          },
+          "rfq_share_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
+          }
+        },
+        "required": [
+          "rfq_id",
+          "previous_rfq_id",
+          "revision",
+          "items"
+        ],
+        "additionalProperties": true
+      },
+      "RFQView": {
+        "type": "object",
+        "properties": {
+          "rfq_id": {
+            "type": "string"
+          },
+          "nanjil_rfq_id": {
+            "type": "string"
+          },
+          "parent_rfq_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReturnedItem"
+            }
+          },
+          "quote_links": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "vendor_id": {
+                  "type": "string"
+                },
+                "vendor_ref": {
+                  "type": "string"
+                },
+                "signed_path": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "additionalProperties": true
+            }
+          },
+          "rfq_share_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
+          }
+        },
+        "required": [
+          "rfq_id",
+          "revision",
+          "items"
+        ],
+        "additionalProperties": true
+      },
+      "RequirementView": {
+        "type": "object",
+        "properties": {
+          "requirement_id": {
+            "type": "string"
+          },
+          "builder_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReturnedItem"
+            }
+          },
+          "rfqs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "rfq_id": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": [
+          "requirement_id",
+          "items",
+          "rfqs"
+        ],
+        "additionalProperties": true
+      },
+      "QuoteRow": {
+        "type": "object",
+        "properties": {
+          "quote_id": {
+            "type": "string"
+          },
+          "quote_number": {
+            "type": "string"
+          },
+          "vendor_id": {
+            "type": "string"
+          },
+          "external_vendor_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision_number": {
+            "type": "integer"
+          },
+          "previous_quote_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_latest_revision": {
+            "type": "boolean"
+          },
+          "is_superseded": {
+            "type": "boolean"
+          },
+          "is_comparable": {
+            "type": "boolean"
+          },
+          "can_award": {
+            "type": "boolean"
+          },
+          "is_expired": {
+            "type": "boolean"
+          },
+          "subtotal_paise": {
+            "type": "integer"
+          },
+          "tax_paise": {
+            "type": "integer"
+          },
+          "delivery_paise": {
+            "type": "integer"
+          },
+          "other_charges_paise": {
+            "type": "integer"
+          },
+          "total_paise": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuoteItem"
+            }
+          },
+          "line_items_by_requirement_id": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "external_item_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "description": "Case-sensitive opaque ERP line reference, exact value preserved; no surrounding whitespace or control characters; unique within an RFQ revision."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "requirement_line_item_id": {
+                  "type": "string"
+                },
+                "rfq_line_item_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "external_item_id",
+                "requirement_line_item_id",
+                "rfq_line_item_id"
+              ],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": [
+          "quote_id",
+          "vendor_id",
+          "revision_number",
+          "is_latest_revision",
+          "items",
+          "total_paise"
+        ],
+        "additionalProperties": true
+      },
+      "Comparison": {
+        "type": "object",
+        "properties": {
+          "rfq_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "quotes_count": {
+            "type": "integer"
+          },
+          "requirement_items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "external_item_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "description": "Case-sensitive opaque ERP line reference, exact value preserved; no surrounding whitespace or control characters; unique within an RFQ revision."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "requirement_line_item_id": {
+                  "type": "string"
+                },
+                "rfq_line_item_id": {
+                  "type": "string"
+                },
+                "material_name": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer"
+                },
+                "unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "external_item_id",
+                "requirement_line_item_id",
+                "rfq_line_item_id",
+                "material_name",
+                "quantity",
+                "unit"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "comparison_matrix": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuoteRow"
+            }
+          }
+        },
+        "required": [
+          "rfq_id",
+          "quotes_count",
+          "requirement_items",
+          "comparison_matrix"
+        ],
+        "additionalProperties": true
+      },
+      "RFQEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "rfq.created"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "rfq_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReturnedItem"
+            }
+          },
+          "rfq_share_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
+          }
+        },
+        "required": [
+          "event",
+          "event_id",
+          "rfq_id",
+          "items"
+        ],
+        "additionalProperties": true
+      },
+      "QuoteEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "quotation.submitted",
+              "quotation.revised",
+              "quote.received"
+            ]
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "rfq_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "quote": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "quote_id": {
+                "type": "string"
+              },
+              "revision_number": {
+                "type": "integer"
+              },
+              "previous_quote_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "vendor": {
+                "type": "object",
+                "properties": {
+                  "vendor_id": {
+                    "type": "string"
+                  },
+                  "vendor_ref": {
+                    "type": "string"
+                  }
+                },
+                "required": [],
+                "additionalProperties": true
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/QuoteItem"
+                }
+              },
+              "subtotal_paise": {
+                "type": "integer"
+              },
+              "gst_amount_paise": {
+                "type": "integer"
+              },
+              "total_amount_paise": {
+                "type": "integer"
+              },
+              "currency": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "revision_number",
+              "items"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "event",
+          "event_id",
+          "rfq_id",
+          "quote"
+        ],
+        "additionalProperties": true
+      },
+      "WebhookConfig": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "subscribed_events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "signing_secret": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "Optional exact ERP value, 16–512 UTF-8 bytes; nonblank and no control characters. Cannot combine with rotate_secret."
+          },
+          "rotate_secret": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": true
+      },
+      "WebhookSaved": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "is_enabled": {
+            "type": "boolean"
+          },
+          "secret_prefix": {
+            "type": "string"
+          },
+          "custom_secret_saved": {
+            "type": "boolean"
+          },
+          "signing_secret": {
+            "type": "string",
+            "description": "Returned once for automatically generated secret only, never custom."
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": true
+      },
+      "GenericObject": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    }
+  }
+}
