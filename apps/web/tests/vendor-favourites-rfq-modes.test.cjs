@@ -84,3 +84,26 @@ test("All paginates the active public directory and fails closed on an incomplet
   assert.equal(calls,3);
   await assert.rejects(fetchRecipientPages(async()=>({items:[]})),/incomplete page/);
 });
+
+test("favourite heart stays distinct from the verification tick and green verification wins card tone", () => {
+  const ts = require("typescript");
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "components", "vendors", "VendorFavouriteHeart.tsx"), "utf8");
+  const compiled = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}});
+  const exports = {};
+  new Function("require","exports",compiled.outputText)(require,exports);
+  const {vendorCardTone,VendorFavouriteHeart} = exports;
+  assert.match(vendorCardTone(false,false),/bg-white/);
+  assert.match(vendorCardTone(false,true),/bg-rose-50/);
+  assert.match(vendorCardTone(true,false),/F2FAF2/);
+  assert.equal(vendorCardTone(true,true),vendorCardTone(true,false));
+  const selected = renderToStaticMarkup(React.createElement(VendorFavouriteHeart,{saved:true}));
+  const plain = renderToStaticMarkup(React.createElement(VendorFavouriteHeart,{saved:false}));
+  assert.match(selected,/fill="currentColor"/);
+  assert.match(selected,/text-rose-600/);
+  assert.match(plain,/fill="none"/);
+  const directory = fs.readFileSync(path.join(__dirname,"..","src","app","vendors","page.tsx"),"utf8");
+  assert.ok(directory.includes("<VendorFavouriteHeart saved={saved} />"));
+  assert.ok(!directory.includes('"??"'));
+});

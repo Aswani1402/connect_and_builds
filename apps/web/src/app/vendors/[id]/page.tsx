@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { fetchApi } from "@/lib/api";
 import { isVendorDisplayVerified, VendorVerificationTick } from "@/components/vendors/VendorVerificationTick";
+import { VendorFavouriteHeart, vendorCardTone } from "@/components/vendors/VendorFavouriteHeart";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]";
 
@@ -13,10 +14,6 @@ function telHref(phone: unknown): string {
   const digits = raw.replace(/[^0-9+]/g, "");
   return digits ? `tel:${digits}` : "";
 }
-function cardTone(v: any) {
-  return isVendorDisplayVerified(v) ? "bg-[#F2FAF2] border-[#2E7D32]" : "bg-white border-[#2C2624]";
-}
-
 export default function VendorDetailPage() {
   const params = useParams();
   const vendorId = params.id as string;
@@ -140,7 +137,7 @@ export default function VendorDetailPage() {
   if (!vendor) return <div className="py-20 text-center text-sm font-black uppercase tracking-wide text-[#2C2624]">Vendor profile not found.</div>;
 
   const verified = isVendorDisplayVerified(vendor);
-  const tone = cardTone(vendor);
+  const tone = vendorCardTone(verified, Boolean(fav?.is_favourite));
   const phoneValue = vendor.phone || "Not provided";
   const addressValue = vendor.address || "Not provided";
   const localityValue = [vendor.town, vendor.district, vendor.state].filter(Boolean).join(", ") || "Not provided";
@@ -168,8 +165,8 @@ export default function VendorDetailPage() {
             </div>
           </div>
           {isBuilder && (
-            <button type="button" onClick={openFavModal} className={`inline-flex items-center gap-2 self-start border-2 border-[#2C2624] bg-white px-4 py-3 text-sm font-black uppercase shadow-[3px_3px_0px_#2C2624] hover:bg-[#FFE1C3] ${focusRing}`} aria-label="Add to favourites">
-              <span className="text-xl leading-none">{fav?.is_favourite ? "❤️" : "🤍"}</span>
+            <button type="button" onClick={openFavModal} className={`inline-flex items-center gap-2 self-start border-2 border-[#2C2624] bg-white px-4 py-3 text-sm font-black uppercase shadow-[3px_3px_0px_#2C2624] hover:bg-[#FFE1C3] ${focusRing}`} aria-label={fav?.is_favourite ? "Edit saved favourite" : "Add to favourites"} aria-pressed={Boolean(fav?.is_favourite)}>
+              <VendorFavouriteHeart saved={Boolean(fav?.is_favourite)} />
               <span>{fav?.is_favourite ? "Saved Favourite" : "Add to Favourites"}</span>
             </button>
           )}

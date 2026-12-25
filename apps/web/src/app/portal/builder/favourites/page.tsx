@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
 import { isVendorDisplayVerified, VendorVerificationTick } from "@/components/vendors/VendorVerificationTick";
+import { VendorFavouriteHeart, vendorCardTone } from "@/components/vendors/VendorFavouriteHeart";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#B94D24] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FEF7EC]";
 
@@ -62,12 +63,12 @@ export default function BuilderFavouritesPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {filtered.map((v) => {
             const verified = isVendorDisplayVerified(v);
-            const tone = verified ? "bg-[#F2FAF2] border-[#2E7D32]" : "bg-white border-[#2C2624]";
+            const tone = vendorCardTone(verified, true);
             return (
               <div key={v.vendor_id} className={`border-2 ${tone} p-5 shadow-[3px_3px_0px_#2C2624] space-y-3`}>
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2"><Link href={`/vendors/${v.vendor_id}`} className="text-lg font-black text-[#2C2624] hover:text-[#B94D24] underline">{v.vendor_name}</Link><VendorVerificationTick verified={verified} /></div>
+                    <div className="flex items-center gap-2"><Link href={`/vendors/${v.vendor_id}`} className="text-lg font-black text-[#2C2624] hover:text-[#B94D24] underline">{v.vendor_name}</Link><VendorVerificationTick verified={verified} /><VendorFavouriteHeart saved={true} /><span className="sr-only">Favourite vendor</span></div>
                   </div>
                   <button type="button" onClick={() => remove(v.vendor_id)} className={`text-xs font-black uppercase text-red-700 underline ${focusRing}`}>Remove</button>
                 </div>

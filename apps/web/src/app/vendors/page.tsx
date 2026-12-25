@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useRef } from "react";
 import { fetchApi } from "@/lib/api";
 import { isVendorDisplayVerified, VendorVerificationTick } from "@/components/vendors/VendorVerificationTick";
+import { VendorFavouriteHeart, vendorCardTone } from "@/components/vendors/VendorFavouriteHeart";
+import { MapPin, Phone } from "lucide-react";
 
 interface Vendor {
   id: string;
@@ -495,8 +497,9 @@ export default function VendorsDirectoryPage() {
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
           {vendors.map((v: any) => {
             const verified = isVendorDisplayVerified(v);
-            const tone = verified ? "bg-[#F2FAF2] border-[#2E7D32]" : "bg-white border-[#2C2624]";
             const fav = favByVendor[v.id];
+            const saved = Boolean(fav?.is_favourite);
+            const tone = vendorCardTone(verified, saved);
             return (
             <div key={v.id} role="link" tabIndex={0}
               onClick={() => { window.location.href = `/vendors/${v.id}`; }}
@@ -508,20 +511,20 @@ export default function VendorsDirectoryPage() {
                     <div className="flex items-center gap-2 text-lg font-black text-[#2C2624] hover:text-[#B94D24]"><span>{v.name}</span><VendorVerificationTick verified={verified} /></div>
                   </div>
                   {isBuilder && (
-                    <button type="button" aria-label="Save favourite" onClick={(e) => { e.stopPropagation(); saveQuickFavourite(v); }} className={`shrink-0 border-2 border-[#2C2624] bg-white px-2 py-1 text-lg leading-none shadow-[2px_2px_0px_#2C2624] ${focusRing}`}>{fav?.is_favourite ? "??" : "??"}</button>
+                    <button type="button" aria-label={saved ? "Edit saved favourite" : "Add to favourites"} aria-pressed={saved} onKeyDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); saveQuickFavourite(v); }} className={`shrink-0 border-2 border-[#2C2624] bg-white px-2 py-1 text-lg leading-none shadow-[2px_2px_0px_#2C2624] ${focusRing}`}><VendorFavouriteHeart saved={saved} /></button>
                   )}
                 </div>
                 <div className="text-sm font-bold text-[#2C2624] flex items-center gap-2 flex-wrap">
-                  <span className="inline-flex items-center gap-1 border border-[#2C2624] bg-[#FEF7EC] px-2 py-1"><span aria-hidden="true">??</span>{v.town || "Not provided"}</span>
+                  <span className="inline-flex items-center gap-1 border border-[#2C2624] bg-[#FEF7EC] px-2 py-1"><MapPin aria-hidden="true" className="h-4 w-4 text-[#B94D24]" />{v.town || "Not provided"}</span>
                   <span className="font-mono">PIN {v.pincode || "N/A"}</span>
                 </div>
                 <p className="text-sm font-medium text-[#2C2624]/80 line-clamp-3">{v.products_summary || v.description || "Building materials supplier"}</p>
                 <div className="text-sm font-mono text-[#2C2624]/70 border-t-2 border-[#2C2624]/20 pt-2">
-                  {v.phone ? (<a href={`tel:${String(v.phone).replace(/[^0-9+]/g, "")}`} onClick={(e)=>e.stopPropagation()} className={`font-black text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}>?? {v.phone}</a>) : ("?? Not provided")}
+                  {v.phone ? (<a href={`tel:${String(v.phone).replace(/[^0-9+]/g, "")}`} onClick={(e)=>e.stopPropagation()} className={`font-black text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}><Phone aria-hidden="true" className="inline h-4 w-4 mr-1" /> {v.phone}</a>) : ("Phone not provided")}
                 </div>
               </div>
               <div className="pt-2 border-t-2 border-[#2C2624]/20 flex flex-wrap justify-between items-center gap-2">
-                <button onClick={(e) => { e.stopPropagation(); setClaimVendorId(v.id); }} className={`text-[11px] font-black uppercase tracking-wide text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}>Claim Profile ?</button>
+                <button onClick={(e) => { e.stopPropagation(); setClaimVendorId(v.id); }} className={`text-[11px] font-black uppercase tracking-wide text-[#B94D24] hover:text-[#2C2624] hover:underline ${focusRing}`}>Claim Profile &rarr;</button>
                 <div className="flex gap-2">
                   {v.phone && <a href={`tel:${String(v.phone).replace(/[^0-9+]/g, "")}`} onClick={(e)=>e.stopPropagation()} className={`inline-flex items-center border-2 border-[#2C2624] bg-white px-3 py-2 text-[11px] font-black uppercase text-[#2C2624] ${focusRing}`}>Call</a>}
                   <a href={`/post-requirement?vendor_id=${encodeURIComponent(v.id)}&vendor_name=${encodeURIComponent(v.name)}`} onClick={(e)=>e.stopPropagation()} className={`inline-flex items-center border-2 border-[#2C2624] bg-[#B94D24] px-3 py-2 text-[11px] font-black uppercase tracking-wide text-white shadow-[3px_3px_0px_#2C2624] transition hover:bg-[#7D301A] ${focusRing}`}>Direct RFQ</a>
