@@ -28,11 +28,14 @@ test("phone badge SQL normalizes formatted numbers without JavaScript escape los
   assert.match(route, /regexp_replace\(coalesce\(vpc\.phone_normalized,''\), '\[\^0-9\]','',\s*'g'\)/);
   assert.match(route, /regexp_replace\(coalesce\(v\.phone,''\), '\[\^0-9\]','',\s*'g'\)/);
 });
-test("exactly three RFQ distribution choices, direct and link-only remain separate", () => {
+test("RFQ dropdown has four choices, including link-only, and preserves direct vendor flow", () => {
   assert.match(form, /type RecipientMode = "matching" \| "favourites" \| "all";/);
   assert.doesNotMatch(form, /\["select", "Select Vendors"/);
   assert.ok(form.includes("directVendorFlow"));
-  assert.ok(form.includes("Create shareable RFQ link only"));
+  assert.ok(form.includes('id="rfq-recipient-mode"'));
+  assert.equal((form.match(/<option value="(matching|favourites|all|link)">/g) || []).length,4);
+  assert.ok(form.includes("Copy RFQ Link Only"));
+  assert.ok(form.includes('if (value === "link")'));
   assert.ok(form.includes("directVendorIds.length = 0"));
   assert.ok(form.includes("loadedMappingKey !== mappingKey"));
   assert.ok(form.includes("request !== recipientRequest.current"));
@@ -106,4 +109,22 @@ test("favourite heart stays distinct from the verification tick and green verifi
   const directory = fs.readFileSync(path.join(__dirname,"..","src","app","vendors","page.tsx"),"utf8");
   assert.ok(directory.includes("<VendorFavouriteHeart saved={saved} />"));
   assert.ok(!directory.includes('"??"'));
+});
+
+test("RFQ share uses a distinct capability and explicit private guest claim, not unsigned quote access", () => {
+  const auth = fs.readFileSync(path.join(__dirname,"..","src","lib","server-auth.ts"),"utf8");
+  assert.ok(auth.includes('kind: "rfq_share"'));
+  assert.ok(auth.includes('p.kind !== "rfq_share"'));
+  assert.ok(auth.includes('payload.kind !== "vendor_invite"'));
+  assert.ok(route.includes("verifyRfqShareToken(String(body?.share_token"));
+  assert.ok(route.includes("crypto.createHash"));
+  assert.ok(route.includes("false,false,true,false,'rfq_share'"));
+  assert.match(route, /requireBuilder\(user\);\s+return createRfqShareLink/);
+  const panel = fs.readFileSync(path.join(__dirname,"..","src","components","procurement","SharedRfqLinkPanel.tsx"),"utf8");
+  assert.ok(panel.includes("Copy RFQ Link"));
+  const guest = fs.readFileSync(path.join(__dirname,"..","src","app","quote","[id]","page.tsx"),"utf8");
+  assert.ok(guest.includes("crypto.getRandomValues(new Uint8Array(32))"));
+  assert.ok(guest.includes("claim-share"));
+  const dashboard = fs.readFileSync(path.join(__dirname,"..","src","app","portal","builder","page.tsx"),"utf8");
+  assert.ok(dashboard.includes("setCreatedRfqForShare(res.rfq_id)"));
 });

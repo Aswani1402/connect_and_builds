@@ -43,6 +43,28 @@ export default function PublicVendorQuoteFormPage() {
   const [error, setError] = useState<string | null>(null);
   const [formInfo, setFormInfo] = useState<any>(null);
   const [inviteToken, setInviteToken] = useState<string>("");
+  const [shareToken,setShareToken] = useState("");
+  const [shareInvite,setShareInvite] = useState("");
+  const [claimBusy,setClaimBusy] = useState(false);
+  const [claimError,setClaimError] = useState("");
+  async function startSharedQuotation() {
+    setClaimBusy(true); setClaimError("");
+    try {
+      const storeKey = "cb-rfq-guest-" + formId;
+      let key = localStorage.getItem(storeKey) || "";
+      if (!/^[a-f0-9]{64}$/.test(key)) {
+        key = Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
+        localStorage.setItem(storeKey,key);
+      }
+      const res:any = await fetchApi(`/procurement/public-form/${encodeURIComponent(formId)}/claim-share`,{
+        method:"POST",body:JSON.stringify({share_token:shareToken,claim_key:key})
+      });
+      if (!res.invite_token) throw new Error("Could not start your private quotation.");
+      setLoading(true);
+      setShareInvite(res.invite_token);
+    } catch(e:any) { setClaimError(e.message || "Could not start quotation. Try again."); }
+    finally { setClaimBusy(false); }
+  }
   const [invitedVendor, setInvitedVendor] = useState<any>(null);
   const [businessName, setBusinessName] = useState<string>("");
   const [contactPersonName, setContactPersonName] = useState<string>("");
@@ -73,11 +95,14 @@ export default function PublicVendorQuoteFormPage() {
       try {
         const searchParams =
           typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-        const t = searchParams?.get("t") || "";
+        const shared = searchParams?.get("s") || "";
+        setShareToken(shared);
+        if (shared && !shareInvite) { setLoading(false); return; }
+        const t = shared ? shareInvite : (searchParams?.get("t") || "");
         setInviteToken(t);
 
         const authToken =
-          typeof window !== "undefined" ? localStorage.getItem("nb_token") || "" : "";
+          !shared && typeof window !== "undefined" ? localStorage.getItem("nb_token") || "" : "";
         const headers: Record<string, string> = authToken
           ? { Authorization: `Bearer ${authToken}` }
           : {};
@@ -145,7 +170,7 @@ export default function PublicVendorQuoteFormPage() {
       }
     }
     loadForm();
-  }, [formId]);
+  }, [formId, shareInvite]);
 
   const subtotalPaise = lineItems.reduce(
     (sum, it) => sum + paise(it.unit_price_inr) * it.quantity,
@@ -278,7 +303,7 @@ export default function PublicVendorQuoteFormPage() {
       }
 
       const authToken =
-        typeof window !== "undefined" ? localStorage.getItem("nb_token") || "" : "";
+        !shareToken && typeof window !== "undefined" ? localStorage.getItem("nb_token") || "" : "";
       const headers: Record<string, string> = authToken
         ? { Authorization: `Bearer ${authToken}` }
         : {};
@@ -304,6 +329,17 @@ export default function PublicVendorQuoteFormPage() {
     );
   }
 
+  if (shareToken && !shareInvite) {
+    return <div className="max-w-xl mx-auto px-4 py-16">
+      <section className="border-4 border-[#2C2624] bg-white p-8 space-y-5 text-center">
+        <h1 className="text-2xl font-black uppercase">Submit your quotation</h1>
+        <p className="text-sm font-semibold">A builder has shared a request for quotation. Start your private supplier quotation, enter your business details and rates. No account is required.</p>
+        <button type="button" onClick={startSharedQuotation} disabled={claimBusy} className="border-2 border-[#2C2624] bg-[#B94D24] px-6 py-3 text-white font-black uppercase">{claimBusy ? "Opening..." : "Start quotation"}</button>
+        {claimError && <p role="alert" className="text-sm font-bold text-red-700">{claimError}</p>}
+        <p className="text-xs text-[#2C2624]/70">Use the same browser to return to your quotation. Do not share your private quotation session.</p>
+      </section>
+    </div>;
+  }
   if (error || !formInfo) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16">

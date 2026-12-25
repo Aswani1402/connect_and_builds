@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import RfqCollectionWindow from "@/components/procurement/RfqCollectionWindow";
+import SharedRfqLinkPanel from "@/components/procurement/SharedRfqLinkPanel";
 import { fetchApi } from "@/lib/api";
 import RfqDigestStatusPanel from "@/components/procurement/digest/RfqDigestStatusPanel";
 
@@ -113,6 +114,7 @@ export default function RFQDetailPage() {
         </div>
 
         <RfqCollectionWindow rfq={rfq} manage />
+        {["open","issued","active","submitted","quoted"].includes(rfq.status) && <SharedRfqLinkPanel rfqId={rfq.id} token="" />}
         <section className="space-y-3 border-t-2 border-[#2C2624] pt-4 text-sm">
           <h2 className="font-black">Supplier invitations</h2>
           {eligible && <details>

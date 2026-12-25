@@ -105,6 +105,22 @@ export function signVendorInviteToken(
   return `${segment}.${signWithKey(segment, key)}`;
 }
 
+// A share link is a capability to start a NEW guest invitation, never a vendor identity.
+export function signRfqShareToken(rfqId: string, orgId: string): string {
+  const now = Math.floor(Date.now() / 1000);
+  const segment = `${b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }))}.${b64url(JSON.stringify({
+    kind: "rfq_share", rfq_id: rfqId, org_id: orgId, iat: now, exp: now + 86400,
+  }))}`;
+  return `${segment}.${signWithKey(segment, getVendorInviteSigningKey())}`;
+}
+
+export function verifyRfqShareToken(token: string, rfqId: string, orgId: string): { exp: number } | null {
+  const p = verifySignedJwt(token, getVendorInviteSigningKey());
+  if (!p || p.kind !== "rfq_share" || p.rfq_id !== rfqId || p.org_id !== orgId ||
+      typeof p.exp !== "number" || !Number.isFinite(p.exp) || p.exp <= Date.now()/1000) return null;
+  return { exp: p.exp };
+}
+
 function parseAllowedHeader(encoded: string): boolean {
   try {
     const header = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));

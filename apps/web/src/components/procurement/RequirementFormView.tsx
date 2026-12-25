@@ -1310,21 +1310,26 @@ export default function RequirementFormView({
             <div className="space-y-3">
               {!directVendorFlow && (
                 <>
-                  <label className="block text-xs font-black uppercase tracking-wider text-[#2C2624]">Send RFQ To (choose one)</label>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {([
-                      ["matching", "Matching Vendors", "Mapped to any requested material or service"],
-                      ["favourites", "Favourite Vendors", "Your saved vendors"],
-                      ["all", "All Vendors", "All active public directory vendors"],
-                    ] as const).map(([value, label, hint]) => (
-                      <label key={value} className={`border-2 p-3 cursor-pointer ${!linkOnly && recipientMode===value ? "border-[#B94D24] bg-white" : "border-[#2C2624] bg-[#FEF7EC]"}`}>
-                        <div className="flex items-start gap-2">
-                          <input type="radio" name="recipientMode" checked={!linkOnly && recipientMode===value} onChange={() => changeRecipientMode(value)} />
-                          <div><div className="text-xs font-black uppercase">{label}</div><div className="text-[11px] font-medium">{hint}</div></div>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
+                  <label htmlFor="rfq-recipient-mode" className="block text-xs font-black uppercase tracking-wider text-[#2C2624]">Send RFQ To (choose one)</label>
+                  <select id="rfq-recipient-mode" value={linkOnly ? "link" : recipientMode}
+                    onChange={e => {
+                      const value = e.target.value;
+                      if (value === "link") {
+                        recipientRequest.current++;
+                        setLinkOnly(true);
+                        setSelectedVendors([]);
+                        setLoadedMappingKey(null);
+                        setRecipientLoading(false);
+                        setAllVendorsConfirmed(false);
+                        setRecipientNotice(null);
+                      } else changeRecipientMode(value as RecipientMode);
+                    }}
+                    className="w-full border-2 border-[#2C2624] bg-white p-3 text-sm font-black focus-visible:ring-2 focus-visible:ring-[#B94D24]">
+                    <option value="matching">Matching Vendors</option>
+                    <option value="favourites">Favourite Vendors</option>
+                    <option value="all">All Vendors</option>
+                    <option value="link">Copy RFQ Link Only</option>
+                  </select>
                   {!linkOnly && (
                     <div className="border-2 border-[#2C2624] bg-white p-3 space-y-2">
                       <button type="button" onClick={loadRecipients} disabled={recipientLoading} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-[11px] font-black uppercase disabled:opacity-50">
@@ -1347,10 +1352,7 @@ export default function RequirementFormView({
                       )}
                     </div>
                   )}
-                  <label className="flex items-start gap-2 text-[11px] font-bold">
-                    <input type="checkbox" checked={linkOnly} onChange={e => { recipientRequest.current++; setLinkOnly(e.target.checked); setSelectedVendors([]); setLoadedMappingKey(null); setRecipientLoading(false); setAllVendorsConfirmed(false); setRecipientNotice(null); }} />
-                    <span>Create shareable RFQ link only (no vendor invitations now)</span>
-                  </label>
+                  {linkOnly && <p className="border-2 border-[#2C2624] bg-white p-3 text-xs font-semibold">Create a shareable RFQ link only. No directory vendors will be invited now. After posting, use Copy RFQ Link to share the quotation form with any supplier.</p>}
                 </>
               )}
               {directVendorFlow && <p className="text-xs font-bold">The supplier selected in the directory will receive an invitation link. No message is sent automatically.</p>}

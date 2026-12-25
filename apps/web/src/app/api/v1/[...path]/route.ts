@@ -14,7 +14,7 @@ import {
   todayCode,
   yearPrefix,
 } from "@/lib/neon";
-import { getAuthUser, isBuilder, isVendor, SigningConfigError, signVendorInviteToken, verifyVendorInviteToken, type SessionUser, isPlatformAdmin, roleMatchesOrgType } from "@/lib/server-auth";
+import { getAuthUser, isBuilder, isVendor, SigningConfigError, signVendorInviteToken, verifyVendorInviteToken, signRfqShareToken, verifyRfqShareToken, type SessionUser, isPlatformAdmin, roleMatchesOrgType } from "@/lib/server-auth";
 import { buildPurchaseOrderPdf } from "@/lib/po-pdf";
 import {
   allocateSequential,
@@ -4673,6 +4673,73 @@ async function loadSignedInvitationContext(rfq: any, verified: any): Promise<Sig
   return { ok: true, invitation: inv, vendor, externalRef: extRef || null };
 }
 
+// Only the owning builder can create a reusable external guest RFQ link.
+async function createRfqShareLink(user: SessionUser, rfqId: string) {
+  const rfq = await sqlOne<any>("select * from rfqs where id=$1 and org_id=$2", [rfqId,user.org_id]);
+  if (!rfq) fail(404,"RFQ not found");
+  const requirement = await sqlOne<any>("select * from requirements where id=$1 and org_id=$2", [rfq.requirement_id,user.org_id]);
+  if (!requirement) fail(404,"RFQ not found");
+  const reason = getRfqSubmissionRejectionReason(rfq,requirement);
+  if (reason) fail(400,reason);
+  const token = signRfqShareToken(rfq.id,user.org_id);
+  await audit("RFQ_SHARE_LINK_CREATED","rfq",rfq.id,{orgId:user.org_id,userId:user.id});
+  return json({share_path:`/quote/${encodeURIComponent(rfq.id)}?s=${encodeURIComponent(token)}`});
+}
+
+// Each browser creates its own private guest invitation using a random secret.
+// A shared token alone can never retrieve or revise another supplier's quotation.
+async function claimRfqShareLink(rfqId: string, body: any) {
+  const key = String(body?.claim_key || "");
+  if (!/^[a-f0-9]{64}$/.test(key)) fail(400,"Invalid private quotation session.");
+  const rfq = await sqlOne<any>("select * from rfqs where id=$1", [rfqId]);
+  if (!rfq) fail(404,"RFQ not found");
+  const share = verifyRfqShareToken(String(body?.share_token || ""),rfq.id,rfq.org_id);
+  if (!share) fail(403,"This shared RFQ link is invalid or expired.");
+  const requirement = await sqlOne<any>("select * from requirements where id=$1 and org_id=$2",[rfq.requirement_id,rfq.org_id]);
+  if (!requirement) fail(404,"RFQ not found");
+  const reason = getRfqSubmissionRejectionReason(rfq,requirement);
+  if (reason) fail(400,reason);
+  // Scope the private identity to this RFQ and a 256-bit browser secret.
+  const digest = crypto.createHash("sha256").update(`rfq-share:${rfq.org_id}:${rfq.id}:${key}`).digest("hex");
+  const vendorId = "vnd_" + digest.slice(0,28);
+  const extId = "evr_" + digest.slice(0,28);
+  const invitationId = "rvi_" + digest.slice(0,28);
+  const prefix = "share:" + rfq.id + ":";
+  const reference = prefix + digest.slice(0,32);
+  const expires = new Date(share.exp*1000).toISOString();
+  // One atomic statement creates isolated, non-directory, unverified supplier records.
+  // Existing sessions are replayed without overwriting their identity, quote or nonce.
+  const created = await sql<any>(`
+    with existing as (
+      select 1 from rfq_vendor_invitations where rfq_id=$1 and vendor_id=$3
+    ), allowed as (
+      select id from rfqs where id=$1 and org_id=$2
+        and status in ('open','issued','active','submitted')
+        and (exists (select 1 from existing) or
+          (select count(*) from external_vendor_references where org_id=$2
+            and left(external_vendor_ref,length($4::text))=$4::text) < 100)
+    ), v as (
+      insert into vendors (id, name, phone, town, pincode, district, state, verification_status,
+        is_verified, whatsapp_opt_in, is_active, is_public_directory, lead_origin, created_at, updated_at)
+      select $3,'External supplier','0000000000','','','Kanyakumari','Tamil Nadu','unverified',
+        false,false,true,false,'rfq_share',now(),now() from allowed
+      on conflict (id) do update set id=excluded.id returning id
+    ), e as (
+      insert into external_vendor_references (id,org_id,external_vendor_ref,vendor_name,shadow_vendor_id,created_at,updated_at)
+      select $5,$2,$6,'External supplier',v.id,now(),now() from v
+      on conflict (org_id,external_vendor_ref) do update set id=external_vendor_references.id returning shadow_vendor_id
+    )
+    insert into rfq_vendor_invitations (id,rfq_id,vendor_id,status,token_nonce,token_expires_at,created_at,updated_at)
+    select $7,$1,e.shadow_vendor_id,'invited',$8,$9::timestamptz,now(),now() from e
+    on conflict (rfq_id,vendor_id) do update set id=rfq_vendor_invitations.id returning id
+  `,[rfq.id,rfq.org_id,vendorId,prefix,extId,reference,invitationId,crypto.randomBytes(24).toString("hex"),expires],{readOnly:false});
+  if (!created.length) fail(429,"This RFQ is no longer accepting new guest sessions. Ask the builder for an invitation.");
+  const inv = await sqlOne<any>("select id as invitation_id,vendor_id,token_nonce,revoked_at,status,token_expires_at from rfq_vendor_invitations where rfq_id=$1 and vendor_id=$2",[rfq.id,vendorId]);
+  const path = invitationSignedPath(rfq.id,inv);
+  if (!path) fail(403,"This private quotation invitation has expired or been revoked.");
+  return json({invite_token:new URL(path,"https://example.invalid").searchParams.get("t")});
+}
+
 async function publicQuoteForm(id: string, req: NextRequest) {
   let rfq = await sqlOne<any>(`select * from rfqs where id = $1`, [id]);
   if (!rfq) rfq = await sqlOne<any>(`select * from rfqs where rfq_number = $1`, [id]);
@@ -5390,6 +5457,18 @@ async function submitQuote(req: NextRequest, body: any) {
     });
   };
 
+  // Guest suppliers using a reusable RFQ link own only their private session.
+  // Do not merge by phone or disclose an existing quote to another browser.
+  if (String(extRefRow?.external_vendor_ref || "").startsWith("share:")) {
+    const duplicateGuest = await sqlOne<any>(`
+      select 1 from quotes q join vendors v on v.id=q.vendor_id
+      join external_vendor_references e on e.shadow_vendor_id=v.id and e.org_id=$2
+      where q.rfq_id=$1 and v.id<>$3 and left(e.external_vendor_ref,6)='share:'
+        and regexp_replace(v.phone,'[^0-9]','','g')=$4
+        and q.status not in ('cancelled','withdrawn','rejected') limit 1
+    `,[rfq.id,rfq.org_id,vendor.id,submitterPhone.replace(/[^0-9]/g,"")]);
+    if (duplicateGuest) fail(409,"A quotation for this contact already exists. Use your original private session or ask the builder for a supplier invitation.");
+  }
   // Identity capture / update happens only after all line and money validation succeeds.
   if (isExternalVendor) {
     const nameChanged = submitterBusinessName !== String(vendor.name || "");
@@ -10504,6 +10583,11 @@ async function dispatch(req: NextRequest, path: string[]) {
         if (method === "GET") return digestStatusForOrg(user.org_id, p2);
         return extendBuilderCollection(req, p2, await req.json().catch(() => ({})), user.org_id, user.id);
       }
+      if (p2 && p3 === "share-link" && !p4 && method === "POST") {
+        const user = await requireUser(req);
+        requireBuilder(user);
+        return createRfqShareLink(user,p2);
+      }
       if (p2 && p3 === "decline" && method === "POST") {
         return declineVendorInvitation(req, p2, await req.json().catch(() => ({})));
       }
@@ -10588,6 +10672,9 @@ async function dispatch(req: NextRequest, path: string[]) {
       return purchaseManagementSummary(user);
     }
 
+    if (p1 === "public-form" && p2 && p3 === "claim-share" && !p4 && method === "POST") {
+      return claimRfqShareLink(p2, await req.json().catch(() => ({})));
+    }
     if (p1 === "public-form" && p2 && !p3 && method === "GET") {
       return publicQuoteForm(p2, req);
     }

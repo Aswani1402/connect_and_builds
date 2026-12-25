@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import SharedRfqLinkPanel from "@/components/procurement/SharedRfqLinkPanel";
 import { fetchApi } from "@/lib/api";
 
 interface InvitedVendorLink {
@@ -217,6 +218,7 @@ export default function VendorInviteLinksPanel({
 
   return (
     <div className="p-4 bg-[#FEF7EC] border-3 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] space-y-3">
+      <SharedRfqLinkPanel rfqId={rfqId} token={token} />
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <span className="text-[10px] font-black uppercase bg-[#2C2624] text-[#FFE1C3] px-2 py-0.5">

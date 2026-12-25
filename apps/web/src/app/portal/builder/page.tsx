@@ -6,6 +6,7 @@ import RfqCollectionWindow from "@/components/procurement/RfqCollectionWindow";
 import { API_BASE_URL, fetchApi } from "@/lib/api";
 import BuilderProfileSummary from "./BuilderProfileSummary";
 import RequirementFormView from "@/components/procurement/RequirementFormView";
+import SharedRfqLinkPanel from "@/components/procurement/SharedRfqLinkPanel";
 import PurchaseOrderDetailModal from "@/components/procurement/PurchaseOrderDetailModal";
 import VendorInviteLinksPanel from "@/components/procurement/VendorInviteLinksPanel";
 
@@ -145,6 +146,7 @@ export default function BuilderPortalPage() {
 
   // Quick Action Notification
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [createdRfqForShare,setCreatedRfqForShare] = useState<string | null>(null);
   const [copiedReqId, setCopiedReqId] = useState<string | null>(null);
   const [prefillApplied, setPrefillApplied] = useState<boolean>(false);
 
@@ -903,6 +905,10 @@ export default function BuilderPortalPage() {
         </div>
       </div>
 
+      {createdRfqForShare && <div className="max-w-7xl mx-auto px-4 py-4 space-y-2">
+        <SharedRfqLinkPanel key={createdRfqForShare} rfqId={createdRfqForShare} token={token} />
+        <button type="button" onClick={()=>setCreatedRfqForShare(null)} className="text-xs font-bold underline">Dismiss share panel</button>
+      </div>}
       {/* Action Notification Banner */}
       {actionNotice && (
         <div className="bg-white border-b-4 border-[#2C2624] px-4 py-2.5 shadow-[0px_4px_0px_#2C2624]">
@@ -2125,6 +2131,7 @@ export default function BuilderPortalPage() {
               }}
               onSubmitted={(res) => {
                 setShowCreateRequirement(false);
+                if (res.rfq_id) setCreatedRfqForShare(res.rfq_id);
                 setActionNotice(
                   `Requirement "${res.title}" (${res.requirement_code}) & Vendor Form (${res.rfq_number}) created!`
                 );

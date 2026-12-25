@@ -261,7 +261,7 @@ export default function PostRequirementPage() {
           </div>
 
           <div className="p-4 bg-[#FEF7EC] border-3 border-[#2C2624] text-xs font-bold text-[#2C2624]">
-            Share a <strong>signed vendor link</strong> from the section below with each supplier (Copy Signed Link / WhatsApp). The vendor opens that link, enters unit rates and GST, and submits the quote back — the generic <code>/quote/&lt;rfq&gt;</code> URL is a read-only preview only.
+            Use <strong>Copy RFQ Link</strong> below to share one working quotation form with multiple suppliers, or copy individual named supplier links. Suppliers can submit their rates without creating an account.
           </div>
 
           {submittedResult.rfq_id && (
