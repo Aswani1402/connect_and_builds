@@ -60,6 +60,7 @@ test("real PostgreSQL: pre-PO approvals, distinct approvers, atomic PO issue and
         values ($1,$2,$3,'Cement',100,'Bags',$4,0,$5,'vendor_declared',0,$5)`,["qli_t5"+id,"qte_t5"+id,"rli_t5"+id,Math.floor(total/100),total]);
     }
     await seed(1,50000100); await seed(2,6000000); await seed(3,5000000);
+    await seed(4,5000000); await seed(5,5000000);
     await client.query("commit");
     const {signToken} = require(path.join(src,"lib/server-auth.ts"));
     const route = require(path.join(src,"app/api/v1/[...path]/route.ts"));
@@ -111,6 +112,48 @@ test("real PostgreSQL: pre-PO approvals, distinct approvers, atomic PO issue and
     assert.equal((await act("qte_t53","approval-request",buyer)).status,409);
     result=await act("qte_t53","award",buyer);assert.equal(result.status,200,JSON.stringify(result.body));
     assert.equal((await client.query("select count(*)::int c from purchase_orders")).rows[0].c,2);
+    // Pause a legitimate reject request after it read a still-submitted quote, but
+    // before its UPDATE reaches PostgreSQL. Award that same quote using the real API,
+    // then let the stale rejection attempt execute against the committed state.
+    const neon = require(path.join(src,"lib/neon.ts"));
+    const originalSqlOne = neon.sqlOne;
+    let reachedUpdate, releaseUpdate;
+    const reached = new Promise(resolve => { reachedUpdate = resolve; });
+    const resume = new Promise(resolve => { releaseUpdate = resolve; });
+    neon.sqlOne = async (sql, params, options) => {
+      if (sql.includes("set status = 'rejected'") && params?.[2] === "qte_t54") {
+        reachedUpdate();
+        await resume;
+      }
+      return originalSqlOne(sql, params, options);
+    };
+    let rejecting;
+    try {
+      rejecting = act("qte_t54","reject",buyer);
+      await Promise.race([
+        reached,
+        rejecting.then(r => { throw new Error("Reject did not reach guarded UPDATE: "+JSON.stringify(r)); }),
+      ]);
+      const award = await act("qte_t54","award",buyer);
+      assert.equal(award.status,200,JSON.stringify(award.body));
+      releaseUpdate();
+      assert.equal((await rejecting).status,409);
+      const { rows:[consistent] } = await client.query(`select q.status as quote_status, p.status as po_status
+        from quotes q join purchase_orders p on p.quote_id = q.id where q.id='qte_t54'`);
+      assert.deepEqual(consistent,{quote_status:"awarded",po_status:"issued"});
+      assert.equal((await client.query("select count(*)::int c from audit_logs where action='QUOTE_REJECTED' and entity_id='qte_t54'")).rows[0].c,0);
+    } finally {
+      releaseUpdate();
+      if (rejecting) await rejecting;
+      neon.sqlOne = originalSqlOne;
+    }
+    // The opposite ordering must keep rejection final and prevent any PO.
+    assert.equal((await act("qte_t55","reject",foreign)).status,404);
+    assert.equal((await act("qte_t55","reject",buyer)).status,200);
+    assert.equal((await act("qte_t55","award",buyer)).status,400);
+    assert.equal((await client.query("select count(*)::int c from purchase_orders where quote_id='qte_t55'")).rows[0].c,0);
+    assert.equal((await client.query("select status from quotes where id='qte_t55'")).rows[0].status,"rejected");
+    assert.equal((await client.query("select count(*)::int c from audit_logs where action='QUOTE_REJECTED' and entity_id='qte_t55'")).rows[0].c,1);
   } finally {
     Module._resolveFilename=originalResolve;
     if (previousTs) require.extensions[".ts"]=previousTs; else delete require.extensions[".ts"];

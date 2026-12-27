@@ -6059,10 +6059,13 @@ async function rejectQuote(user: SessionUser, quoteId: string, body: any) {
   const updated = await sqlOne<any>(
     `update quotes
      set status = 'rejected', rejected_at = now(), rejected_by = $1, rejection_reason = $2, updated_at = now()
-     where id = $3
+     where id = $3 and lower(status) not in ('awarded', 'rejected', 'cancelled')
      returning *`,
     [user.id, reason, quote.id]
   );
+  // A concurrent award/rejection may have committed after the initial read.
+  // PostgreSQL rechecks this predicate after a conflicting row lock releases.
+  if (!updated) fail(409, "Quotation changed during review. Refresh before trying again.");
   await audit("QUOTE_REJECTED", "quote", quote.id, {
     orgId: rfq.org_id,
     userId: user.id,
