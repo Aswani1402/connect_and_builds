@@ -31,6 +31,7 @@ export default function AdminConsolePage() {
   const [mappingsList, setMappingsList] = useState<any[]>([]);
   const [catalogueReview, setCatalogueReview] = useState<any>(null);
   const [catalogueReviewBusy, setCatalogueReviewBusy] = useState(false);
+  const [catalogueReviewError, setCatalogueReviewError] = useState<string | null>(null);
   const [catalogueSubmissions, setCatalogueSubmissions] = useState<any[]>([]);
   const [submissionFilter, setSubmissionFilter] = useState<string>("");
   const [activeSubmission, setActiveSubmission] = useState<any>(null);
@@ -85,6 +86,8 @@ export default function AdminConsolePage() {
   const [isAddingMat, setIsAddingMat] = useState(false);
 
   const [adminRequirements, setAdminRequirements] = useState<any[]>([]);
+  const [adminRequirementsError, setAdminRequirementsError] = useState<string | null>(null);
+  const [adminRequirementsLoading, setAdminRequirementsLoading] = useState(true);
   const [procurementHistory, setProcurementHistory] = useState<any>(null);
   const [procurementLoading, setProcurementLoading] = useState(false);
   const [procurementQuery, setProcurementQuery] = useState("");
@@ -97,6 +100,33 @@ export default function AdminConsolePage() {
   const [rfqRefresh, setRfqRefresh] = useState(0);
   const [rfqLoading, setRfqLoading] = useState(false);
   const [rfqError, setRfqError] = useState<string | null>(null);
+
+  const refreshAdminRequirements = async (token: string) => {
+    setAdminRequirementsLoading(true);
+    setAdminRequirementsError(null);
+    try {
+      const data = await fetchApi<any>("/admin/requirements?limit=100", { headers: { Authorization: `Bearer ${token}` } });
+      if (!Array.isArray(data?.requirements)) throw new Error("Unexpected requirements response");
+      setAdminRequirements(data.requirements);
+    } catch (err: any) {
+      setAdminRequirements([]);
+      setAdminRequirementsError(err?.message || "Unable to load recent builder requirements");
+    } finally {
+      setAdminRequirementsLoading(false);
+    }
+  };
+
+  const refreshCatalogueReview = async (token: string) => {
+    setCatalogueReviewError(null);
+    try {
+      const data = await fetchApi<any>("/admin/catalogue/review?limit=100", { headers: { Authorization: `Bearer ${token}` } });
+      if (!Array.isArray(data?.review_items)) throw new Error("Unexpected catalogue review response");
+      setCatalogueReview(data);
+    } catch (err: any) {
+      setCatalogueReview(null);
+      setCatalogueReviewError(err?.message || "Unable to load the catalogue review queue");
+    }
+  };
 
   const loadAdminData = async (token: string) => {
     try {
@@ -137,12 +167,8 @@ export default function AdminConsolePage() {
       setWaMessages(waMsgs || []);
       setUsersList(usrs?.users || []);
       setOrgsList(orgs?.organizations || []);
-      fetchApi<any>("/admin/requirements?limit=100", { headers: authHeaders })
-        .then((rq) => setAdminRequirements(Array.isArray(rq?.requirements) ? rq.requirements : []))
-        .catch(() => setAdminRequirements([]));
-      fetchApi<any>("/admin/catalogue/review?limit=100", { headers: authHeaders })
-        .then(setCatalogueReview)
-        .catch(() => setCatalogueReview(null));
+      void refreshAdminRequirements(token);
+      void refreshCatalogueReview(token);
       fetchApi<any>("/admin/catalogue/submissions", { headers: authHeaders })
         .then((res) => setCatalogueSubmissions(res?.submissions || []))
         .catch(() => setCatalogueSubmissions([]));
@@ -522,10 +548,11 @@ export default function AdminConsolePage() {
       });
       setCatalogueReview((prev: any) => prev ? {
         ...prev,
-        review_items: (prev.review_items || []).map((item: any) =>
-          item.id === reviewId ? { ...item, mapping_status: result.mapping_status || action } : item
+        review_items: (prev.review_items || []).flatMap((item: any) =>
+          item.id !== reviewId ? [item] : action === "request_verification" ? [{ ...item, mapping_status: result.mapping_status }] : []
         ),
       } : prev);
+      await refreshCatalogueReview(adminToken);
     } catch (err: any) {
       setAdminError(err?.message || "Catalogue review action failed");
       alert(`Catalogue review failed: ${err.message}`);
@@ -2016,7 +2043,13 @@ export default function AdminConsolePage() {
               <h4 className="text-xs font-black uppercase tracking-wider text-[#2C2624]">Recent Builder Requirements</h4>
               <span className="text-[10px] font-black bg-[#2C2624] text-white px-2 py-0.5 border border-[#2C2624]">{adminRequirements.length}</span>
             </div>
-            {adminRequirements.length === 0 ? (
+            {adminRequirementsLoading ? (
+              <p className="text-xs font-bold">Loading recent builder requirements...</p>
+            ) : adminRequirementsError ? (
+              <div role="alert" className="text-xs font-bold text-[#7D301A]">
+                {adminRequirementsError} <button type="button" className="underline" onClick={() => refreshAdminRequirements(adminToken)}>Retry</button>
+              </div>
+            ) : adminRequirements.length === 0 ? (
               <p className="text-xs font-bold text-[#2C2624]/70 border-2 border-[#2C2624] bg-[#FEF7EC] p-3">No builder requirements found.</p>
             ) : (
               <div className="space-y-3">
@@ -2565,7 +2598,11 @@ export default function AdminConsolePage() {
             </div>
           )}
 
-          {!catalogueReview ? (
+          {catalogueReviewError ? (
+            <div role="alert" className="p-4 text-xs font-bold text-[#7D301A]">
+              {catalogueReviewError} <button type="button" className="underline" onClick={() => refreshCatalogueReview(adminToken)}>Retry</button>
+            </div>
+          ) : !catalogueReview ? (
             <div className="p-8 text-center text-xs font-black uppercase text-[#2C2624]">
               Loading catalogue review queue...
             </div>

@@ -25,7 +25,7 @@ export default function RFQDetailPage() {
       try {
         const token = localStorage.getItem("nb_token");
         if (!token) {
-          router.replace("/login?next=" + encodeURIComponent(window.location.pathname));
+          router.replace("/auth?role=builder&mode=login&next=" + encodeURIComponent(`/portal/builder/rfqs/${encodeURIComponent(rfqId)}`));
           return;
         }
         const detail: any = await fetchApi(`/procurement/rfqs/${rfqId}`, {

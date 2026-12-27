@@ -24,6 +24,7 @@ import {
   resetDocumentCountersCache,
 } from "@/lib/document-counters";
 import { audit } from "@/lib/audit";
+import { adminListRequirements, adminRequirementDetail, adminCatalogueReview, adminTransitionCatalogueReview } from "@/lib/admin-catalogue-review";
 import {
   approvalRequirement,
   awardQuoteCore,
@@ -81,6 +82,7 @@ import {
 import {
   WorkflowError,
   wfAdminDownloadUrl,
+  wfAdminSourceFile,
   wfAdminListSubmissions,
   wfAdminMapRow,
   wfAdminPublishSubmission,
@@ -10873,6 +10875,12 @@ async function dispatch(req: NextRequest, path: string[]) {
     const user = await requireUser(req);
     if (user.role !== "admin") fail(403, "Administrator access required");
     if (p1 === "overview" && method === "GET") return adminOverview(req);
+    if (p1 === "requirements" && !p2 && method === "GET") return adminListRequirements(user, req);
+    if (p1 === "requirements" && p2 && !p3 && method === "GET") return adminRequirementDetail(user, p2);
+    if (p1 === "catalogue" && p2 === "review" && !p3 && method === "GET") return adminCatalogueReview(user, req);
+    if (p1 === "catalogue" && p2 === "review" && p3 === "source-mappings" && p4 && p5 === "transition" && !p6 && method === "POST") {
+      return adminTransitionCatalogueReview(user, p4, await req.json().catch(() => ({})));
+    }
     if (p1 === "rfqs" && !p2 && method === "GET") return adminRfqs(req);
     if (p1 === "audit-logs" && method === "GET") return adminAuditLogs();
     if (p1 === "vendors" && !p2 && method === "GET") return adminVendors(req);
@@ -10934,11 +10942,7 @@ async function dispatch(req: NextRequest, path: string[]) {
       if (p3 && p4 === "history" && method === "GET") return wfAdminSubmissionHistory(user, p3);
       if (p3 && p4 === "source-download-url" && method === "GET") return wfAdminDownloadUrl(user, p3);
       if (p3 && p4 === "source-file" && method === "GET") {
-        const rawToken = new URL(req.url).searchParams.get("t") || "";
-        if (rawToken) return wfSourceFile(p3, rawToken, ["admin"]);
-        const signed = await wfAdminDownloadUrl(user, p3).then((r) => r.json());
-        const u = new URL(String(signed.url || ""), "http://local");
-        return wfSourceFile(p3, u.searchParams.get("t") || "", ["admin"]);
+        return wfAdminSourceFile(user, p3, new URL(req.url).searchParams.get("t") || "");
       }
       if (p3 && p4 === "review" && method === "POST") {
         return wfAdminReviewSubmission(user, p3, await req.json().catch(() => ({})));

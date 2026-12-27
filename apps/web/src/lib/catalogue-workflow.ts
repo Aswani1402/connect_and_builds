@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { NextRequest } from "next/server";
 import { audit } from "@/lib/audit";
 import { dbConfigured, iso, newId, num, sql, sqlOne } from "@/lib/neon";
-import { getJwtSigningSecret, isVendor, type SessionUser } from "@/lib/server-auth";
+import { getJwtSigningSecret, isPlatformAdmin, isVendor, type SessionUser } from "@/lib/server-auth";
 import {
   CatalogImportError,
   MAX_IMPORT_BYTES,
@@ -1385,6 +1385,19 @@ export async function wfAdminDownloadUrl(user: SessionUser, submissionId: string
     expires_in: 900,
     storage_backend: batch.storage_backend || "db-private",
   });
+}
+
+/** Admin routes are keyed by submission ID; source tokens are bound to batch ID. */
+export async function wfAdminSourceFile(user: SessionUser, submissionId: string, token: string) {
+  if (!isPlatformAdmin(user)) fail(403, "Administrator access required");
+  const submission = await sqlOne<any>("select id, batch_id from catalogue_submissions where id = $1", [submissionId]);
+  if (!submission) fail(404, "Catalogue submission not found");
+  if (!token) {
+    // Preserve authenticated direct-download compatibility with the original route.
+    const signed = await wfAdminDownloadUrl(user, submissionId).then((r) => r.json());
+    token = new URL(String(signed.url || ""), "http://local").searchParams.get("t") || "";
+  }
+  return wfSourceFile(submission.batch_id, token, ["admin"]);
 }
 
 export async function wfSourceFile(batchId: string, token: string, allowedScopes: string[]) {

@@ -42,7 +42,7 @@ export default function BuilderFavouritesPage() {
   });
 
   if (!token) {
-    return <div className="max-w-4xl mx-auto px-4 py-10"><p className="text-sm font-bold">Please sign in as a builder.</p><Link href="/login?role=builder" className="text-[#B94D24] underline">Sign in</Link></div>;
+    return <div className="max-w-4xl mx-auto px-4 py-10"><p className="text-sm font-bold">Please sign in as a builder.</p><Link href="/auth?role=builder&mode=login&next=%2Fportal%2Fbuilder%2Ffavourites" className="text-[#B94D24] underline">Sign in</Link></div>;
   }
 
   return (
