@@ -170,6 +170,14 @@ function json(data: any, status = 200) {
 async function requireUser(req: NextRequest): Promise<SessionUser> {
   const user = await getAuthUser(req);
   if (!user) fail(401, "Could not validate credentials");
+  // The normal builder registration creates a buyer. Existing read-only team
+  // viewers may inspect their own organisation, but must not mutate procurement,
+  // financial records, supplier verification, projects, or integration settings.
+  // Keep this guard at the authenticated business API boundary so new mutation
+  // routes cannot accidentally grant viewer write access via isBuilder().
+  if (user.role === "viewer" && !["GET", "HEAD", "OPTIONS"].includes(req.method.toUpperCase())) {
+    fail(403, "This builder account is read-only and cannot change business records.");
+  }
   return user;
 }
 

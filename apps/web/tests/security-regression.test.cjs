@@ -4065,8 +4065,46 @@ describe("Next.js signing secrets & security regression suite", () => {
     );
   });
 
+  it("read-only viewer can read own organisation but cannot change business records", async () => {
+    activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
+    activeMockDb.state.users.push({ id: "usr_viewer", org_id: "org_builder", email: "viewer@test.invalid", full_name: "Read-only staff", role: "viewer", is_active: true });
+    const token = serverAuth.signToken({ sub: "usr_viewer", role: "viewer", org_id: "org_builder" });
+    const rfq = await callRoute("GET", "/api/v1/procurement/rfqs/rfq_1", { token });
+    assert.equal(rfq.status, 200, JSON.stringify(rfq.body));
+    const before = JSON.stringify(activeMockDb.state);
+    const writes = [
+      ["POST", "/api/v1/projects"],
+      ["PATCH", "/api/v1/projects/prj_1"],
+      ["POST", "/api/v1/builders/me"],
+      ["PATCH", "/api/v1/builders/me"],
+      ["POST", "/api/v1/procurement/requirements"],
+      ["POST", "/api/v1/procurement/rfqs"],
+      ["POST", "/api/v1/procurement/rfqs/rfq_1/invite-links"],
+      ["POST", "/api/v1/procurement/rfqs/rfq_1/share-link"],
+      ["POST", "/api/v1/procurement/rfqs/rfq_1/cancel"],
+      ["POST", "/api/v1/procurement/quotes/qte_1/award"],
+      ["POST", "/api/v1/procurement/quotes/qte_1/reject"],
+      ["POST", "/api/v1/builder/favourites"],
+      ["DELETE", "/api/v1/builder/favourites/vnd_a"],
+      ["POST", "/api/v1/integrations/api-keys"],
+      ["PATCH", "/api/v1/integrations/config"],
+      ["PUT", "/api/v1/integrations/webhook"],
+      ["POST", "/api/v1/integrations/webhooks/dispatch-due"],
+      ["POST", "/api/v1/procurement/purchase-orders/po_1/grns/grn_1/exception"],
+      ["PATCH", "/api/v1/procurement/purchase-orders/po_1/status"],
+    ];
+    for (const [method, route] of writes) {
+      const result = await callRoute(method, route, { token, body: {} });
+      assert.equal(result.status, 403, method + " " + route);
+      assert.match(result.body.detail, /read-only/);
+    }
+    assert.equal(JSON.stringify(activeMockDb.state), before, "Viewer did not mutate records or audit history");
+  });
+
   it("Batch 6: enforces PO visibility, monotonic status transitions, partial GRN, over-receipt rejection, invoices & payments", async () => {
     activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
+    activeMockDb.state.users.push({ id: "usr_viewer", org_id: "org_builder", role: "viewer", email: "viewer@test.invalid", full_name: "Read-only staff", is_active: true });
+    const viewerTok = serverAuth.signToken({ sub: "usr_viewer", role: "viewer", org_id: "org_builder" });
     const buyerTok = serverAuth.signToken({ sub: "usr_buyer", role: "buyer", org_id: "org_builder" });
     const approverTok = serverAuth.signToken({ sub: "usr_approver", role: "approver", org_id: "org_builder" });
     const vaTok = serverAuth.signToken({ sub: "usr_va", role: "vendor_admin", org_id: "org_va" });
@@ -4085,6 +4123,7 @@ describe("Next.js signing secrets & security regression suite", () => {
     assert.equal((await callRoute("GET", `/api/v1/procurement/purchase-orders/${poId}`, { token: vbTok })).status, 403);
     const det = await callRoute("GET", `/api/v1/procurement/purchase-orders/${poId}`, { token: vaTok });
     const poiId = det.body.items[0].id;
+    assert.equal((await callRoute("GET", `/api/v1/procurement/purchase-orders/${poId}`, { token: viewerTok })).status, 200);
 
     // Vendor acknowledges & sets schedule
     const ack = await callRoute("POST", `/api/v1/procurement/purchase-orders/${poId}/acknowledge`, {
@@ -4093,6 +4132,15 @@ describe("Next.js signing secrets & security regression suite", () => {
     });
     assert.equal(ack.status, 200);
     assert.equal(ack.body.po_status, "acknowledged");
+
+    const beforeViewerGrn = JSON.stringify(activeMockDb.state);
+    const deniedGrn = await callRoute("POST", `/api/v1/procurement/purchase-orders/${poId}/grn`, {
+      token: viewerTok,
+      body: { items: [{ purchase_order_item_id: poiId, received_qty: 60, accepted_qty: 60 }] },
+    });
+    assert.equal(deniedGrn.status, 403);
+    assert.match(deniedGrn.body.detail, /read-only/);
+    assert.equal(JSON.stringify(activeMockDb.state), beforeViewerGrn);
 
     // Partial GRN (60) -> part_delivered, over-receipt (50 more) -> 400, remaining GRN (40) -> delivered
     const grn1 = await callRoute("POST", `/api/v1/procurement/purchase-orders/${poId}/grn`, {
@@ -4127,6 +4175,16 @@ describe("Next.js signing secrets & security regression suite", () => {
       body: { invoice_number: "INV-JS-001", amount_paise: det.body.total_paise },
     });
     assert.equal(inv.status, 200);
+    const beforeViewerFinancial = JSON.stringify(activeMockDb.state);
+    const deniedReview = await callRoute("POST", `/api/v1/procurement/purchase-orders/${poId}/invoices/${inv.body.id}/review`, { token: viewerTok, body: { decision: "approved" } });
+    assert.equal(deniedReview.status, 403);
+    assert.match(deniedReview.body.detail, /read-only/);
+    const deniedPayment = await callRoute("POST", `/api/v1/procurement/purchase-orders/${poId}/payments`, {
+      token: viewerTok, body: { invoice_id: inv.body.id, payment_reference: "UTR-VIEWER", amount_paise: det.body.total_paise },
+    });
+    assert.equal(deniedPayment.status, 403);
+    assert.match(deniedPayment.body.detail, /read-only/);
+    assert.equal(JSON.stringify(activeMockDb.state), beforeViewerFinancial);
     assert.equal(
       (await callRoute("POST", `/api/v1/procurement/purchase-orders/${poId}/invoices/${inv.body.id}/review`, { token: buyerTok, body: { decision: "approved" } })).status,
       200
