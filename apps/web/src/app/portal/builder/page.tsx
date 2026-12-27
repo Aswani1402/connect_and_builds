@@ -201,6 +201,14 @@ export default function BuilderPortalPage() {
   useEffect(() => {
     if (!isLoggedIn || loading || prefillApplied) return;
     const params = new URLSearchParams(window.location.search);
+    const openPo = params.get("open_po");
+    if (openPo && pos.some((po) => po.id === openPo)) {
+      setPrefillApplied(true);
+      setActiveTab("pos");
+      setSelectedPoId(openPo);
+      window.history.replaceState({}, "", "/portal/builder");
+      return;
+    }
     const service = params.get("rfq_service");
     const openCart = params.get("cart") === "1";
     const materialId = params.get("material_id");
@@ -274,7 +282,7 @@ export default function BuilderPortalPage() {
     }
     setShowCreateRequirement(true);
     window.history.replaceState({}, "", "/portal/builder");
-  }, [isLoggedIn, loading, prefillApplied, projects, reqDeliveryAddress]);
+  }, [isLoggedIn, loading, prefillApplied, projects, reqDeliveryAddress, pos]);
 
   const performLogin = async (loginEmail: string, loginPass: string) => {
     setLoading(true);
@@ -883,6 +891,12 @@ export default function BuilderPortalPage() {
             >
               Procurement History
             </button>
+            <Link
+              href="/portal/builder/ledger"
+              className="px-3 py-1.5 text-xs font-black uppercase border-2 border-[#2C2624] bg-white text-[#2C2624] hover:bg-[#FFE1C3] transition"
+            >
+              Procurement Ledger
+            </Link>
             <Link
               href="/portal/builder/integrations"
               className="px-3 py-1.5 text-xs font-black uppercase border-2 border-[#2C2624] bg-[#FFE1C3] text-[#2C2624] hover:bg-[#2C2624] hover:text-white transition"
