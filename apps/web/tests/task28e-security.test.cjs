@@ -175,6 +175,72 @@ describe("vendor phone verification delivery safety", () => {
   });
 });
 
+describe("Meta authentication COPY_CODE provider", () => {
+  async function withMeta(run) {
+    const keys = ["WHATSAPP_PROVIDER", "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_OTP_TEMPLATE_NAME"];
+    const previous = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    const nativeFetch = globalThis.fetch;
+    process.env.WHATSAPP_PROVIDER = "meta";
+    process.env.WHATSAPP_ACCESS_TOKEN = "synthetic-provider-credential";
+    process.env.WHATSAPP_PHONE_NUMBER_ID = "123456789";
+    delete process.env.WHATSAPP_OTP_TEMPLATE_NAME;
+    try { await run(); } finally {
+      globalThis.fetch = nativeFetch;
+      for (const k of keys) {
+        if (previous[k] === undefined) delete process.env[k]; else process.env[k] = previous[k];
+      }
+    }
+  }
+  const otp = { name: "otp_verification", language: "en", meta_template_name: "legacy_otp" };
+  it("uses the approved authentication template, one body code and matching URL button code", async () => {
+    await withMeta(async () => {
+      const bodies = [];
+      globalThis.fetch = async (_url, opts) => {
+        bodies.push(JSON.parse(opts.body));
+        return new Response(JSON.stringify({ messages: [{ id: "wamid.real-test" }] }), { status: 200 });
+      };
+      const provider = wa.getWhatsAppProvider();
+      const result = await provider.sendTemplate("+919842100001", otp, ["123456", "10"]);
+      assert.equal(result.status, "sent");
+      assert.equal(result.messageId, "wamid.real-test");
+      assert.equal(bodies[0].template.name, "connect_and_build_phone_otp");
+      assert.deepEqual(bodies[0].template.components, [
+        { type: "body", parameters: [{ type: "text", text: "123456" }] },
+        { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: "123456" }] },
+      ]);
+      process.env.WHATSAPP_OTP_TEMPLATE_NAME = "custom_approved_otp";
+      await provider.sendTemplate("+919842100001", otp, ["123456", "10"]);
+      assert.equal(bodies[1].template.name, "custom_approved_otp");
+      await provider.sendTemplate("+919842100001", { name: "vendor_rfq_invite", language: "en", meta_template_name: "approved_rfq" }, ["Builder", "RFQ"]);
+      assert.equal(bodies[2].template.name, "approved_rfq");
+      assert.equal(bodies[2].template.components.length, 1, "utility template format is unchanged");
+      assert.equal((await provider.sendTemplate("+911234", otp, ["123456", "10"])).status, "failed");
+      assert.equal((await provider.sendTemplate("+919842100001", otp, ["1234", "10"])).status, "failed");
+      assert.equal(bodies.length, 3, "invalid requests never send");
+    });
+  });
+  it("does not return provider bodies or secrets and requires an accepted message ID", async () => {
+    await withMeta(async () => {
+      const provider = wa.getWhatsAppProvider();
+      globalThis.fetch = async () => new Response(JSON.stringify({ error: "synthetic-provider-credential 123456" }), { status: 401 });
+      const rejected = await provider.sendTemplate("+919842100001", otp, ["123456", "10"]);
+      assert.equal(rejected.status, "failed");
+      assert.doesNotMatch(JSON.stringify(rejected), /synthetic-provider-credential|123456/);
+      globalThis.fetch = async () => { throw new Error("synthetic-provider-credential"); };
+      assert.doesNotMatch(JSON.stringify(await provider.sendTemplate("+919842100001", otp, ["123456", "10"])), /synthetic-provider-credential/);
+      globalThis.fetch = async () => new Response("{}", { status: 200 });
+      assert.equal((await provider.sendTemplate("+919842100001", otp, ["123456", "10"])).status, "failed");
+    });
+  });
+  it("blocks generic notification sending of authentication codes, and rejects invalid Indian mobile before any DB writes", async () => {
+    let writes = 0;
+    sqlImpl = async () => { writes++; return []; };
+    await assert.rejects(wa.sendTemplateMessage({ templateName: "otp_verification", recipient: "+919842100001", parameters: ["123456"] }), /protected verification/);
+    await assert.rejects(wa.issueOtp("+91123"), /valid Indian mobile/);
+    assert.equal(writes, 0);
+  });
+});
+
 function b64url(input) {
   return Buffer.from(typeof input === "string" ? input : JSON.stringify(input)).toString("base64url");
 }

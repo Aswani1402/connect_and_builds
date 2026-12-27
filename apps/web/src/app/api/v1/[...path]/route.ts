@@ -138,6 +138,7 @@ import {
   DEFAULT_CONSENT_VERSION,
   OTPError,
   OTP_PURPOSE_PHONE_VERIFICATION,
+  OTP_PURPOSE_REGISTRATION,
   checkAndRecordWebhookReplay,
   checkOtpRateLimit,
   ensureDefaultTemplates,
@@ -9998,6 +9999,7 @@ async function notificationProviderStatus(req: NextRequest) {
   return json({
     provider: provider.name,
     mock: provider.name === "mock",
+    configured: provider.configured,
     app_secret_configured: Boolean(String(process.env.WHATSAPP_APP_SECRET || "").trim()),
     verify_token_configured: Boolean(String(process.env.WHATSAPP_VERIFY_TOKEN || "").trim()),
     consent_text_version: DEFAULT_CONSENT_VERSION,
@@ -10162,23 +10164,30 @@ async function vendorPhoneVerification(req: NextRequest, user: SessionUser, acti
 
 async function sendWhatsAppOtp(req: NextRequest, body: any) {
   if (String(body?.purpose || "").startsWith(VENDOR_PHONE_OTP_PREFIX)) fail(403, "Use the authenticated supplier verification route.");
+  const purpose = String(body?.purpose || OTP_PURPOSE_PHONE_VERIFICATION);
+  if (![OTP_PURPOSE_PHONE_VERIFICATION, OTP_PURPOSE_REGISTRATION].includes(purpose)) fail(400, "Unsupported verification purpose.");
   const phone = normalizePhone(body.phone);
-  if (!phone) fail(400, "Enter a valid mobile number.");
+  if (!/^\+91[6-9]\d{9}$/.test(phone)) fail(400, "Enter a valid Indian mobile number.");
   if (!checkOtpRateLimit(phone)) {
     fail(429, "Too many verification code requests. Try again later.");
   }
-  const payload = await issueOtp(phone, {
-    purpose: String(body.purpose || OTP_PURPOSE_PHONE_VERIFICATION),
-    requestedIp: clientIp(req),
-  });
-  return json({ status: "success", ...payload });
+  try {
+    const payload = await issueOtp(phone, { purpose, requestedIp: clientIp(req) });
+    if (payload.delivery_status === "failed") fail(503, "Could not deliver the verification code. Try again later.");
+    return json({ status: "success", ...payload });
+  } catch (error) {
+    if (error instanceof OTPError) return json({ detail: { message: error.message } }, 400);
+    throw error;
+  }
 }
 
 async function verifyWhatsAppOtp(body: any) {
   if (String(body?.purpose || "").startsWith(VENDOR_PHONE_OTP_PREFIX)) fail(403, "Use the authenticated supplier verification route.");
+  const purpose = String(body?.purpose || OTP_PURPOSE_PHONE_VERIFICATION);
+  if (![OTP_PURPOSE_PHONE_VERIFICATION, OTP_PURPOSE_REGISTRATION].includes(purpose)) fail(400, "Unsupported verification purpose.");
   try {
     const row = await verifyOtp(String(body.phone || ""), String(body.code || ""), {
-      purpose: String(body.purpose || OTP_PURPOSE_PHONE_VERIFICATION),
+      purpose,
     });
     return json({ status: "success", verified: true, phone: row.phone, purpose: row.purpose });
   } catch (error: any) {

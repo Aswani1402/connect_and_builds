@@ -1978,7 +1978,7 @@ export default function VendorPortalPage() {
 
           <div className="p-3 bg-[#FEF7EC] border-2 border-[#2C2624] text-xs font-bold text-[#2C2624]">
             Provider: <span className="font-black uppercase">{waProvider?.provider || "—"}</span>
-            {waProvider?.mock ? " (mock delivery)" : ""} • Consent version:{" "}
+            {waProvider?.mock ? (waProvider.configured === false ? " (not configured; real OTP unavailable)" : " (local test only)") : ""} • Consent version:{" "}
             {waProvider?.consent_text_version || "—"}
           </div>
 

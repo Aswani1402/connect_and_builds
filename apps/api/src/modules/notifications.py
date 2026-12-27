@@ -19,6 +19,7 @@ from apps.api.src.core.whatsapp import (
     ConsentError,
     OTPError,
     OTP_PURPOSE_PHONE_VERIFICATION,
+    OTP_PURPOSE_REGISTRATION,
     WhatsAppError,
     check_and_record_webhook_replay,
     check_otp_rate_limit,
@@ -316,6 +317,9 @@ def send_whatsapp_otp(
     """
     if (req.purpose or "").startswith("vendor_verify:"):
         raise HTTPException(status_code=403, detail="Use the authenticated supplier verification route.")
+    purpose = req.purpose or OTP_PURPOSE_PHONE_VERIFICATION
+    if purpose not in {OTP_PURPOSE_PHONE_VERIFICATION, OTP_PURPOSE_REGISTRATION}:
+        raise HTTPException(status_code=400, detail="Unsupported verification purpose.")
     phone = normalize_phone(req.phone)
     if not phone:
         raise HTTPException(status_code=400, detail="Enter a valid mobile number.")
@@ -325,13 +329,15 @@ def send_whatsapp_otp(
         payload = issue_otp(
             db,
             phone,
-            purpose=req.purpose or OTP_PURPOSE_PHONE_VERIFICATION,
+            purpose=purpose,
             requested_ip=_client_ip(request),
         )
     except OTPError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except WhatsAppError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    if payload.get("delivery_status") == "failed":
+        raise HTTPException(status_code=503, detail="Could not deliver the verification code. Try again later.")
     return {"status": "success", **payload}
 
 
@@ -342,12 +348,15 @@ def verify_whatsapp_otp(
 ):
     if (req.purpose or "").startswith("vendor_verify:"):
         raise HTTPException(status_code=403, detail="Use the authenticated supplier verification route.")
+    purpose = req.purpose or OTP_PURPOSE_PHONE_VERIFICATION
+    if purpose not in {OTP_PURPOSE_PHONE_VERIFICATION, OTP_PURPOSE_REGISTRATION}:
+        raise HTTPException(status_code=400, detail="Unsupported verification purpose.")
     try:
         row = verify_otp(
             db,
             req.phone,
             req.code,
-            purpose=req.purpose or OTP_PURPOSE_PHONE_VERIFICATION,
+            purpose=purpose,
         )
     except OTPError as exc:
         detail: Dict[str, Any] = {"message": str(exc)}

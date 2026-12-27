@@ -20,6 +20,8 @@ import { newId, num, sql, sqlOne } from "@/lib/neon";
 export const DEFAULT_LANGUAGE = "en";
 export const DEFAULT_CONSENT_VERSION = "2026-12";
 export const OTP_PURPOSE_PHONE_VERIFICATION = "phone_verification";
+export const OTP_PURPOSE_REGISTRATION = "registration";
+export const DEFAULT_META_OTP_TEMPLATE = "connect_and_build_phone_otp";
 export const OTP_TTL_MINUTES = 10;
 export const OTP_MAX_ATTEMPTS = 5;
 export const OTP_RATE_WINDOW_SECONDS = 900;
@@ -56,7 +58,7 @@ export const DEFAULT_TEMPLATES: TemplateSpec[] = [
     body_template:
       "Your Connect and Build verification code is {{code}}. It expires in {{minutes}} minutes. Do not share this code.",
     variables_json: '["code", "minutes"]',
-    meta_template_name: "nanjil_otp_verification",
+    meta_template_name: DEFAULT_META_OTP_TEMPLATE,
   },
   {
     name: "vendor_rfq_invite",
@@ -183,17 +185,21 @@ export interface WhatsAppProvider {
 
 class MockWhatsAppProvider implements WhatsAppProvider {
   name = "mock" as const;
-  configured = true;
+  configured = !isProductionRuntime();
   async sendTemplate(
     to: string,
     template: { name: string; language: string; meta_template_name?: string | null },
     parameters: string[]
   ): Promise<ProviderResult> {
+    if (isProductionRuntime()) return {
+      provider: "mock", status: "failed", messageId: null, raw: {},
+      error: "WhatsApp provider is not configured.",
+    };
     return {
       provider: "mock",
       status: "mock_sent",
       messageId: `wamid.mock.${crypto.randomBytes(10).toString("hex")}`,
-      raw: { mock: true, to, template: template.name, parameters },
+      raw: { mock: true, template: template.name },
       error: null,
     };
   }
@@ -214,8 +220,18 @@ class MetaWhatsAppProvider implements WhatsAppProvider {
     parameters: string[],
     metaTemplateName?: string | null
   ): Promise<ProviderResult> {
-    const templateName =
-      metaTemplateName || template.meta_template_name || template.name;
+    const authentication = template.name === "otp_verification";
+    // Existing seeded template rows may retain their old name. Always use the approved
+    // AUTHENTICATION COPY_CODE template configured for this deployment.
+    const templateName = authentication
+      ? String(process.env.WHATSAPP_OTP_TEMPLATE_NAME || DEFAULT_META_OTP_TEMPLATE).trim()
+      : metaTemplateName || template.meta_template_name || template.name;
+    const code = String(parameters[0] || "");
+    if (authentication && (!/^\+91[6-9]\d{9}$/.test(to) || !/^\d{6}$/.test(code) ||
+        !/^[a-z0-9_]+$/.test(templateName))) {
+      return { provider: "meta", status: "failed", messageId: null, raw: {},
+        error: "Invalid WhatsApp authentication template or verification request." };
+    }
     const payload: Record<string, any> = {
       messaging_product: "whatsapp",
       to: to.replace(/^\+/, ""),
@@ -225,7 +241,14 @@ class MetaWhatsAppProvider implements WhatsAppProvider {
         language: { code: template.language || DEFAULT_LANGUAGE },
       },
     };
-    if (parameters.length > 0) {
+    if (authentication) {
+      // Meta COPY_CODE receives the same code in the body and URL button.
+      // Expiration is configured on the approved template, not a body variable.
+      payload.template.components = [
+        { type: "body", parameters: [{ type: "text", text: code }] },
+        { type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: code }] },
+      ];
+    } else if (parameters.length > 0) {
       payload.template.components = [
         {
           type: "body",
@@ -248,31 +271,30 @@ class MetaWhatsAppProvider implements WhatsAppProvider {
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
-      const text = await res.text();
       let raw: any = {};
-      try {
-        raw = text ? JSON.parse(text) : {};
-      } catch {
-        raw = { body: text };
-      }
+      try { raw = await res.json(); } catch { /* never expose provider response text */ }
       if (!res.ok) {
         return {
           provider: "meta",
           status: "failed",
           messageId: null,
-          raw: { http_status: res.status, body: text.slice(0, 1000) },
+          raw: { http_status: res.status },
           error: `Meta Graph HTTP ${res.status}`,
         };
       }
       const messageId = Array.isArray(raw?.messages) && raw.messages[0]?.id ? raw.messages[0].id : null;
-      return { provider: "meta", status: "sent", messageId, raw, error: null };
-    } catch (err: any) {
+      if (typeof messageId !== "string" || !messageId.trim() || messageId.startsWith("wamid.mock.")) {
+        return { provider: "meta", status: "failed", messageId: null, raw: { http_status: res.status },
+          error: "Meta did not acknowledge the message." };
+      }
+      return { provider: "meta", status: "sent", messageId, raw: { http_status: res.status }, error: null };
+    } catch {
       return {
         provider: "meta",
         status: "failed",
         messageId: null,
         raw: {},
-        error: `${err?.name || "Error"}: ${err?.message || err}`,
+        error: "Could not reach WhatsApp provider.",
       };
     } finally {
       clearTimeout(timer);
@@ -509,7 +531,7 @@ export async function issueOtp(
   opts: { purpose?: string; requestedIp?: string | null; ttlMinutes?: number; maxAttempts?: number } = {}
 ): Promise<Record<string, any>> {
   const normalized = normalizePhone(phone);
-  if (!normalized) throw new OTPError("Enter a valid mobile number.");
+  if (!/^\+91[6-9]\d{9}$/.test(normalized)) throw new OTPError("Enter a valid Indian mobile number.");
   const purpose = opts.purpose || OTP_PURPOSE_PHONE_VERIFICATION;
   const ttlMinutes = Math.max(1, opts.ttlMinutes || OTP_TTL_MINUTES);
   const maxAttempts = opts.maxAttempts || OTP_MAX_ATTEMPTS;
@@ -560,7 +582,9 @@ export async function issueOtp(
 
   await sql(
     `update whatsapp_otps
-        set provider_message_id = $2, delivery_status = $3, updated_at = now()
+        set provider_message_id = $2, delivery_status = $3::text,
+            consumed_at = case when $3::text = 'failed' then coalesce(consumed_at, now()) else consumed_at end,
+            updated_at = now()
       where id = $1`,
     [otpId, result.messageId, result.status]
   );
@@ -611,8 +635,8 @@ export async function verifyOtp(
   const normalized = normalizePhone(phone);
   const candidate = String(code || "").trim();
   const purpose = opts.purpose || OTP_PURPOSE_PHONE_VERIFICATION;
-  if (!normalized || !candidate) {
-    throw new OTPError("Enter the 6-digit verification code.");
+  if (!/^\+91[6-9]\d{9}$/.test(normalized) || !/^\d{6}$/.test(candidate)) {
+    throw new OTPError("Enter the 6-digit verification code and a valid Indian mobile number.");
   }
   const row = await sqlOne<any>(
     `select * from whatsapp_otps
@@ -677,6 +701,7 @@ export async function sendTemplateMessage(opts: {
   requireConsent?: boolean;
   purpose?: string | null;
 }): Promise<Record<string, any>> {
+  if (opts.templateName === "otp_verification") throw new WhatsAppError("Use the protected verification code workflow.");
   const normalized = normalizePhone(opts.recipient);
   if (!normalized) throw new WhatsAppError("A valid recipient phone number is required.");
   await ensureDefaultTemplates();

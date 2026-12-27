@@ -43,6 +43,7 @@ DEFAULT_LANGUAGE = "en"
 DEFAULT_CONSENT_VERSION = "2026-12"
 OTP_PURPOSE_PHONE_VERIFICATION = "phone_verification"
 OTP_PURPOSE_REGISTRATION = "registration"
+DEFAULT_META_OTP_TEMPLATE = "connect_and_build_phone_otp"
 OTP_TTL_MINUTES = 10
 OTP_MAX_ATTEMPTS = 5
 OTP_RATE_WINDOW_SECONDS = 900
@@ -57,7 +58,7 @@ def _is_production_env() -> bool:
         or os.getenv("VERCEL_TARGET_ENV")
         or ""
     ).strip().lower()
-    return raw in {"production", "prod"}
+    return bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV") or os.getenv("VERCEL_TARGET_ENV")) or raw in {"production", "prod", "preview"}
 
 # Templates are seeded lazily so the schema stays usable in tests that never
 # touch notifications. ``meta_template_name`` is what must be approved in Meta
@@ -69,7 +70,7 @@ DEFAULT_TEMPLATES: List[Dict[str, Any]] = [
         "category": "authentication",
         "body_template": "Your Connect and Build verification code is {{code}}. It expires in {{minutes}} minutes. Do not share this code.",
         "variables_json": '["code", "minutes"]',
-        "meta_template_name": "nanjil_otp_verification",
+        "meta_template_name": DEFAULT_META_OTP_TEMPLATE,
     },
     {
         "name": "vendor_rfq_invite",
@@ -204,15 +205,15 @@ class MockWhatsAppProvider(WhatsAppProvider):
         *,
         meta_template_name: Optional[str] = None,
     ) -> ProviderResult:
+        if _is_production_env():
+            return ProviderResult(provider="mock", status="failed", error="WhatsApp provider is not configured.")
         return ProviderResult(
             provider="mock",
             status="mock_sent",
             message_id=f"wamid.mock.{secrets.token_hex(10)}",
             raw={
                 "mock": True,
-                "to": to,
                 "template": template.name,
-                "parameters": list(parameters),
             },
         )
 
@@ -236,9 +237,18 @@ class MetaWhatsAppProvider(WhatsAppProvider):
         *,
         meta_template_name: Optional[str] = None,
     ) -> ProviderResult:
-        template_name = meta_template_name or template.meta_template_name or template.name
+        authentication = template.name == "otp_verification"
+        template_name = (os.getenv("WHATSAPP_OTP_TEMPLATE_NAME") or DEFAULT_META_OTP_TEMPLATE).strip() if authentication else (meta_template_name or template.meta_template_name or template.name)
+        code = str(parameters[0]) if parameters else ""
         components: List[Dict[str, Any]] = []
-        if parameters:
+        if authentication:
+            if not re.fullmatch(r"\+91[6-9][0-9]{9}", to) or not re.fullmatch(r"[0-9]{6}", code) or not re.fullmatch(r"[a-z0-9_]+", template_name):
+                return ProviderResult(provider="meta", status="failed", error="Invalid WhatsApp authentication template or verification request.")
+            components = [
+                {"type": "body", "parameters": [{"type": "text", "text": code}]},
+                {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": code}]},
+            ]
+        elif parameters:
             components.append(
                 {
                     "type": "body",
@@ -282,26 +292,22 @@ class MetaWhatsAppProvider(WhatsAppProvider):
                 messages = raw.get("messages") if isinstance(raw, dict) else None
                 if isinstance(messages, list) and messages:
                     message_id = messages[0].get("id")
-                return ProviderResult(
-                    provider="meta",
-                    status="sent",
-                    message_id=message_id,
-                    raw=raw if isinstance(raw, dict) else {"body": raw_body},
-                )
+                if not isinstance(message_id, str) or not message_id.strip() or message_id.startswith("wamid.mock."):
+                    return ProviderResult(provider="meta", status="failed", error="Meta did not acknowledge the message.")
+                return ProviderResult(provider="meta", status="sent", message_id=message_id)
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")[:1000]
             return ProviderResult(
                 provider="meta",
                 status="failed",
-                raw={"http_status": exc.code, "body": detail},
+                raw={"http_status": exc.code},
                 error=f"Meta Graph HTTP {exc.code}",
             )
-        except Exception as exc:  # pragma: no cover - network dependent
+        except Exception:  # network dependent
             return ProviderResult(
                 provider="meta",
                 status="failed",
                 raw={},
-                error=f"{type(exc).__name__}: {exc}",
+                error="Could not reach WhatsApp provider.",
             )
 
 
@@ -538,8 +544,10 @@ def issue_otp(
     max_attempts: int = OTP_MAX_ATTEMPTS,
 ) -> Dict[str, Any]:
     normalized = normalize_phone(phone)
-    if not normalized:
-        raise OTPError("Enter a valid mobile number.")
+    if not re.fullmatch(r"\+91[6-9][0-9]{9}", normalized):
+        raise OTPError("Enter a valid Indian mobile number.")
+    if _is_production_env() and get_whatsapp_provider().name == "mock":
+        raise OTPError("Verification service is not configured.")
     ensure_default_templates(db)
     now = _now()
     recent = (
@@ -565,8 +573,6 @@ def issue_otp(
             latest_created = latest_created.replace(tzinfo=timezone.utc)
         if (now - latest_created).total_seconds() < OTP_RESEND_COOLDOWN_SECONDS:
             raise OTPError("Please wait before requesting another verification code.")
-    if _is_production_env() and get_whatsapp_provider().name == "mock":
-        raise OTPError("Verification service is not configured.")
     for row in (
         db.query(WhatsAppOTP)
         .filter(
@@ -602,6 +608,8 @@ def issue_otp(
     )
     otp.provider_message_id = result.message_id
     otp.delivery_status = result.status
+    if result.status == "failed":
+        otp.consumed_at = now
     db.add(
         WhatsAppMessage(
             template_name=template.name,
@@ -653,8 +661,8 @@ def verify_otp(
 ) -> WhatsAppOTP:
     normalized = normalize_phone(phone)
     candidate = (code or "").strip()
-    if not normalized or not candidate:
-        raise OTPError("Enter the 6-digit verification code.")
+    if not re.fullmatch(r"\+91[6-9][0-9]{9}", normalized) or not re.fullmatch(r"[0-9]{6}", candidate):
+        raise OTPError("Enter the 6-digit verification code and a valid Indian mobile number.")
     row = (
         db.query(WhatsAppOTP)
         .filter(
@@ -667,6 +675,8 @@ def verify_otp(
     )
     if row is None:
         raise OTPError("No active verification code. Please request a new one.")
+    if not row.provider_message_id or row.delivery_status not in {"sent", "delivered", "read", "mock_sent"} or (_is_production_env() and row.provider_message_id.startswith("wamid.mock.")):
+        raise OTPError("Verification code was not delivered. Please request a new one.")
     now = _now()
     expires_at = row.expires_at
     if expires_at.tzinfo is None:
@@ -702,6 +712,8 @@ def send_template_message(
     require_consent: bool = True,
     purpose: Optional[str] = None,
 ) -> Dict[str, Any]:
+    if template_name == "otp_verification":
+        raise WhatsAppError("Use the protected verification code workflow.")
     normalized = normalize_phone(recipient)
     if not normalized:
         raise WhatsAppError("A valid recipient phone number is required.")
