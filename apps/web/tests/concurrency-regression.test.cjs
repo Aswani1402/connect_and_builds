@@ -182,6 +182,15 @@ function createConcurrentMockDb({
 
   async function sql(rawQuery, params = []) {
     const q = rawQuery.replace(/\s+/g, " ").trim().toLowerCase();
+    // These fixtures exercise existing quote submission/award concurrency,
+    // not the separately tested pre-PO approval queue. Its table is empty.
+    if (q.startsWith("select a.quote_id, a.org_id, a.requested_by, a.quote_revision") &&
+        q.includes("from quote_approval_requests a") &&
+        q.includes("where a.org_id = $1 and ($3::text is null or r.id = $3)")) {
+      assert.ok(state.organizations.some((o) => o.id === params[0]));
+      assert.ok(state.users.some((u) => u.id === params[1] && u.org_id === params[0]));
+      return [];
+    }
 
     if (q.includes("information_schema.columns") && q.includes("rfq_vendor_invitations")) {
       return [{ c: state.lifecycleColumnsPresent ? 2 : 0 }];
