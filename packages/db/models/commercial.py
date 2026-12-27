@@ -189,6 +189,33 @@ class PurchaseOrder(Base, TimestampMixin):
         Index("uq_purchase_orders_quote_id", "quote_id", unique=True),
     )
 
+class QuoteApprovalRequest(Base):
+    __tablename__ = "quote_approval_requests"
+
+    quote_id = Column(String(32), ForeignKey("quotes.id"), primary_key=True)
+    org_id = Column(String(32), ForeignKey("organizations.id"), nullable=False)
+    requested_by = Column(String(32), ForeignKey("users.id"), nullable=False)
+    quote_revision = Column(Integer, nullable=False)
+    total_paise = Column(BigInteger, nullable=False)
+    reason = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
+
+    __table_args__ = (
+        Index("ix_quote_approval_requests_org", "org_id"),
+        sa.CheckConstraint("quote_revision > 0", name="ck_quote_approval_revision"),
+        sa.CheckConstraint("total_paise >= 0", name="ck_quote_approval_total"),
+    )
+
+
+class QuoteApprovalDecision(Base):
+    __tablename__ = "quote_approval_decisions"
+
+    quote_id = Column(String(32), ForeignKey("quote_approval_requests.quote_id", ondelete="CASCADE"), primary_key=True)
+    approver_user_id = Column(String(32), ForeignKey("users.id"), primary_key=True)
+    reason = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=sa.func.now())
+
+
 class PurchaseOrderApproval(Base, TimestampMixin):
     __tablename__ = "purchase_order_approvals"
 

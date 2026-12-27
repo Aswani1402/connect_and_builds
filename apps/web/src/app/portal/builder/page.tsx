@@ -871,6 +871,12 @@ export default function BuilderPortalPage() {
             >
               RFQs ({rfqs.length})
             </button>
+            <Link
+              href="/portal/builder/approvals"
+              className="px-3 py-1.5 text-xs font-black uppercase border-2 border-[#2C2624] bg-white text-[#2C2624] hover:bg-[#B94D24] transition"
+            >
+              Approvals
+            </Link>
             <button
               onClick={() => setActiveTab("pos")}
               className={`px-3 py-1.5 text-xs font-black uppercase border-2 border-[#2C2624] transition ${
@@ -1088,8 +1094,8 @@ export default function BuilderPortalPage() {
                 </div>
 
                 {/* 6. Approvals Pending */}
-                <div
-                  onClick={() => setActiveTab("rfqs")}
+                <Link
+                  href="/portal/builder/approvals"
                   className="bg-white border-3 border-[#2C2624] p-4 shadow-[4px_4px_0px_#2C2624] cursor-pointer hover:-translate-y-1 hover:shadow-[4px_4px_0px_#2C2624] transition-all"
                 >
                   <span className="text-[10px] font-black uppercase text-[#2C2624]/70 tracking-wider">
@@ -1101,7 +1107,7 @@ export default function BuilderPortalPage() {
                   <span className="text-[10px] font-bold uppercase underline text-[#B94D24] mt-2 block">
                     Authorize Awards &rarr;
                   </span>
-                </div>
+                </Link>
 
                 {/* 7. Supplier POs Issued */}
                 <div

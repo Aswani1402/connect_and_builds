@@ -146,6 +146,8 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     purchase_orders: [],
     purchase_order_items: [],
     purchase_order_approvals: [],
+    quote_approval_requests: [],
+    quote_approval_decisions: [],
     purchase_order_revisions: [],
     purchase_order_events: [],
     purchase_order_deliveries: [],
@@ -581,8 +583,82 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     }
   };
 
+  const quoteApprovalTier = (orgId, total) => {
+    const org = state.organizations.find((o) => o.id === orgId);
+    const limit = org?.auto_approve_under_paise || 5000000;
+    const second = Math.max(limit, org?.second_approval_above_paise || 50000000);
+    return total <= limit ? 0 : total <= second ? 1 : 2;
+  };
+  const quoteApprovalEligible = (orgId, id) => {
+    const quote = state.quotes.find((q) => q.id === id);
+    const rfq = state.rfqs.find((r) => r.id === quote?.rfq_id && r.org_id === orgId);
+    const req = state.requirements.find((r) => r.id === rfq?.requirement_id);
+    return Boolean(rfq && req && ["open","issued","active","submitted"].includes(rfq.status)
+      && !["awarded","cancelled","rejected","withdrawn","draft"].includes(quote.status)
+      && !["closed","awarded","cancelled","draft"].includes(req.status)
+      && (!quote.valid_until || quote.valid_until >= new Date().toISOString().slice(0,10))
+      && !state.quotes.some((q) => q.rfq_id === rfq.id && q.vendor_id === quote.vendor_id &&
+        q.id !== quote.id && q.status !== "draft" && (q.revision_number || 1) > (quote.revision_number || 1))
+      && !state.purchase_orders.some((p) => p.quote_id === quote.id || (p.rfq_id === rfq.id && p.status !== "cancelled")));
+  };
+  const quoteApprovalReady = (orgId, id, required) => {
+    const request = state.quote_approval_requests.find((a) => a.org_id === orgId && a.quote_id === id);
+    const quote = state.quotes.find((q) => q.id === id);
+    return Boolean(request && quote && request.quote_revision === (quote.revision_number || 1)
+      && request.total_paise === quote.total_paise && quoteApprovalEligible(orgId,id)
+      && quoteApprovalTier(orgId,quote.total_paise) === required
+      && state.quote_approval_decisions.filter((d) => d.quote_id === id).length >= required);
+  };
+
   async function sql(rawQuery, params = []) {
     const q = rawQuery.replace(/\s+/g, " ").trim().toLowerCase();
+    if (q.startsWith("select quote_id from quote_approval_requests where quote_id = $1 and org_id = $2")) {
+      return state.quote_approval_requests.filter(a => a.quote_id === params[0] && a.org_id === params[1]);
+    }
+    if (q.startsWith("select cb_quote_preapproval_ready(")) {
+      return [{ ready: quoteApprovalReady(params[0], params[1], params[2]) }];
+    }
+    if (q.startsWith("select cb_quote_approval_action(")) {
+      const [orgId,userId,id,action,reason] = params;
+      const user = state.users.find(u => u.id === userId && u.org_id === orgId);
+      const quote = state.quotes.find(q => q.id === id);
+      if (!user || !(action === "approve" ? user.role === "approver" : ["buyer","builder"].includes(user.role))) return [{outcome:"forbidden"}];
+      if (!quote || !state.rfqs.some(r => r.id === quote.rfq_id && r.org_id === orgId)) return [{outcome:"not_found"}];
+      if (!quoteApprovalEligible(orgId,id)) return [{outcome:"stale"}];
+      const required = quoteApprovalTier(orgId,quote.total_paise);
+      if (!required) return [{outcome:"not_required"}];
+      const request = state.quote_approval_requests.find(a => a.quote_id === id);
+      if (action === "request") {
+        if (request) return [{outcome:"existing"}];
+        state.quote_approval_requests.push({quote_id:id,org_id:orgId,requested_by:userId,quote_revision:quote.revision_number || 1,total_paise:quote.total_paise,reason,created_at:nextIso()});
+        return [{outcome:"requested"}];
+      }
+      if (!request) return [{outcome:"no_request"}];
+      const decisions = state.quote_approval_decisions.filter(d => d.quote_id === id);
+      if (decisions.some(d => d.approver_user_id === userId)) return [{outcome:"existing"}];
+      if (decisions.length >= required) return [{outcome:"approval_complete"}];
+      state.quote_approval_decisions.push({quote_id:id,approver_user_id:userId,reason,created_at:nextIso()});
+      return [{outcome:"approved"}];
+    }
+    if (q.startsWith("select a.quote_id, a.org_id, a.requested_by, a.quote_revision")) {
+      const [orgId,userId,rfqId] = params;
+      return state.quote_approval_requests.filter(a => a.org_id === orgId).map(a => {
+        const quote = state.quotes.find(q => q.id === a.quote_id);
+        const rfq = state.rfqs.find(r => r.id === quote?.rfq_id);
+        const po = state.purchase_orders.find(p => p.quote_id === a.quote_id);
+        const decisions = state.quote_approval_decisions.filter(d => d.quote_id === a.quote_id);
+        const required = quoteApprovalTier(orgId,quote.total_paise);
+        return {
+          ...a,rfq_id:rfq.id,rfq_number:rfq.rfq_number,quote_number:quote.quote_number,
+          vendor_name:state.vendors.find(v=>v.id===quote.vendor_id)?.name,
+          requester_name:state.users.find(u=>u.id===a.requested_by)?.full_name,
+          po_id:po?.id,po_number:po?.po_number,required_approvals:required,
+          approvals_recorded:decisions.length,approved_by_me:decisions.some(d=>d.approver_user_id===userId),
+          approval_status:po?"issued":!quoteApprovalEligible(orgId,quote.id)?"stale":quoteApprovalReady(orgId,quote.id,required)?"ready":"pending",
+        };
+      }).filter(a => !rfqId || a.rfq_id === rfqId);
+    }
+
     if (q.includes("from rfqs r left join requirements req") && q.includes("left join organizations o") && (q.startsWith("select count(*)::int c") || q.startsWith("select r.id, r.rfq_number, coalesce(r.title"))) {
       let rows = state.rfqs.map((r) => {
         const req = state.requirements.find((x) => x.id === r.requirement_id);
@@ -1400,7 +1476,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         !["awarded", "rejected", "cancelled", "withdrawn"].includes(String(qRow.status).toLowerCase()) &&
         !["awarded", "closed", "cancelled", "draft"].includes(String(reqRow.status).toLowerCase()) &&
         quotePoCount === 0 &&
-        rfqPoCount === 0;
+        rfqPoCount === 0 &&
+        (!q.includes("cb_quote_preapproval_ready") || quoteApprovalReady(rfqRow.org_id,qRow.id,quoteApprovalTier(rfqRow.org_id,qRow.total_paise))) &&
+        (!q.includes("cb_quote_legacy_award_allowed") || quoteApprovalTier(rfqRow.org_id,qRow.total_paise) === 0 || !state.quote_approval_requests.some(a => a.quote_id === qRow.id));
       if (!eligible) {
         return [{
           rfq_id: rfqRow.id, rfq_org_id: rfqRow.org_id, rfq_status: rfqRow.status,
@@ -1456,6 +1534,13 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       qRow.status = "awarded";
       reqRow.status = "awarded";
       state.purchase_orders.push(poRow);
+      if (q.includes("ins_po_approvals as")) {
+        poRow.approval_status = "approved";
+        poRow.required_approvals = quoteApprovalTier(rfqRow.org_id,qRow.total_paise);
+        state.quote_approval_decisions.filter(d => d.quote_id === qRow.id).forEach((d,index) => {
+          state.purchase_order_approvals.push({id:`poa_${index}`,purchase_order_id:poRow.id,approver_user_id:d.approver_user_id,decision:"approved",approval_level:index+1,created_at:d.created_at,reason:d.reason});
+        });
+      }
       const qLines = state.quote_line_items.filter((li) => li.quote_id === qRow.id);
       for (const li of qLines) {
         state.purchase_order_items.push({
@@ -4325,6 +4410,48 @@ describe("Next.js signing secrets & security regression suite", () => {
     });
     assert.equal(revisions.status, 200);
     assert.equal(revisions.body.revisions.length, 2);
+  });
+
+  it("Stage 5: buyer requests a revision, distinct approvers authorize it, then PO issues", async () => {
+    activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
+    const state = activeMockDb.state;
+    state.users.push({id:"usr_approver2",org_id:"org_builder",email:"second@test.in",full_name:"Second Approver",role:"approver",is_active:true});
+    state.organizations.push({id:"org_other",name:"Other Builder",org_type:"builder",is_active:true});
+    state.users.push({id:"usr_other_approver",org_id:"org_other",email:"other@test.in",full_name:"Other Approver",role:"approver",is_active:true});
+    const token = name => serverAuth.signToken({sub:name});
+    const buyer = token("usr_buyer"), approver1 = token("usr_approver"), approver2 = token("usr_approver2");
+    const seed = (id,rev,rfq,amount,status="submitted") => {
+      state.quotes.push({id,rfq_id:rfq,vendor_id:"vnd_a",quote_number:`QTE-${id}`,status,revision_number:rev,subtotal_paise:amount,tax_paise:0,delivery_paise:0,total_paise:amount,created_at:`2026-12-01T10:00:0${rev}Z`});
+      state.quote_line_items.push({id:`qli_${id}`,quote_id:id,requirement_line_item_id:"rli_1",material_name:"OPC 53 Cement",quantity:100,unit:"Bags",unit_price_paise:Math.floor(amount/100),tax_rate_bps:0,tax_paise:0,total_paise:amount});
+    };
+    seed("qte_approval",1,"rfq_1",50000100);
+    seed("qte_stale",1,"rfq_2",6000000);
+    const action = (id,path,tok) => callRoute("POST",`/api/v1/procurement/quotes/${id}/${path}`,{token:tok,body:{}});
+    assert.equal((await action("qte_approval","award",buyer)).status,403);
+    assert.equal((await action("qte_approval","approval-request",buyer)).status,200);
+    assert.equal((await action("qte_approval","approval-request",buyer)).body.outcome,"existing");
+    assert.equal(state.quote_approval_requests.length,1);
+    assert.equal(state.purchase_orders.length,0);
+    assert.equal((await action("qte_approval","approval-decisions",buyer)).status,403);
+    assert.equal((await action("qte_approval","approval-decisions",token("usr_other_approver"))).status,404);
+    assert.equal((await callRoute("GET","/api/v1/procurement/approval-requests",{token:token("usr_other_approver")})).body.approvals.length,0);
+    assert.equal((await action("qte_approval","approval-decisions",approver1)).body.approval.approvals_recorded,1);
+    assert.equal((await action("qte_approval","approval-decisions",approver1)).body.outcome,"existing");
+    assert.equal((await action("qte_approval","award",approver1)).status,409);
+    assert.equal(state.purchase_orders.length,0);
+    assert.equal((await action("qte_approval","approval-decisions",approver2)).body.approval.approval_status,"ready");
+    const issued = await action("qte_approval","award",buyer);
+    assert.equal(issued.status,200);
+    assert.equal(issued.body.approval_status,"approved");
+    assert.equal(state.purchase_orders.length,1);
+    assert.deepEqual(state.purchase_order_approvals.map(a=>a.approver_user_id),["usr_approver","usr_approver2"]);
+    assert.equal((await action("qte_stale","approval-request",buyer)).status,200);
+    assert.equal((await action("qte_stale","approval-decisions",approver1)).status,200);
+    seed("qte_newer",2,"rfq_2",6000100,"withdrawn");
+    assert.equal((await action("qte_stale","award",buyer)).status,409);
+    assert.equal(state.purchase_orders.length,1);
+    const queue = await callRoute("GET","/api/v1/procurement/approval-requests",{token:buyer});
+    assert.equal(queue.body.approvals.find(a=>a.quote_id==="qte_stale").approval_status,"stale");
   });
 
   it("Batch 13B: converts units deterministically and enforces graded vendor trust levels", async () => {

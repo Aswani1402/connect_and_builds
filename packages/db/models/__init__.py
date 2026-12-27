@@ -31,7 +31,7 @@ from packages.db.models.catalogue_workflow import (
 )
 from packages.db.models.procurement import Project, Requirement, RequirementLineItem, RFQ, RFQLineItem, RFQVendorInvitation, RFQCollectionExtension, ActiveRFQLineItemClaim, RFQDigestCheckpoint
 from packages.db.models.commercial import (
-    DocumentCounter, Quote, QuoteLineItem, PurchaseOrder, PurchaseOrderItem,
+    DocumentCounter, Quote, QuoteLineItem, QuoteApprovalRequest, QuoteApprovalDecision, PurchaseOrder, PurchaseOrderItem,
     PurchaseOrderApproval, PurchaseOrderRevision,
     GoodsReceiptNote, GoodsReceiptItem, POInvoice, POPayment,
     PurchaseOrderDelivery, PurchaseOrderDeliveryEvent, PurchaseOrderEvent,
@@ -111,6 +111,8 @@ __all__ = [
     "DocumentCounter",
     "Quote",
     "QuoteLineItem",
+    "QuoteApprovalRequest",
+    "QuoteApprovalDecision",
     "PurchaseOrder",
     "PurchaseOrderItem",
     "PurchaseOrderApproval",

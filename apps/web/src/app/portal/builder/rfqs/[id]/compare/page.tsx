@@ -143,6 +143,8 @@ export default function CompareQuotesPage() {
   const rfqId = params.id as string;
 
   const [token, setToken] = useState<string>("");
+  const [role, setRole] = useState<string>("");
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState<boolean>(false);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -200,11 +202,32 @@ export default function CompareQuotesPage() {
       }
 
       setToken(storedToken);
+      setRole(String(parsed?.role || ""));
       await loadComparison(storedToken);
     }
     init();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rfqId]);
+
+  const decisionAction = (quote: any): "issue" | "request" | "approve" | "wait" => {
+    if (role === "viewer") return "wait";
+    if (Number(quote.required_approvals || 0) === 0) return "issue";
+    const request = quote.approval_request;
+    if (request?.approval_status === "ready") return "issue";
+    if (request?.approval_status === "pending") {
+      return role === "approver" && !request.approved_by_me ? "approve" : "wait";
+    }
+    if (request) return "wait";
+    return ["buyer", "builder"].includes(role) ? "request" : "wait";
+  };
+  const decisionLabel = (quote: any) => {
+    const action = decisionAction(quote);
+    if (action === "request") return "Request Approval";
+    if (action === "approve") return "Review & Approve";
+    if (action === "issue") return "Review & Issue PO";
+    if (quote.approval_request?.approval_status === "stale") return "Review latest quotation";
+    return quote.approval_request ? "Awaiting approvals" : "Approval request needed";
+  };
 
   const performAward = async (quote: any) => {
     if (!token) {
@@ -213,16 +236,25 @@ export default function CompareQuotesPage() {
     }
     setConfirmAward(null);
     setActionError(null);
+    setActionNotice(null);
     setAwardingId(quote.quote_id);
     try {
-      await fetchApi(`/procurement/quotes/${quote.quote_id}/award`, {
+      const action = decisionAction(quote);
+      if (action === "wait") return;
+      const endpoint = action === "request" ? "approval-request" : action === "approve" ? "approval-decisions" : "award";
+      await fetchApi(`/procurement/quotes/${quote.quote_id}/${endpoint}`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ notes: "Purchase Order issued after builder review of quotation comparison" }),
+        body: JSON.stringify(action === "issue"
+          ? { notes: "Purchase Order issued after builder review of quotation comparison" }
+          : { reason: "Quotation reviewed against rates, quantities, GST, delivery and validity." }),
       });
+      setActionNotice(action === "request" ? "Approval requested. No Purchase Order has been created."
+        : action === "approve" ? "Your approval was recorded. The PO may be issued only once every required approval is received."
+        : "Purchase Order created successfully.");
       await loadComparison(token);
     } catch (err: any) {
-      setActionError(err.message || "Purchase Order could not be issued. Please try again.");
+      setActionError(err.message || "Could not complete your decision. Please try again.");
     } finally {
       setAwardingId(null);
     }
@@ -414,6 +446,9 @@ export default function CompareQuotesPage() {
         </div>
       ))}
 
+      {actionNotice && (
+        <div role="status" className="border-2 border-[#2C2624] bg-green-50 p-3 my-3 text-xs font-bold text-green-900">{actionNotice}</div>
+      )}
       {actionError && (
         <div role="alert" className="p-3 bg-[#B94D24] border-2 border-[#2C2624] text-white text-xs font-black">
           ⚠️ {actionError}
@@ -782,6 +817,7 @@ export default function CompareQuotesPage() {
                       type="button"
                       disabled={
                         awardingId === q.quote_id ||
+                        decisionAction(q) === "wait" ||
                         q.can_award === false ||
                         q.is_superseded ||
                         q.is_expired ||
@@ -796,7 +832,7 @@ export default function CompareQuotesPage() {
                       className="w-full py-2 px-3 bg-[#B94D24] text-white border-2 border-[#2C2624] text-xs font-black uppercase hover:bg-[#7D301A] transition disabled:opacity-50"
                     >
                       {awardingId === q.quote_id
-                        ? "Issuing PO..."
+                        ? "Saving..."
                         : statusOf(q) === "awarded"
                         ? "Already awarded"
                         : statusOf(q) === "rejected"
@@ -809,8 +845,16 @@ export default function CompareQuotesPage() {
                         ? "Expired quotation"
                         : q.can_award === false
                         ? "Not awardable"
-                        : "Review & Issue PO"}
+                        : decisionLabel(q)}
                     </button>
+                    {Number(q.required_approvals || 0) > 0 && (
+                      <div className="mt-2 text-[10px] font-bold">
+                        {q.approval_request
+                          ? `${q.approval_request.approvals_recorded}/${q.required_approvals} approvals · ${q.approval_request.approval_status}`
+                          : `Requires ${q.required_approvals} authorized approver(s)`}
+                        <Link href="/portal/builder/approvals" className="block underline mt-1">View approval queue →</Link>
+                      </div>
+                    )}
                     {!q.is_superseded &&
                       !q.is_expired &&
                       statusOf(q) !== "awarded" &&
@@ -867,17 +911,20 @@ export default function CompareQuotesPage() {
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Confirm Purchase Order"
+            aria-label={decisionLabel(confirmAward)}
             className="w-full max-w-md bg-white border-4 border-[#2C2624] shadow-[4px_4px_0px_#2C2624] p-6 space-y-4"
           >
-            <h2 className="text-lg font-black uppercase text-[#2C2624]">Confirm Purchase Order</h2>
+            <h2 className="text-lg font-black uppercase text-[#2C2624]">{decisionLabel(confirmAward)}</h2>
             <p className="text-xs font-bold text-[#2C2624]">
-              You are about to issue a Purchase Order to <strong>{confirmAward.vendor_name}</strong> for{" "}
+              You are about to {decisionAction(confirmAward) === "request" ? "request approval for" : decisionAction(confirmAward) === "approve" ? "approve" : "issue a Purchase Order to"} <strong>{confirmAward.vendor_name}</strong> for{" "}
               <strong>{confirmAward.total_inr}</strong> based on quotation{" "}
               <span className="font-mono">{confirmAward.quote_number}</span>.
             </p>
             <p className="text-xs font-bold text-[#2C2624]">
-              This records your supplier selection and creates the Purchase Order. Please confirm that rates, quantities, GST, delivery terms and validity have been reviewed.
+              {decisionAction(confirmAward) === "issue"
+                ? "This records your supplier selection and creates the Purchase Order."
+                : "This records the decision for this exact quotation revision, without creating a Purchase Order."}
+              {" "}Please confirm that rates, quantities, GST, delivery terms and validity have been reviewed.
             </p>
             <div className="flex flex-wrap gap-3 justify-end">
               <button
@@ -893,7 +940,7 @@ export default function CompareQuotesPage() {
                 onClick={() => performAward(confirmAward)}
                 className="px-4 py-2 bg-[#B94D24] border-2 border-[#2C2624] text-xs font-black uppercase text-white hover:bg-[#7D301A] disabled:opacity-50"
               >
-                {awardingId === confirmAward.quote_id ? "Issuing PO..." : "Confirm & Issue PO"}
+                {awardingId === confirmAward.quote_id ? "Saving..." : decisionAction(confirmAward) === "issue" ? "Confirm & Issue PO" : decisionAction(confirmAward) === "approve" ? "Confirm Approval" : "Confirm Request"}
               </button>
             </div>
           </div>

@@ -1,0 +1,120 @@
+// Opt-in real PostgreSQL regression through production Next API dispatch.
+// Run only on a freshly migrated, disposable loopback database whose name begins cbtest_stage5.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const fs = require("node:fs");
+const Module = require("node:module");
+const ts = require("typescript");
+const { Pool } = require("pg");
+
+const dsn = process.env.CB_STAGE5_TEST_DATABASE_URL;
+test("real PostgreSQL: pre-PO approvals, distinct approvers, atomic PO issue and stale rejection", {skip: !dsn}, async () => {
+  const u = new URL(dsn);
+  assert(["127.0.0.1", "localhost", "[::1]"].includes(u.hostname), "Disposable loopback database required");
+  assert(u.pathname.slice(1).startsWith("cbtest_stage5"), "Dedicated cbtest_stage5 database required");
+  for (const key of ["DATABASE_URL","DIRECT_URL","DATABASE_URL_UNPOOLED"]) process.env[key] = dsn;
+  process.env.LOCAL_SQL_ADAPTER = "postgres";
+  process.env.JWT_SECRET_KEY = "stage5_local_only_ephemeral_session_secret";
+  const pool = new Pool({connectionString: dsn});
+  const client = await pool.connect();
+  let originalResolve = Module._resolveFilename;
+  const previousTs = require.extensions[".ts"];
+  const src = path.resolve(__dirname, "../src");
+  Module._resolveFilename = function(name, ...args) {
+    if (name.startsWith("@/")) name = path.join(src,name.slice(2));
+    return originalResolve.call(this,name,...args);
+  };
+  require.extensions[".ts"] = (module,filename) => module._compile(ts.transpileModule(fs.readFileSync(filename,"utf8"), {
+    compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}
+  }).outputText,filename);
+  try {
+    const {rows:[db]} = await client.query("select current_database() as name, inet_server_addr()::text as addr");
+    assert(db.name.startsWith("cbtest_stage5")); assert(["127.0.0.1/32","127.0.0.1","::1/128","::1"].includes(db.addr));
+    const {rows:[version]} = await client.query("select version_num from alembic_version");
+    assert.equal(version.version_num,"0049_quote_preapproval");
+    await client.query("begin");
+    await client.query(`insert into organizations(id,name,slug,org_type,is_active,created_at,updated_at) values
+      ('org_t5','Stage 5 firm','stage5','builder',true,now(),now()),
+      ('org_t5other','Other Stage 5 firm','stage5-other','builder',true,now(),now())`);
+    for (const [id,org,role] of [["usr_t5buyer","org_t5","buyer"],["usr_t5a","org_t5","approver"],["usr_t5b","org_t5","approver"],["usr_t5foreign","org_t5other","approver"]]) {
+      await client.query(`insert into users(id,org_id,email,hashed_password,full_name,role,is_active,is_verified,token_version,created_at,updated_at)
+      values ($1::text,$2,$1::text||'@example.invalid','synthetic-test-hash',$1::text,$3,true,true,0,now(),now())`,[id,org,role]);
+    }
+    await client.query(`insert into projects(id,org_id,name,project_code,site_address,town,pincode,budget_paise,status,created_at,updated_at)
+       values ('prj_t5','org_t5','Test Project','PRJ-T5','Test Site','Nagercoil','629001',90000000,'active',now(),now())`);
+    await client.query(`insert into vendors(id,name,phone,town,pincode,district,state,verification_status,is_verified,whatsapp_opt_in,created_at,updated_at)
+       values ('vnd_t5','Synthetic vendor','9000000000','Nagercoil','629001','Kanyakumari','Tamil Nadu','unverified',false,false,now(),now())`);
+    async function seed(n,total) {
+      const id = String(n);
+      await client.query(`insert into requirements(id,org_id,project_id,title,requirement_code,source,status,delivery_address,created_by,created_at,updated_at)
+       values ($1,'org_t5','prj_t5','Test requirement',$2,'portal','quoted','Test Site','usr_t5buyer',now(),now())`,["req_t5"+id,"REQ-T5"+id]);
+      await client.query(`insert into requirement_line_items(id,requirement_id,material_name,subcategory_name,quantity,unit)
+       values ($1,$2,'Cement','Cement',100,'Bags')`,["rli_t5"+id,"req_t5"+id]);
+      await client.query(`insert into rfqs(id,org_id,requirement_id,rfq_number,status,created_at,updated_at)
+       values ($1,'org_t5',$2,$3,'open',now(),now())`,["rfq_t5"+id,"req_t5"+id,"RFQ-T5"+id]);
+      await client.query(`insert into rfq_line_items(id,rfq_id,requirement_line_item_id) values ($1,$2,$3)`,["rfqi_t5"+id,"rfq_t5"+id,"rli_t5"+id]);
+      await client.query(`insert into quotes(id,rfq_id,vendor_id,quote_number,status,subtotal_paise,tax_paise,delivery_paise,total_paise,revision_number,created_at,updated_at)
+       values ($1,$2,'vnd_t5',$3,'submitted',$4,0,0,$4,1,now(),now())`,["qte_t5"+id,"rfq_t5"+id,"QTE-T5"+id,total]);
+      await client.query(`insert into quote_line_items(id,quote_id,requirement_line_item_id,material_name,quantity,unit,unit_price_paise,tax_rate_bps,tax_basis_paise,tax_source,tax_paise,total_paise)
+        values ($1,$2,$3,'Cement',100,'Bags',$4,0,$5,'vendor_declared',0,$5)`,["qli_t5"+id,"qte_t5"+id,"rli_t5"+id,Math.floor(total/100),total]);
+    }
+    await seed(1,50000100); await seed(2,6000000); await seed(3,5000000);
+    await client.query("commit");
+    const {signToken} = require(path.join(src,"lib/server-auth.ts"));
+    const route = require(path.join(src,"app/api/v1/[...path]/route.ts"));
+    const {NextRequest} = require("next/server");
+    const call = async (method, relative, user) => {
+      const req = new NextRequest("http://localhost:3000/api/v1/"+relative, {
+        method,headers:{"content-type":"application/json",authorization:"Bearer "+signToken({sub:user})},
+        ...(method==="POST"?{body:"{}"}:{}),
+      });
+      const res = await route[method](req,{params:Promise.resolve({path:relative.split("/")})});
+      const body = await res.json();
+      return {status:res.status,body};
+    };
+    const act = (quote,action,user) => call("POST",`procurement/quotes/${quote}/${action}`,user);
+    const buyer = "usr_t5buyer", a = "usr_t5a", b = "usr_t5b", foreign = "usr_t5foreign";
+    let result = await act("qte_t51","award",buyer); assert.equal(result.status,403,JSON.stringify(result.body));
+    const requests = await Promise.all([act("qte_t51","approval-request",buyer),act("qte_t51","approval-request",buyer)]);
+    assert.deepEqual(requests.map(r=>r.status),[200,200],JSON.stringify(requests));
+    assert.deepEqual(requests.map(r=>r.body.outcome).sort(),["existing","requested"]);
+    assert.equal((await client.query("select count(*)::int c from purchase_orders")).rows[0].c,0);
+    result = await act("qte_t51","approval-decisions",foreign); assert.equal(result.status,404,JSON.stringify(result.body));
+    assert.equal((await call("GET","procurement/approval-requests",foreign)).body.approvals.length,0);
+    assert.equal((await act("qte_t51","approval-decisions",buyer)).status,403);
+    result=await act("qte_t51","approval-decisions",a);assert.equal(result.status,200,JSON.stringify(result.body));
+    assert.equal(result.body.approval.approvals_recorded,1);
+    assert.equal((await act("qte_t51","approval-decisions",a)).body.outcome,"existing");
+    assert.equal((await act("qte_t51","award",a)).status,409);
+    assert.equal((await client.query("select count(*)::int c from purchase_orders")).rows[0].c,0);
+    result=await act("qte_t51","approval-decisions",b);assert.equal(result.status,200,JSON.stringify(result.body));
+    assert.equal(result.body.approval.approval_status,"ready");
+    const comparison=await call("GET","procurement/quotes/compare/rfq_t51",buyer);
+    assert.equal(comparison.status,200,JSON.stringify(comparison.body));
+    assert.equal(comparison.body.comparison_matrix[0].approval_request.approval_status,"ready");
+    result=await act("qte_t51","award",buyer);assert.equal(result.status,200,JSON.stringify(result.body));
+    assert.equal(result.body.po_status,"issued");
+    const poId=result.body.po_id;
+    const {rows:[po]}=await client.query("select status,approval_status,required_approvals from purchase_orders where id=$1",[poId]);
+    assert.deepEqual(po,{status:"issued",approval_status:"approved",required_approvals:2});
+    const {rows:decisions}=await client.query("select approver_user_id from purchase_order_approvals where purchase_order_id=$1 order by approval_level",[poId]);
+    assert.deepEqual(decisions.map(d=>d.approver_user_id),[a,b]);
+    assert.equal((await act("qte_t52","approval-request",buyer)).status,200);
+    assert.equal((await act("qte_t52","approval-decisions",a)).status,200);
+    await client.query(`insert into quotes(id,rfq_id,vendor_id,quote_number,status,subtotal_paise,tax_paise,delivery_paise,total_paise,revision_number,previous_quote_id,created_at,updated_at)
+        values ('qte_t52new','rfq_t52','vnd_t5','QTE-T52-NEW','withdrawn',6000100,0,0,6000100,2,'qte_t52',now(),now())`);
+    assert.equal((await act("qte_t52","award",buyer)).status,409);
+    assert.equal((await act("qte_t52","approval-decisions",b)).status,409);
+    const queue=await call("GET","procurement/approval-requests",buyer);
+    assert.equal(queue.body.approvals.find(row=>row.quote_id==="qte_t52").approval_status,"stale");
+    assert.equal((await act("qte_t53","approval-request",buyer)).status,409);
+    result=await act("qte_t53","award",buyer);assert.equal(result.status,200,JSON.stringify(result.body));
+    assert.equal((await client.query("select count(*)::int c from purchase_orders")).rows[0].c,2);
+  } finally {
+    Module._resolveFilename=originalResolve;
+    if (previousTs) require.extensions[".ts"]=previousTs; else delete require.extensions[".ts"];
+    client.release();
+    await pool.end();
+  }
+});

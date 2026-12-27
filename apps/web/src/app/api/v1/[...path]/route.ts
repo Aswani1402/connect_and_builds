@@ -5940,6 +5940,77 @@ async function submitQuote(req: NextRequest, body: any) {
   });
 }
 
+// Approval requests are separate from POs. Their state is derived from the exact
+// immutable quote revision, the live policy and its distinct approvals.
+const approvalQueueSql = `select a.quote_id, a.org_id, a.requested_by, a.quote_revision, a.total_paise,
+       a.reason, a.created_at, r.id as rfq_id, r.rfq_number, q.quote_number,
+       coalesce(v.name, 'Supplier') as vendor_name, requester.full_name as requester_name,
+       p.id as po_id, p.po_number,
+       cb_quote_required_approvals(a.org_id, q.total_paise) as required_approvals,
+       count(d.approver_user_id)::int as approvals_recorded,
+       coalesce(bool_or(d.approver_user_id = $2), false) as approved_by_me,
+       case when p.id is not null then 'issued'
+            when a.quote_revision <> coalesce(q.revision_number, 1) or a.total_paise <> q.total_paise
+              or not cb_quote_approval_eligible(a.org_id, a.quote_id) then 'stale'
+            when count(d.approver_user_id) >= cb_quote_required_approvals(a.org_id, q.total_paise) then 'ready'
+            else 'pending' end as approval_status
+       from quote_approval_requests a
+       join quotes q on q.id = a.quote_id
+       join rfqs r on r.id = q.rfq_id and r.org_id = a.org_id
+       join users requester on requester.id = a.requested_by
+       left join vendors v on v.id = q.vendor_id
+       left join purchase_orders p on p.quote_id = a.quote_id and p.org_id = a.org_id
+       left join quote_approval_decisions d on d.quote_id = a.quote_id
+       where a.org_id = $1 and ($3::text is null or r.id = $3)
+       group by a.quote_id, r.id, q.id, v.id, requester.id, p.id
+       order by a.created_at desc, a.quote_id`;
+
+async function readQuoteApprovalQueue(orgId: string, userId: string, rfqId?: string) {
+  const rows = await sql<any>(approvalQueueSql, [orgId, userId, rfqId || null]);
+  return rows.map((a) => ({
+    ...a,
+    quote_revision: num(a.quote_revision),
+    total_paise: num(a.total_paise),
+    total_inr: money(a.total_paise),
+    required_approvals: num(a.required_approvals),
+    approvals_recorded: num(a.approvals_recorded),
+    approved_by_me: Boolean(a.approved_by_me),
+    created_at: iso(a.created_at),
+  }));
+}
+
+async function listQuoteApprovalQueue(user: SessionUser) {
+  requireRole(user, ["buyer", "builder", "approver", "viewer"]);
+  const approvals = await readQuoteApprovalQueue(user.org_id, user.id);
+  return json({ approvals });
+}
+
+async function recordQuoteApprovalAction(user: SessionUser, quoteId: string, action: "request" | "approve", body: any) {
+  requireRole(user, action === "request" ? ["buyer", "builder"] : ["approver"]);
+  const reason = body?.reason == null ? null : String(body.reason).trim().slice(0, 2000) || null;
+  const result = await sqlOne<any>(
+    `select cb_quote_approval_action($1, $2, $3, $4, $5) as outcome`,
+    [user.org_id, user.id, quoteId, action, reason],
+    { readOnly: false }
+  );
+  switch (result?.outcome) {
+    case "forbidden": fail(403, "Only an authorized builder or distinct same-company approver can perform this action."); break;
+    case "not_found": fail(404, "Quote not found"); break;
+    case "stale": fail(409, "This quotation has changed, expired, or is no longer eligible. Review the current quotation."); break;
+    case "not_required": fail(409, "This quotation does not require manual approval."); break;
+    case "no_request": fail(409, "A builder must request approval first."); break;
+    case "approval_complete": fail(409, "The required approvals have already been recorded."); break;
+    case "requested":
+    case "approved":
+    case "existing": break;
+    default: fail(500, "Could not confirm the approval action.");
+  }
+  const rows = await readQuoteApprovalQueue(user.org_id, user.id);
+  const approval = rows.find((a) => a.quote_id === quoteId);
+  if (!approval) fail(409, "This approval request is no longer available.");
+  return json({ status: "success", outcome: result.outcome, approval });
+}
+
 async function compareQuotes(user: SessionUser, rfqId: string) {
   let rfq = await sqlOne<any>(`select * from rfqs where id = $1`, [rfqId]);
   if (!rfq) rfq = await sqlOne<any>(`select * from rfqs where rfq_number = $1`, [rfqId]);
@@ -5950,8 +6021,17 @@ async function compareQuotes(user: SessionUser, rfqId: string) {
     `select id as po_id, po_number, status, quote_id, total_paise from purchase_orders where org_id = $1 and rfq_id = $2 order by created_at, id`,
     [rfq.org_id, rfq.id]
   );
+  const comparison = await buildRfqComparisonData(rfq);
+  const policyOrg = await sqlOne<any>(`select * from organizations where id = $1`, [rfq.org_id]);
+  const approvalQueue = await readQuoteApprovalQueue(rfq.org_id, user.id, rfq.id);
+  const byQuote = new Map(approvalQueue.map((approval) => [approval.quote_id, approval]));
   return json({
-    ...await buildRfqComparisonData(rfq),
+    ...comparison,
+    comparison_matrix: comparison.comparison_matrix.map((q: any) => ({
+      ...q,
+      required_approvals: approvalRequirement(policyOrg, num(q.total_paise)).required,
+      approval_request: byQuote.get(q.quote_id) || null,
+    })),
     purchase_orders: purchaseOrders.map((po) => ({
       ...po,
       total_paise: num(po.total_paise),
@@ -6008,12 +6088,25 @@ async function awardQuote(user: SessionUser, quoteId: string, body: any) {
   const policyOrg = policyRfq?.org_id
     ? await sqlOne<any>(`select * from organizations where id = $1`, [policyRfq.org_id])
     : null;
+  if (!policyRfq || (!isAdmin && policyRfq.org_id !== user.org_id)) fail(404, "Quote not found");
   const { required: requiredApprovals } = approvalRequirement(policyOrg, num(quoteLookup.total_paise));
-  if (requiredApprovals > 0 && !["approver", "admin", "platform_admin"].includes(user.role)) {
+  // A request already made must follow the pre-PO flow. Preserve the original
+  // direct approval route for old approver/API workflows without such a request.
+  const request = requiredApprovals > 0
+    ? await sqlOne<any>(`select quote_id from quote_approval_requests where quote_id = $1 and org_id = $2`, [quoteId, policyRfq.org_id])
+    : null;
+  if (requiredApprovals > 0 && !request && !["approver", "admin", "platform_admin"].includes(user.role)) {
     fail(
       403,
-      `This purchase of ${money(quoteLookup.total_paise)} requires ${requiredApprovals} authorized builder approver(s).`
+      `This purchase of ${money(quoteLookup.total_paise)} requires ${requiredApprovals} authorized builder approver(s). Request approval before issuing the PO.`
     );
+  }
+  if (request) {
+    requireRole(user, ["buyer", "builder", "approver"]);
+    const ready = await sqlOne<any>(
+      `select cb_quote_preapproval_ready($1, $2, $3) as ready`, [user.org_id, quoteId, requiredApprovals]
+    );
+    if (!ready?.ready) fail(409, "Await the required approvals of the current quotation revision before issuing a PO.");
   }
 
   let awarded: any;
@@ -6024,7 +6117,8 @@ async function awardQuote(user: SessionUser, quoteId: string, body: any) {
       actorOrgId: user.org_id,
       isAdmin,
       notes: body?.notes ? String(body.notes) : null,
-      creditFirstApproval: true,
+      creditFirstApproval: !request,
+      useQuotePreapproval: Boolean(request),
     });
   } catch (error: any) {
     if (error instanceof PurchaseAwardError) fail(error.status, error.message);
@@ -8625,7 +8719,14 @@ async function builderMetrics(user: SessionUser) {
       sqlOne<any>(`select count(*)::int c from rfqs where status = 'open' ${fAnd}`, p),
       sqlOne<any>(`select count(*)::int c from quotes q join rfqs r on r.id = q.rfq_id ${fAlias}`, p),
       sqlOne<any>(`select count(*)::int c from rfqs r where r.status = 'open' ${isAdmin ? "" : "and r.org_id = $1"} and exists (select 1 from quotes q where q.rfq_id = r.id)`, p),
-      sqlOne<any>(`select count(*)::int c from quotes q join rfqs r on r.id = q.rfq_id where q.status = 'submitted' ${isAdmin ? "" : "and r.org_id = $1"}`, p),
+      sqlOne<any>(`select (
+        (select count(*) from quote_approval_requests a join quotes q on q.id = a.quote_id
+         where a.quote_revision = coalesce(q.revision_number,1) and a.total_paise = q.total_paise
+           and cb_quote_approval_eligible(a.org_id, a.quote_id)
+           and (select count(*) from quote_approval_decisions d where d.quote_id = a.quote_id) < cb_quote_required_approvals(a.org_id, q.total_paise)
+           ${isAdmin ? "" : "and a.org_id = $1"})
+        + (select count(*) from purchase_orders where status = 'pending_approval' ${fAnd})
+      )::int c`, p),
       sqlOne<any>(`select count(*)::int c from purchase_orders where status = 'issued' ${fAnd}`, p),
       sqlOne<any>(`select count(*)::int c from purchase_orders where status in ('issued','acknowledged','part_delivered') ${fAnd}`, p),
       sql<any>(`select id, action, entity_type, created_at from audit_logs ${isAdmin ? "" : "where user_id = $1"} order by created_at desc limit 6`, isAdmin ? [] : [user.id]),
@@ -10688,6 +10789,14 @@ async function dispatch(req: NextRequest, path: string[]) {
         const user = await requireUser(req);
         return compareQuotes(user, p3);
       }
+      if (p2 && p3 === "approval-request" && !p4 && method === "POST") {
+        const user = await requireUser(req);
+        return recordQuoteApprovalAction(user, p2, "request", await req.json().catch(() => ({})));
+      }
+      if (p2 && p3 === "approval-decisions" && !p4 && method === "POST") {
+        const user = await requireUser(req);
+        return recordQuoteApprovalAction(user, p2, "approve", await req.json().catch(() => ({})));
+      }
       if (p2 && p3 === "award" && method === "POST") {
         const user = await requireUser(req);
         requireBuilder(user);
@@ -10698,6 +10807,11 @@ async function dispatch(req: NextRequest, path: string[]) {
         requireBuilder(user);
         return rejectQuote(user, p2, await req.json().catch(() => ({})));
       }
+    }
+
+    if (p1 === "approval-requests" && !p2 && method === "GET") {
+      const user = await requireUser(req);
+      return listQuoteApprovalQueue(user);
     }
 
     if (p1 === "history" && !p2 && method === "GET") {

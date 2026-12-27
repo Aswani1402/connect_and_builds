@@ -103,6 +103,8 @@ export interface AwardQuoteInput {
    * completed by approvers through the portal workflow.
    */
   creditFirstApproval: boolean;
+  /** Ready quote-revision approval request; copy its decisions in the PO transaction. */
+  useQuotePreapproval?: boolean;
 }
 
 async function recordInitialDeliveryAndEvents(poRow: any, actorUserId: string, poStatus: string) {
@@ -194,8 +196,12 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
     : null;
   const { required: requiredApprovals } = approvalRequirement(policyOrg, num(quoteLookup.total_paise));
 
+  if (input.useQuotePreapproval && requiredApprovals === 0) {
+    throw new PurchaseAwardError(409, "The approval policy has changed. Review this quotation again.");
+  }
+  const preapproved = Boolean(input.useQuotePreapproval && requiredApprovals > 0);
   const poStatus =
-    requiredApprovals === 0
+    requiredApprovals === 0 || preapproved
       ? "issued"
       : requiredApprovals >= 2 || !input.creditFirstApproval
       ? "pending_approval"
@@ -205,6 +211,24 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
   const executeAtomicAward = async (useCounters: boolean, fallbackPoNumber: string) => {
     const poId = newId("po");
     const poPdfUrl = `/api/v1/procurement/purchase-orders/${poId}/pdf`;
+    // All values in these two SQL fragments are constants or a bounded 0/1/2 policy tier.
+    // Approval metadata and decisions must commit together with the newly issued PO.
+    const approvalColumns = preapproved ? ", approval_status, required_approvals" : "";
+    const approvalValues = preapproved ? `, 'approved', ${requiredApprovals}` : "";
+    const approvalInsert = preapproved ? `ins_po_approvals as (
+         insert into purchase_order_approvals (
+           id, purchase_order_id, approver_user_id, approval_level, decision, reason, created_at, updated_at
+         )
+         select 'poa_' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 26),
+                p.id, d.approver_user_id,
+                (row_number() over (order by d.created_at, d.approver_user_id))::integer,
+                'approved', d.reason, d.created_at, now()
+         from ins_po p join quote_approval_decisions d on d.quote_id = p.quote_id
+         returning id
+       ),` : "";
+    const approvalGuard = preapproved
+      ? `and cb_quote_preapproval_ready(r.org_id, q.id, ${requiredApprovals})`
+      : `and cb_quote_legacy_award_allowed(r.org_id, q.id, ${requiredApprovals})`;
 
     const seqSql = useCounters
       ? `seq_next as (
@@ -248,7 +272,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
              builder_name, builder_contact_person, builder_phone, builder_address, builder_gstin,
              vendor_name, vendor_contact_person, vendor_phone, vendor_address, vendor_town, vendor_gstin,
              quoted_delivery_location, quoted_delivery_terms, quoted_delivery_timeline,
-             delivery_status, created_by, created_at, updated_at
+             delivery_status, created_by, created_at, updated_at${approvalColumns}
            )
            select $4, e.rfq_org_id, e.project_id, e.rfq_id, e.quote_id, e.vendor_id,
                   $8::text || case
@@ -268,7 +292,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
                   e.vendor_name, e.vendor_contact_person, e.vendor_phone, e.vendor_address, e.vendor_town, e.vendor_gstin,
                   e.quote_delivery_location, e.quote_delivery_terms, e.quote_delivery_timeline,
                   'pending',
-                  $3, now(), now()
+                  $3, now(), now()${approvalValues}
            from eligible e
            join upd_rfq ur on ur.id = e.rfq_id
            join upd_quote uq on uq.id = e.quote_id
@@ -285,7 +309,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
              builder_name, builder_contact_person, builder_phone, builder_address, builder_gstin,
              vendor_name, vendor_contact_person, vendor_phone, vendor_address, vendor_town, vendor_gstin,
              quoted_delivery_location, quoted_delivery_terms, quoted_delivery_timeline,
-             delivery_status, created_by, created_at, updated_at
+             delivery_status, created_by, created_at, updated_at${approvalColumns}
            )
            select $4, e.rfq_org_id, e.project_id, e.rfq_id, e.quote_id, e.vendor_id,
                   $5::text, 'issued',
@@ -301,7 +325,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
                   e.vendor_name, e.vendor_contact_person, e.vendor_phone, e.vendor_address, e.vendor_town, e.vendor_gstin,
                   e.quote_delivery_location, e.quote_delivery_terms, e.quote_delivery_timeline,
                   'pending',
-                  $3, now(), now()
+                  $3, now(), now()${approvalValues}
            from eligible e
            join upd_rfq ur on ur.id = e.rfq_id
            join upd_quote uq on uq.id = e.quote_id
@@ -398,6 +422,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
            and lower(req.status) not in ('awarded', 'closed', 'cancelled', 'draft')
            and ep.quote_po_count = 0
            and ep.rfq_po_count = 0
+           ${approvalGuard}
            and not exists (
              select 1 from quotes newer
              where newer.rfq_id = q.rfq_id
@@ -435,6 +460,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
          returning requirements.id
        ),
        ${seqSql},
+       ${approvalInsert}
        ins_po_items as (
          insert into purchase_order_items (
            id, purchase_order_id, quote_line_item_id, requirement_line_item_id,
@@ -570,11 +596,14 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
         `This quotation has been superseded by newer revision ${newer.quote_number}. Award the latest quotation instead.`
       );
     }
+    if (requiredApprovals > 0) {
+      throw new PurchaseAwardError(409, "Approval has changed or is pending. Review the approval queue before issuing this PO.");
+    }
     throw new PurchaseAwardError(400, "This RFQ or quotation is no longer eligible to be awarded.");
   }
 
-  const creditApproval = requiredApprovals > 0 && input.creditFirstApproval;
-  if (requiredApprovals > 0) {
+  const creditApproval = requiredApprovals > 0 && input.creditFirstApproval && !preapproved;
+  if (requiredApprovals > 0 && !preapproved) {
     await sql(
       `update purchase_orders
        set status = $1, approval_status = $2, required_approvals = $3,
