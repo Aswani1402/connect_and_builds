@@ -1,6 +1,7 @@
 import zlib from "node:zlib";
 
-export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+import { MAX_IMPORT_BYTES } from "./catalogue-upload-limits";
+export { MAX_IMPORT_BYTES } from "./catalogue-upload-limits";
 export const MAX_DECOMPRESSED_XML_BYTES = 20 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 1000;
 const MAX_SHEET_ROWS = 2000;
@@ -694,7 +695,12 @@ export function validateAndNormalizeImportRow(raw: Record<string, any>) {
       text = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").trim();
     }
     const max = MAX_LEN[key];
-    if (max && text.length > max) errors.push(`${key} exceeds ${max} characters`);
+    if (max && text.length > max) {
+      errors.push(`${key} exceeds ${max} characters`);
+      // Keep the complete original in raw_json; the preview's constrained
+      // columns must still fit the schema so the vendor can correct the row.
+      text = text.slice(0, max);
+    }
     return text || null;
   };
 
@@ -716,7 +722,8 @@ export function validateAndNormalizeImportRow(raw: Record<string, any>) {
   let sourcePage: number | null = null;
   if (rawPage !== undefined && rawPage !== null && String(rawPage).trim() !== "") {
     const p = Number(String(rawPage).replace(/[^0-9]/g, ""));
-    if (Number.isFinite(p) && p >= 1) sourcePage = Math.floor(p);
+    if (Number.isFinite(p) && p >= 1 && p <= 2_147_483_647) sourcePage = Math.floor(p);
+    else errors.push("source_page is outside the supported range");
   }
   let specificationsJson: string | null = null;
   const specsRaw = raw.specifications;
@@ -779,6 +786,7 @@ export function validateAndNormalizeImportRow(raw: Record<string, any>) {
   if (rawMoq) {
     const mval = Math.floor(Number(rawMoq));
     if (!Number.isFinite(mval) || mval < 1) errors.push("min_order_qty must be at least 1");
+    else if (mval > 2_147_483_647) errors.push("min_order_qty exceeds the supported maximum");
     else moq = mval;
   }
 

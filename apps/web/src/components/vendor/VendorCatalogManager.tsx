@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { fetchApi } from "@/lib/api";
+import { IMPORT_FILE_TOO_LARGE, MAX_IMPORT_BYTES } from "@/lib/catalogue-upload-limits";
 
 interface VendorCatalogManagerProps {
   token: string;
@@ -70,6 +71,8 @@ export default function VendorCatalogManager({ token }: VendorCatalogManagerProp
     }
   };
 
+  const uploadAttempt = useRef<{ fingerprint: string; key: string } | null>(null);
+
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -77,16 +80,23 @@ export default function VendorCatalogManager({ token }: VendorCatalogManagerProp
     setError(null);
     setNotice(null);
     try {
+      if (file.size > MAX_IMPORT_BYTES) throw new Error(IMPORT_FILE_TOO_LARGE);
       const buf = await file.arrayBuffer();
+      const digest = await crypto.subtle.digest("SHA-256", buf);
+      const fingerprint = JSON.stringify([file.name, file.type, Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("")]);
+      if (uploadAttempt.current?.fingerprint !== fingerprint) {
+        uploadAttempt.current = { fingerprint, key: crypto.randomUUID() };
+      }
       const bytes = new Uint8Array(buf);
       let bin = "";
       for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
       const contentBase64 = btoa(bin);
       const batch = await fetchApi<any>("/vendors/me/imports/upload", {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, "Idempotency-Key": uploadAttempt.current!.key },
         body: JSON.stringify({ filename: file.name, content_type: file.type || "", content_base64: contentBase64 }),
       });
+      uploadAttempt.current = null;
       setActiveBatch(batch);
       setShowImportPanel(true);
       setExpandedRow(null);
@@ -398,7 +408,7 @@ export default function VendorCatalogManager({ token }: VendorCatalogManagerProp
               <div>
                 <h3 className="text-sm font-black uppercase">Catalogue Bulk Import (CSV, XLSX, XLS, PDF)</h3>
                 <p className="text-[11px] font-bold text-[#2C2624]">
-                  Max 5 MB. Columns: product_name, brand, unit, price, gst_rate, moq, delivery_locations. Rows require your confirmation before submission.
+                  Max 3 MiB per file. Columns: product_name, brand, unit, price, gst_rate, moq, delivery_locations. Rows require your confirmation before submission.
                 </p>
               </div>
               <label className="px-4 py-2 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624] cursor-pointer hover:bg-[#B94D24] hover:text-white">

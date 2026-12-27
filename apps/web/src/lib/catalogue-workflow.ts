@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { NextRequest } from "next/server";
 import { audit } from "@/lib/audit";
-import { dbConfigured, iso, newId, num, sql, sqlOne } from "@/lib/neon";
+import { dbConfigured, iso, newId, num, sql, sqlOne, withSqlTransaction } from "@/lib/neon";
 import { getJwtSigningSecret, isPlatformAdmin, isVendor, type SessionUser } from "@/lib/server-auth";
 import {
   CatalogImportError,
@@ -9,6 +9,7 @@ import {
   parseUploadedCatalogFile,
   validateAndNormalizeImportRow,
 } from "@/lib/vendor-catalog-import";
+import { IMPORT_FILE_TOO_LARGE, IMPORT_PREVIEW_TOO_LARGE, MAX_IMPORT_BASE64_CHARS, MAX_IMPORT_REQUEST_BYTES, MAX_IMPORT_RESPONSE_BYTES } from "@/lib/catalogue-upload-limits";
 
 export class WorkflowError extends Error {
   status: number;
@@ -24,7 +25,11 @@ function fail(status: number, message: string): never {
 }
 
 function json(data: any, status = 200) {
-  return Response.json(data, { status });
+  const serialized = JSON.stringify(data);
+  if (Buffer.byteLength(serialized, "utf8") > MAX_IMPORT_RESPONSE_BYTES) {
+    fail(413, IMPORT_PREVIEW_TOO_LARGE);
+  }
+  return new Response(serialized, { status, headers: { "Content-Type": "application/json" } });
 }
 
 function safeJson<T>(raw: any, fallback: T): T {
@@ -388,22 +393,31 @@ async function proposalsFor(submissionId: string): Promise<any[]> {
 async function ensureSubmissionForBatch(batch: any, vendor: any, user: SessionUser): Promise<any> {
   const existing = await getSubmissionByBatch(batch.id);
   if (existing) return existing;
+  return withSqlTransaction(async () => {
+    const locked = await sqlOne<any>(`select id from vendor_import_batches where id = $1 for update`, [batch.id]);
+    if (!locked) fail(404, "Import batch not found");
+    const concurrent = await getSubmissionByBatch(batch.id);
+    if (concurrent) return concurrent;
+  const legacy = await legacyRowsForBatch(batch.id);
+  if (legacy.length !== num(batch.total_rows)) fail(409, "Incomplete legacy import. Upload the original file again or ask an administrator to review it.");
   const submissionId = newId("csub");
   await sql(
     `insert into catalogue_submissions (
-       id, batch_id, vendor_id, org_id, uploaded_by_user_id, status, source_document_label, total_rows, created_at, updated_at
-     ) values ($1, $2, $3, $4, $5, 'draft', $6, $7, now(), now())`,
-    [submissionId, batch.id, batch.vendor_id, vendor.org_id || user.org_id || null, user.id, batch.filename, 0]
+       id, batch_id, vendor_id, org_id, uploaded_by_user_id, status, source_document_label, total_rows,
+       parsed_rows, invalid_rows, duplicate_rows, skipped_rows, matched_existing_rows, proposed_new_rows,
+       submitted_rows, approved_rows, rejected_rows, published_rows, resubmission_count, created_at, updated_at
+     ) values ($1, $2, $3, $4, $5, 'draft', $6, $7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, now(), now())`,
+    [submissionId, batch.id, batch.vendor_id, vendor.org_id || user.org_id || null, user.id, batch.filename, legacy.length]
   );
   const submission = await getSubmissionById(submissionId);
-  const legacy = await legacyRowsForBatch(batch.id);
   for (const lr of legacy) {
     const raw = safeJson<Record<string, any>>(lr.raw_json, {});
     const { normalized } = validateAndNormalizeImportRow(raw);
-    await insertWorkflowRow(submission, batch, vendor, lr, raw, normalized, 0);
+    await insertWorkflowRow(submission, batch, vendor, lr, raw, normalized, num(lr.row_number));
   }
   await revalidateSubmission(submission.id);
   return (await getSubmissionById(submissionId)) || submission;
+  });
 }
 
 async function insertWorkflowRow(submission: any, batch: any, vendor: any, legacy: any, raw: Record<string, any>, normalized: any, rowNumber: number) {
@@ -416,7 +430,7 @@ async function insertWorkflowRow(submission: any, batch: any, vendor: any, legac
        description, specification, specifications_json, brand, vendor_name, unit,
        unit_price_paise, gst_rate_bps, gst_included, availability_status, min_order_qty, delivery_locations,
        source_document, source_page, source_row_ref, extraction_confidence, requires_manual_correction,
-       extraction_warnings_json, duplicate_action, approval_status, created_at, updated_at
+       extraction_warnings_json, duplicate_flag, duplicate_action, approval_status, created_at, updated_at
      ) values (
        $1, $2, $3, $4, $5, $6,
        $7, $8, false,
@@ -424,7 +438,7 @@ async function insertWorkflowRow(submission: any, batch: any, vendor: any, legac
        $15, $16, $17, $18, $19, $20,
        $21, $22, $23, $24, $25, $26,
        $27, $28, $29, $30, $31,
-       $32, 'pending', 'draft', now(), now()
+       $32, false, 'pending', 'draft', now(), now()
      )`,
     [
       wid, submission.id, batch.id, legacy.id, vendor.id, rowNumber,
@@ -459,14 +473,6 @@ async function ensureCategoryProposal(submission: any, row: any, proposedName: s
   return sqlOne<any>(`select * from catalogue_category_proposals where id = $1`, [pid]);
 }
 
-async function safeRows(query: string, params: any[] = []): Promise<any[]> {
-  try {
-    return await sql<any>(query, params);
-  } catch {
-    return [];
-  }
-}
-
 async function revalidateSubmission(submissionId: string) {
   const submission = await getSubmissionById(submissionId);
   if (!submission) fail(404, "Catalogue submission not found");
@@ -483,16 +489,16 @@ async function revalidateSubmission(submissionId: string) {
     legacyByNumber.set(num(lr.row_number), lr);
   }
 
-  const categories = await safeRows(`select id, name, slug from material_categories`);
-  const subcategories = await safeRows(`select id, category_id, name, slug from material_subcategories`);
-  const materials = await safeRows(`select id, category_id, subcategory_id, material_code, name, spec, unit, is_active from materials`);
-  const materialAliases = await safeRows(`select ma.alias_name, m.id, m.name from material_aliases ma join materials m on m.id = ma.material_id`).catch(() => []);
-  const brands = await safeRows(`select id, manufacturer_id, name, normalized_name, verification_status, is_active from catalogue_brands`);
-  const manufacturers = await safeRows(`select id, name, normalized_name, is_active from catalogue_manufacturers`);
-  const products = await safeRows(`select id, material_id, brand_id, manufacturer_id, name, normalized_name, model_name, verification_status, is_orderable, is_active from catalogue_products where is_active = true`);
-  const variants = await safeRows(`select id, product_id, variant_name, normalized_variant_name, unit, is_active from catalogue_product_variants where is_active = true`);
-  const orderables = await safeRows(`select id, variant_id, product_id, material_id, sku_code, display_label, normalized_label, unit, min_order_qty, is_orderable, is_active from catalogue_orderable_variants where is_active = true`);
-  const existingListings = await safeRows(
+  const categories = await sql(`select id, name, slug from material_categories`);
+  const subcategories = await sql(`select id, category_id, name, slug from material_subcategories`);
+  const materials = await sql(`select id, category_id, subcategory_id, material_code, name, spec, unit, is_active from materials`);
+  const materialAliases = await sql(`select ma.alias_name, m.id, m.name from material_aliases ma join materials m on m.id = ma.material_id`);
+  const brands = await sql(`select id, manufacturer_id, name, normalized_name, verification_status, is_active from catalogue_brands`);
+  const manufacturers = await sql(`select id, name, normalized_name, is_active from catalogue_manufacturers`);
+  const products = await sql(`select id, material_id, brand_id, manufacturer_id, name, normalized_name, model_name, verification_status, is_orderable, is_active from catalogue_products where is_active = true`);
+  const variants = await sql(`select id, product_id, variant_name, normalized_variant_name, unit, is_active from catalogue_product_variants where is_active = true`);
+  const orderables = await sql(`select id, variant_id, product_id, material_id, sku_code, display_label, normalized_label, unit, min_order_qty, is_orderable, is_active from catalogue_orderable_variants where is_active = true`);
+  const existingListings = await sql(
     `select id, vendor_id, material_id, product_name, brand, specification, unit, unit_price_paise, gst_rate_bps, gst_included, availability_status, min_order_qty, delivery_locations, listing_status, is_active, import_batch_id
      from vendor_product_listings where vendor_id = $1 and is_active = true and (import_batch_id is null or import_batch_id <> $2)`,
     [vendor.id, batch.id]
@@ -1108,6 +1114,13 @@ function computedSummaryUpdate(submission: any, status: string, _proposals: any[
   void _rows;
 }
 
+function assertCompleteImport(batch: any, rows: any[], legacyRows: any[]) {
+  const expected = num(batch.total_rows);
+  if (rows.length !== expected || legacyRows.length !== expected) {
+    fail(409, "Incomplete legacy import. Upload the original file again or ask an administrator to review it.");
+  }
+}
+
 async function workflowDetail(batchOrSubmission: any, opts: { admin?: boolean; includeHistory?: boolean } = {}) {
   let submission: any;
   let batch: any;
@@ -1121,6 +1134,7 @@ async function workflowDetail(batchOrSubmission: any, opts: { admin?: boolean; i
   if (!batch) fail(404, "Import batch not found");
   const rows = await rowsFor(submission.id);
   const legacyRows = await legacyRowsForBatch(batch.id);
+  assertCompleteImport(batch, rows, legacyRows);
   const legacyBySource = new Map<string, any>();
   legacyRows.forEach((l) => legacyBySource.set(l.id, l));
   const proposals = await proposalsFor(submission.id);
@@ -1215,6 +1229,8 @@ export async function wfVendorUpload(req: NextRequest, user: SessionUser) {
   requireVendorAccount(user);
   if (!dbConfigured()) fail(503, "Database is not configured");
   const vendor = await resolveVendor(user);
+  const requestBytes = Number(req.headers.get("content-length") || 0);
+  if (requestBytes > MAX_IMPORT_REQUEST_BYTES) fail(413, IMPORT_FILE_TOO_LARGE);
   const ctype = (req.headers.get("content-type") || "").toLowerCase();
   let filename = "";
   let fileBuf: Buffer = Buffer.alloc(0);
@@ -1226,7 +1242,7 @@ export async function wfVendorUpload(req: NextRequest, user: SessionUser) {
     const fileObj = f as File;
     filename = fileObj.name || "";
     declaredContentType = fileObj.type || "";
-    if (fileObj.size > MAX_IMPORT_BYTES) fail(413, `File exceeds maximum allowed size of ${MAX_IMPORT_BYTES / (1024 * 1024)} MB.`);
+    if (fileObj.size > MAX_IMPORT_BYTES) fail(413, IMPORT_FILE_TOO_LARGE);
     fileBuf = Buffer.from(await fileObj.arrayBuffer());
   } else {
     const body = await req.json().catch(() => ({} as any));
@@ -1234,13 +1250,15 @@ export async function wfVendorUpload(req: NextRequest, user: SessionUser) {
     declaredContentType = String(body.content_type || "").trim();
     const b64 = String(body.content_base64 || "").trim();
     if (!filename || !b64) fail(400, "Provide multipart file or JSON {filename, content_base64}");
-    try {
-      fileBuf = Buffer.from(b64, "base64");
-    } catch {
-      fail(400, "Invalid base64 file content");
-    }
+    if (b64.length > MAX_IMPORT_BASE64_CHARS) fail(413, IMPORT_FILE_TOO_LARGE);
+    if (b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) fail(400, "Invalid base64 file content");
+    fileBuf = Buffer.from(b64, "base64");
+    if (fileBuf.toString("base64") !== b64) fail(400, "Invalid base64 file content");
   }
-  if (fileBuf.length > MAX_IMPORT_BYTES) fail(413, `File exceeds maximum allowed size of ${MAX_IMPORT_BYTES / (1024 * 1024)} MB.`);
+  if (fileBuf.length > MAX_IMPORT_BYTES) fail(413, IMPORT_FILE_TOO_LARGE);
+  if (!filename || filename.length > 255 || declaredContentType.length > 255) {
+    fail(400, "Invalid file name or content type");
+  }
 
   let ext = "";
   let rawRows: Record<string, string>[] = [];
@@ -1253,40 +1271,61 @@ export async function wfVendorUpload(req: NextRequest, user: SessionUser) {
     throw err;
   }
 
-  const batchId = newId("vib");
+  // Optional caller key is scoped to the vendor. Retrying an ambiguous
+  // response returns precisely the same complete batch, not another import.
+  const uploadKey = (req.headers.get("idempotency-key") || "").trim();
+  if (uploadKey && !/^[A-Za-z0-9._-]{1,128}$/.test(uploadKey)) fail(400, "Invalid upload idempotency key");
+  const batchId = uploadKey
+    ? "vib_" + crypto.createHash("sha256").update(JSON.stringify([vendor.id, uploadKey])).digest("hex").slice(0, 28)
+    : newId("vib");
+  return withSqlTransaction(async () => {
+  if (uploadKey) {
+    // Same-vendor uploads using this key serialize even before the batch exists.
+    const owner = await sqlOne<any>(`select id from vendors where id = $1 for update`, [vendor.id]);
+    if (!owner) fail(404, "Supplier profile not found");
+    const existingBatch = await sqlOne<any>(`select * from vendor_import_batches where id = $1 and vendor_id = $2`, [batchId, vendor.id]);
+    if (existingBatch) {
+      const existingSubmission = await getSubmissionByBatch(batchId);
+      if (!existingSubmission || existingBatch.filename !== filename ||
+          (existingSubmission.source_content_type || "") !== (declaredContentType || "application/octet-stream") ||
+          existingSubmission.source_content_base64 !== fileBuf.toString("base64")) {
+        fail(409, "Upload idempotency key belongs to a different file");
+      }
+      return json(await workflowDetail(existingBatch, { includeHistory: true }));
+    }
+  }
   const storageKey = `db-private://${vendor.id}/${batchId}/${filename.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120)}`;
   await sql(
     `insert into vendor_import_batches (
        id, vendor_id, uploaded_by_user_id, filename, file_type, file_size_bytes, status, total_rows,
-       storage_key, storage_backend, storage_content_type, storage_size_bytes, created_at, updated_at
-     ) values ($1, $2, $3, $4, $5, $6, 'preview', $7, $8, 'db-private', $9, $10, now(), now())`,
+       storage_key, storage_backend, storage_content_type, storage_size_bytes,
+       valid_rows, invalid_rows, confirmed_rows, created_at, updated_at
+     ) values ($1, $2, $3, $4, $5, $6, 'preview', $7, $8, 'db-private', $9, $10, 0, 0, 0, now(), now())`,
     [batchId, vendor.id, user.id, filename.slice(0, 255), ext, fileBuf.length, rawRows.length, storageKey, declaredContentType || null, fileBuf.length]
   );
   const submissionId = newId("csub");
   await sql(
     `insert into catalogue_submissions (
        id, batch_id, vendor_id, org_id, uploaded_by_user_id, status, source_document_label,
-       source_content_base64, source_content_type, total_rows, created_at, updated_at
-     ) values ($1, $2, $3, $4, $5, 'draft', $6, $7, $8, $9, now(), now())`,
+       source_content_base64, source_content_type, total_rows,
+       parsed_rows, invalid_rows, duplicate_rows, skipped_rows, matched_existing_rows, proposed_new_rows,
+       submitted_rows, approved_rows, rejected_rows, published_rows, resubmission_count, created_at, updated_at
+     ) values ($1, $2, $3, $4, $5, 'draft', $6, $7, $8, $9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, now(), now())`,
     [submissionId, batchId, vendor.id, vendor.org_id || user.org_id || null, user.id, filename.slice(0, 255), fileBuf.toString("base64"), declaredContentType || "application/octet-stream", rawRows.length]
   );
   const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1`, [batchId]);
   const submission = await getSubmissionById(submissionId);
 
-  let validCnt = 0;
-  let invalidCnt = 0;
   for (let i = 0; i < rawRows.length; i++) {
     const raw = rawRows[i];
     const { normalized, errors } = validateAndNormalizeImportRow(raw);
-    if (errors.length) invalidCnt++;
-    else validCnt++;
     const legacyId = newId("vir");
     await sql(
       `insert into vendor_import_rows (
          id, batch_id, row_number, raw_json, product_name, brand, specification, unit,
          unit_price_paise, gst_rate_bps, gst_included, availability_status, min_order_qty,
-         delivery_locations, match_confidence, validation_errors, row_status, created_at, updated_at
-       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, now(), now())`,
+         delivery_locations, match_confidence, validation_errors, row_status, duplicate_flag, created_at, updated_at
+       ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, false, now(), now())`,
       [
         legacyId, batchId, i + 1, JSON.stringify(raw), normalized.product_name || null, normalized.brand,
         normalized.specification, normalized.unit, normalized.unit_price_paise, normalized.gst_rate_bps,
@@ -1298,13 +1337,16 @@ export async function wfVendorUpload(req: NextRequest, user: SessionUser) {
     const legacy = { id: legacyId, row_number: i + 1 };
     await insertWorkflowRow(submission, batch, vendor, legacy, raw, normalized, i + 1);
   }
-  await sql(`update vendor_import_batches set valid_rows = $1, invalid_rows = $2, updated_at = now() where id = $3`, [validCnt, invalidCnt, batchId]);
-  await revalidateSubmission(submissionId);
+  const validation = await revalidateSubmission(submissionId);
+  await sql(`update vendor_import_batches set valid_rows = $1, invalid_rows = $2, updated_at = now() where id = $3`, [
+    rawRows.length - validation.invalid_records, validation.invalid_records, batchId
+  ]);
   const freshSubmission = await getSubmissionById(submissionId);
   await addHistory(freshSubmission, "uploaded", { user, details: { filename, file_type: ext, total_rows: rawRows.length } });
   await audit("VENDOR_CATALOG_IMPORT_PREVIEWED", "vendor_import_batch", batchId, { orgId: user.org_id, userId: user.id, details: { file_type: ext, total_rows: rawRows.length } });
   const freshBatch = await sqlOne<any>(`select * from vendor_import_batches where id = $1`, [batchId]);
   return json(await workflowDetail(freshBatch, { includeHistory: true }));
+  });
 }
 
 export async function wfListVendorImports(user: SessionUser) {
@@ -1405,6 +1447,9 @@ export async function wfSourceFile(batchId: string, token: string, allowedScopes
   const submission = await getSubmissionByBatch(batchId);
   if (!submission || !submission.source_content_base64) fail(404, "Source file is not stored in the database for this submission");
   const buf = Buffer.from(submission.source_content_base64, "base64");
+  if (buf.length > MAX_IMPORT_RESPONSE_BYTES) {
+    fail(413, "This original is too large for direct hosted download. It remains stored; ask your administrator to migrate it to private object storage.");
+  }
   const safeName = String(payload.fn || "source-file").replace(/["\r\n]/g, "_");
   return new Response(buf, {
     status: 200,
@@ -1451,9 +1496,10 @@ function applyEditToRaw(base: Record<string, any>, body: any): Record<string, an
 }
 
 export async function wfEditImportRow(user: SessionUser, batchId: string, rowId: string, body: any) {
+  return withSqlTransaction(async () => {
   requireVendorAccount(user);
   const vendor = await resolveVendor(user);
-  const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1`, [batchId]);
+  const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1 for update`, [batchId]);
   if (!batch) fail(404, "Import batch not found");
   if (batch.vendor_id !== vendor.id && !isAdmin(user)) fail(403, "Not authorized");
   const submission = await ensureSubmissionForBatch(batch, vendor, user);
@@ -1520,12 +1566,14 @@ export async function wfEditImportRow(user: SessionUser, batchId: string, rowId:
   const lr = legacyRows.find((l) => l.id === fresh.source_row_id);
   await addHistory(submission, "row_corrected", { user, rowId: row.id, details: { row_number: num(row.row_number), fields: Object.keys(body || {}) } });
   return json(serializeRow(fresh, lr));
+  });
 }
 
 export async function wfRevalidateImport(user: SessionUser, batchId: string) {
+  return withSqlTransaction(async () => {
   requireVendorAccount(user);
   const vendor = await resolveVendor(user);
-  const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1`, [batchId]);
+  const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1 for update`, [batchId]);
   if (!batch) fail(404, "Import batch not found");
   if (batch.vendor_id !== vendor.id && !isAdmin(user)) fail(403, "Not authorized");
   const submission = await ensureSubmissionForBatch(batch, vendor, user);
@@ -1537,12 +1585,14 @@ export async function wfRevalidateImport(user: SessionUser, batchId: string) {
   await addHistory(fresh, "revalidated", { user });
   const freshBatch = await sqlOne<any>(`select * from vendor_import_batches where id = $1`, [batchId]);
   return json(await workflowDetail(freshBatch, { includeHistory: true }));
+  });
 }
 
 export async function wfResolveDuplicate(user: SessionUser, batchId: string, rowId: string, body: any) {
+  return withSqlTransaction(async () => {
   requireVendorAccount(user);
   const vendor = await resolveVendor(user);
-  const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1`, [batchId]);
+  const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1 for update`, [batchId]);
   if (!batch) fail(404, "Import batch not found");
   if (batch.vendor_id !== vendor.id && !isAdmin(user)) fail(403, "Not authorized");
   const submission = await ensureSubmissionForBatch(batch, vendor, user);
@@ -1600,10 +1650,12 @@ export async function wfResolveDuplicate(user: SessionUser, batchId: string, row
   const lr = legacyRows.find((l) => l.id === fresh.source_row_id);
   await addHistory(submission, "duplicate_resolved", { user, rowId: row.id, details: { row_number: num(row.row_number), action, target_type: targetType, target_id: targetId } });
   return json(serializeRow(fresh, lr));
+  });
 }
 
 async function confirmResponse(submission: any, batch: any, extra: any = {}) {
   const rows = await rowsFor(submission.id);
+  assertCompleteImport(batch, rows, await legacyRowsForBatch(batch.id));
   return {
     status: "success",
     batch_id: batch.id,
@@ -1618,9 +1670,10 @@ async function confirmResponse(submission: any, batch: any, extra: any = {}) {
 }
 
 export async function wfConfirmImport(user: SessionUser, batchId: string, body: any) {
+  return withSqlTransaction(async () => {
   requireVendorAccount(user);
   const vendor = await resolveVendor(user);
-  const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1`, [batchId]);
+  const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1 for update`, [batchId]);
   if (!batch) fail(404, "Import batch not found");
   if (batch.vendor_id !== vendor.id && !isAdmin(user)) fail(403, "Not authorized");
   const submission = await ensureSubmissionForBatch(batch, vendor, user);
@@ -1646,6 +1699,7 @@ export async function wfConfirmImport(user: SessionUser, batchId: string, body: 
   }
   const allRows = await rowsFor(submission.id);
   const legacyRows = await legacyRowsForBatch(batch.id);
+  assertCompleteImport(batch, allRows, legacyRows);
   const legacyBySource = new Map<string, any>();
   legacyRows.forEach((l) => legacyBySource.set(l.id, l));
   const selectedIds: string[] | null = Array.isArray(body?.selected_row_ids) ? body.selected_row_ids : null;
@@ -1738,6 +1792,7 @@ export async function wfConfirmImport(user: SessionUser, batchId: string, body: 
   await addHistory(fresh, resubmission ? "resubmitted" : "submitted", { user, details: { confirmed_rows: chosen.length, listing_ids: listingIds, idempotency_key: idem } });
   await audit("VENDOR_CATALOG_IMPORT_CONFIRMED", "vendor_import_batch", batch.id, { orgId: user.org_id, userId: user.id, details: { confirmed_rows: chosen.length } });
   return json(await confirmResponse(fresh, await sqlOne<any>(`select * from vendor_import_batches where id = $1`, [batch.id]), { confirmed_rows: chosen.length, created_listing_ids: listingIds }));
+  });
 }
 
 export async function wfListVendorSubmissions(user: SessionUser) {
@@ -1842,7 +1897,13 @@ function computedReviewStatus(rows: any[], previous: string): string {
 }
 
 export async function wfAdminReviewSubmission(user: SessionUser, submissionId: string, body: any) {
+  return withSqlTransaction(async () => {
   if (!isAdmin(user)) fail(403, "Administrator access required");
+  const lock = await sqlOne<any>(
+    `select b.id from vendor_import_batches b join catalogue_submissions s on s.batch_id = b.id where s.id = $1 for update of b`,
+    [submissionId]
+  );
+  if (!lock) fail(404, "Catalogue submission not found");
   const submission = await getSubmissionById(submissionId);
   if (!submission) fail(404, "Catalogue submission not found");
   const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1`, [submission.batch_id]);
@@ -1907,10 +1968,10 @@ export async function wfAdminReviewSubmission(user: SessionUser, submissionId: s
     await sql(`update vendor_import_batches set status = 'correction_requested', updated_at = now() where id = $1`, [batch.id]);
   }
   await sql(
-    `update catalogue_submissions set status = $1, reviewed_by = $2, reviewed_at = now(),
+    `update catalogue_submissions set status = $1::text, reviewed_by = $2, reviewed_at = now(),
        decision_reason = $3,
-       rejection_reason = case when $4 = 'rejected' then $3 when $1 not in ('rejected','correction_requested') then null else rejection_reason end,
-       correction_notes = case when $4 = 'request_correction' then $3 when $1 not in ('rejected','correction_requested') then null else correction_notes end,
+       rejection_reason = case when $4::text = 'rejected' then $3 when $1::text not in ('rejected','correction_requested') then null else rejection_reason end,
+       correction_notes = case when $4::text = 'request_correction' then $3 when $1::text not in ('rejected','correction_requested') then null else correction_notes end,
        updated_at = now() where id = $5`,
     [computed, user.id, reason || null, decision, submission.id]
   );
@@ -1923,10 +1984,17 @@ export async function wfAdminReviewSubmission(user: SessionUser, submissionId: s
     orgId: user.org_id, userId: user.id, details: { decision, reason: reason || null, status: computed },
   });
   return json(await adminDetail(fresh));
+  });
 }
 
 export async function wfAdminMapRow(user: SessionUser, submissionId: string, rowId: string, body: any) {
+  return withSqlTransaction(async () => {
   if (!isAdmin(user)) fail(403, "Administrator access required");
+  const lock = await sqlOne<any>(
+    `select b.id from vendor_import_batches b join catalogue_submissions s on s.batch_id = b.id where s.id = $1 for update of b`,
+    [submissionId]
+  );
+  if (!lock) fail(404, "Catalogue submission not found");
   const submission = await getSubmissionById(submissionId);
   if (!submission) fail(404, "Catalogue submission not found");
   if (["published", "partially_published"].includes(submission.status)) fail(409, "Submission is already published");
@@ -2044,10 +2112,17 @@ export async function wfAdminMapRow(user: SessionUser, submissionId: string, row
   const freshRows = await rowsFor(submission.id);
   const legacy = (await legacyRowsForBatch(fresh.batch_id)).find((l) => l.id === row.source_row_id);
   return json(serializeRow(freshRows.find((r) => r.id === row.id)!, legacy));
+  });
 }
 
 export async function wfAdminReviewProposal(user: SessionUser, submissionId: string, proposalId: string, body: any) {
+  return withSqlTransaction(async () => {
   if (!isAdmin(user)) fail(403, "Administrator access required");
+  const lock = await sqlOne<any>(
+    `select b.id from vendor_import_batches b join catalogue_submissions s on s.batch_id = b.id where s.id = $1 for update of b`,
+    [submissionId]
+  );
+  if (!lock) fail(404, "Catalogue submission not found");
   const submission = await getSubmissionById(submissionId);
   if (!submission) fail(404, "Catalogue submission not found");
   const proposal = await sqlOne<any>(`select * from catalogue_category_proposals where id = $1 and submission_id = $2`, [proposalId, submission.id]);
@@ -2146,6 +2221,7 @@ export async function wfAdminReviewProposal(user: SessionUser, submissionId: str
   const fresh = await getSubmissionById(submission.id);
   await addHistory(fresh, "category_proposal_reviewed", { user, reason: notes || undefined, details: { proposal_id: proposal.id, decision, status, proposed_name: proposal.proposed_name } });
   return json({ status, proposal: serializeProposal(freshProposal) });
+  });
 }
 
 async function upsertSpec(productId: string, key: string, value: string, unit?: string | null) {
@@ -2405,27 +2481,34 @@ async function publishRow(submission: any, row: any, vendor: any, user: SessionU
 }
 
 export async function wfAdminPublishSubmission(user: SessionUser, submissionId: string, body: any) {
+  return withSqlTransaction(async () => {
   if (!isAdmin(user)) fail(403, "Administrator access required");
+  const lock = await sqlOne<any>(
+    `select b.id from vendor_import_batches b join catalogue_submissions s on s.batch_id = b.id where s.id = $1 for update of b`,
+    [submissionId]
+  );
+  if (!lock) fail(404, "Catalogue submission not found");
   const submission = await getSubmissionById(submissionId);
   if (!submission) fail(404, "Catalogue submission not found");
   const batch = await sqlOne<any>(`select * from vendor_import_batches where id = $1`, [submission.batch_id]);
   const vendor = await sqlOne<any>(`select * from vendors where id = $1`, [submission.vendor_id]);
   if (!batch || !vendor) fail(404, "Submission context not found");
   const rows = await rowsFor(submission.id);
+  assertCompleteImport(batch, rows, await legacyRowsForBatch(batch.id));
   const wanted = Array.isArray(body?.row_ids) && body.row_ids.length ? new Set<string>(body.row_ids) : null;
   const targets = rows.filter((r) => {
     if (wanted && !wanted.has(r.id) && !wanted.has(r.source_row_id)) return false;
     return r.approval_status === "approved" && r.duplicate_action !== "skip";
   });
-  if (["published", "partially_published", "publishing"].includes(submission.status)) {
-    const existingRows = await rowsFor(submission.id);
-    if (submission.status !== "publishing" && existingRows.some((r) => r.approval_status === "published")) {
+  if (submission.status === "publishing") fail(409, "Publication is already in progress for this submission");
+  if (!targets.length && ["published", "partially_published"].includes(submission.status)) {
+    const requested = rows.filter((r) => !wanted || wanted.has(r.id) || wanted.has(r.source_row_id));
+    if (requested.length && requested.every((r) => r.approval_status === "published")) {
       return json({
         status: "success", submission_id: submission.id, submission_status: submission.status,
         published: [], published_rows: 0, already_published: true,
       });
     }
-    fail(409, submission.status === "publishing" ? "Publication is already in progress for this submission" : "Submission has already been published");
   }
   if (submission.status === "draft" || rows.some((r) => r.approval_status === "pending_approval")) fail(409, "Submission must be approved before publication");
   if (!targets.length) fail(400, "No approved rows available for publication");
@@ -2443,12 +2526,11 @@ export async function wfAdminPublishSubmission(user: SessionUser, submissionId: 
   }
   const claim = await sqlOne<any>(
     `update catalogue_submissions set status = 'publishing', updated_at = now()
-     where id = $1 and status in ('approved', 'partially_approved', 'correction_requested', 'pending_approval') returning id`,
+     where id = $1 and status in ('approved', 'partially_approved', 'partially_published', 'correction_requested', 'pending_approval') returning id`,
     [submission.id]
   );
   if (!claim) fail(409, "Publication is already in progress or not permitted for this submission");
-  try {
-    const published: any[] = [];
+  const published: any[] = [];
     for (const r of targets) {
       published.push(await publishRow(submission, r, vendor, user, updateTargets.get(r.id)));
     }
@@ -2475,13 +2557,5 @@ export async function wfAdminPublishSubmission(user: SessionUser, submissionId: 
       published,
       already_published: false,
     });
-  } catch (err) {
-    const current = await getSubmissionById(submission.id).catch(() => null);
-    if (current && current.status === "publishing") {
-      const freshRows = await rowsFor(submission.id).catch(() => []);
-      const fallbackStatus = freshRows.some((r) => r.approval_status === "published") ? "partially_published" : submission.status;
-      await sql(`update catalogue_submissions set status = $1, updated_at = now() where id = $2`, [fallbackStatus, submission.id]).catch(() => {});
-    }
-    throw err;
-  }
+  });
 }
