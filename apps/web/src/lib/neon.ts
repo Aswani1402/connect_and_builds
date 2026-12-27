@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 const CONNECTION_STRING: string | undefined = [
   process.env.DATABASE_URL,
@@ -109,6 +110,113 @@ export function isReadOnlySql(query: string): boolean {
 }
 
 let _localPgPool: any = null;
+let _transactionPool: any = null;
+
+interface TransactionScope {
+  client: any;
+  active: boolean;
+  failure: unknown;
+  afterCommit: Array<() => Promise<unknown>>;
+}
+
+const transactionScope = new AsyncLocalStorage<TransactionScope>();
+
+/**
+ * The Neon HTTP endpoint executes independent queries, so BEGIN/COMMIT across
+ * multiple sql() HTTP calls cannot provide a transaction. Use the existing pg
+ * driver on the Node.js runtime for explicitly transactional workflows, with
+ * one checked-out PostgreSQL connection for every read, lock and write.
+ * Do not fall back to HTTP or automatically retry a transaction.
+ */
+export async function withSqlTransaction<T>(work: () => Promise<T>): Promise<T> {
+  const existing = transactionScope.getStore();
+  if (existing) {
+    if (!existing.active) throw new Error("Transaction is no longer active.");
+    return work();
+  }
+  if (!CONNECTION_STRING) throw new Error("Database is not configured on the server.");
+  // The pg driver honors the SSL/channel-binding parameters in the configured
+  // connection string. Local loopback tests may use an unencrypted local URL.
+  // @ts-ignore - pg has no type declaration in the current project
+  const pg = await import("pg");
+  if (!_transactionPool) {
+    _transactionPool = new pg.Pool({
+      connectionString: CONNECTION_STRING,
+      max: 2,
+      connectionTimeoutMillis: 10_000,
+      idleTimeoutMillis: 10_000,
+      enableChannelBinding: true,
+      // Keep calendar dates as YYYY-MM-DD instead of local-time Date objects.
+      // A UTC conversion must never change a receipt's calendar date.
+      types: {
+        getTypeParser: (oid: number, format: "text" | "binary") =>
+          oid === 1082 && format !== "binary" ? (value: string) => value : pg.types.getTypeParser(oid, format),
+      },
+    });
+    _transactionPool.on("error", () => {
+      // An idle disconnected client is removed by pg; never retry a write.
+    });
+  }
+  const client = await _transactionPool.connect();
+  const scope: TransactionScope = { client, active: true, failure: null, afterCommit: [] };
+  let result: T;
+  let committing = false;
+  let destroy = false;
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL lock_timeout = '8s'");
+    await client.query("SET LOCAL statement_timeout = '20s'");
+    result = await transactionScope.run(scope, work);
+    // PostgreSQL marks a transaction failed after a rejected statement. Some
+    // legacy helpers catch errors for old-schema fallback; never treat such a
+    // failed transaction's COMMIT (which can actually ROLLBACK) as success.
+    if (scope.failure) throw scope.failure;
+    committing = true;
+    const committed = await client.query("COMMIT");
+    if (committed.command !== "COMMIT") {
+      committing = false;
+      throw new Error("PostgreSQL did not commit the transaction.");
+    }
+  } catch (err: any) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      destroy = true;
+    }
+    // Transport failure at COMMIT is ambiguous. Report uncertainty through the
+    // existing API 503 contract instead of attempting to re-run business writes.
+    if (committing && (!err?.code || /^(08|57P0)/.test(String(err.code)) || !/^[0-9A-Z]{5}$/.test(String(err.code)))) {
+      destroy = true;
+      throw new NeonSqlError("Transaction commit outcome could not be confirmed.", {
+        isWriteOperation: true,
+        failureKind: "transport",
+        retryable: false,
+        definiteFailure: false,
+        commitOutcomeUncertain: true,
+      });
+    }
+    throw err;
+  } finally {
+    scope.active = false;
+    client.release(destroy);
+  }
+  // No downstream network I/O may occur before a successful commit.
+  for (const callback of scope.afterCommit) {
+    try { await callback(); } catch { /* Existing best-effort delivery semantics. */ }
+  }
+  return result!;
+}
+
+/** Defer side-effects which must observe committed database state. */
+export async function afterSqlCommit(callback: () => Promise<unknown>): Promise<void> {
+  const scope = transactionScope.getStore();
+  if (scope?.active) {
+    scope.afterCommit.push(callback);
+    return;
+  }
+  await callback();
+}
+
 
 function isLocalPgUrl(urlStr: string): boolean {
   try {
@@ -140,6 +248,18 @@ export async function sql<T = any>(
     throw new Error(
       "Database is not configured on the server. Add DATABASE_URL (Neon Postgres) to the deployment environment."
     );
+  }
+
+  const scope = transactionScope.getStore();
+  if (scope) {
+    if (!scope.active) throw new Error("Transaction is no longer active.");
+    if (scope.failure) throw scope.failure;
+    try {
+      return (await scope.client.query(query, params)).rows as T[];
+    } catch (error) {
+      scope.failure = error;
+      throw error;
+    }
   }
 
   // Only pure, non-locking read queries are eligible for automatic retries.

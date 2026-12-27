@@ -3,6 +3,8 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
   dbConfigured,
+  withSqlTransaction,
+  afterSqlCommit,
   iso,
   isUniqueViolation,
   money,
@@ -6638,7 +6640,7 @@ async function syncPoDeliveryFromGrns(
     actorUserId: opts.actorUserId,
     actorRole: opts.actorRole,
   });
-  await emitPoStatusUpdated(po.org_id, po, prevStatus, nextPoStatus);
+  await afterSqlCommit(() => emitPoStatusUpdated(po.org_id, { ...po, status: nextPoStatus, delivery_status: targetDelivery }, prevStatus, nextPoStatus));
   return { allFulfilled, poStatus: nextPoStatus, deliveryStatus: targetDelivery };
 }
 
@@ -7477,7 +7479,7 @@ async function serializeGrnPayload(po: any, grn: any, opts: { idempotentReplay?:
     delivery_status: freshPo?.delivery_status || po.delivery_status || "pending",
     all_fulfilled: allFulfilled,
     idempotent_replay: Boolean(opts.idempotentReplay),
-    received_date: grn.received_date ? String(grn.received_date).slice(0, 10) : null,
+    received_date: grn.received_date ? (grn.received_date instanceof Date ? grn.received_date.toISOString() : String(grn.received_date)).slice(0, 10) : null,
     received_at: iso(grn.received_at),
     received_by: grn.received_by,
     delivery_challan_no: grn.delivery_challan_no || null,
@@ -7506,17 +7508,51 @@ async function serializeGrnPayload(po: any, grn: any, opts: { idempotentReplay?:
   };
 }
 
+/** Exact replay of the caller's persisted request content, not merely its key.
+ * Missing or partial legacy receipts must not be returned as successful writes. */
+function assertGrnReplayMatches(body: any, saved: any) {
+  const supplied = Array.isArray(body?.items) ? body.items : [];
+  const normalize = (line: any) => [
+    String(line?.purchase_order_item_id || ""),
+    Number(line?.received_qty),
+    Number(line?.accepted_qty),
+    Number(line?.rejected_qty ?? 0),
+    Number(line?.damaged_qty ?? 0),
+    String(line?.remarks ?? "").trim() || null,
+  ];
+  const canonical = (items: any[]) => items.map(normalize).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  const date = normalizeDateInput(body?.received_date, "received_date");
+  const nullable = (value: any) => String(value ?? "").trim() || null;
+  const savedException = String(saved.exception_status || "none") !== "none";
+  const same = supplied.length > 0 && supplied.length === saved.items.length
+    && JSON.stringify(canonical(supplied)) === JSON.stringify(canonical(saved.items))
+    && (!date || date === saved.received_date)
+    && (!nullable(body?.grn_number) || nullable(body.grn_number) === saved.grn_number)
+    && nullable(body?.delivery_challan_no) === nullable(saved.delivery_challan_no)
+    && nullable(body?.notes) === nullable(saved.notes)
+    && (!savedException || (Boolean(body?.request_over_receipt_exception)
+      && String(body?.over_receipt_reason || "").trim().slice(0, 2000) === saved.exception_reason));
+  if (!same) fail(409, "Receipt key is already associated with different or incomplete receipt data. Review the existing receipt before retrying.");
+}
+
 async function createPoGrn(user: SessionUser, poId: string, body: any) {
   requireBuilder(user);
+  // All receipt writes and exception reviews use the same PO lock in the
+  // enclosing PostgreSQL transaction; quantities are read only after locking.
   const po = await resolveAccessiblePo(user, poId, { forUpdate: true });
   const curStatus = String(po.status || "").trim().toLowerCase();
-  const idempotencyKey = body?.idempotency_key ? String(body.idempotency_key).trim().slice(0, 128) || null : null;
+  const idempotencyKey = body?.idempotency_key ? String(body.idempotency_key).trim() || null : null;
+  if (idempotencyKey && idempotencyKey.length > 128) fail(400, "idempotency_key cannot exceed 128 characters.");
   if (idempotencyKey) {
     const existingGrn = await sqlOne<any>(
       `select * from goods_receipt_notes where purchase_order_id = $1 and idempotency_key = $2`,
       [po.id, idempotencyKey]
-    ).catch(() => null);
-    if (existingGrn) return json(await serializeGrnPayload(po, existingGrn, { idempotentReplay: true }));
+    );
+    if (existingGrn) {
+      const payload = await serializeGrnPayload(po, existingGrn, { idempotentReplay: true });
+      assertGrnReplayMatches(body, payload);
+      return json(payload);
+    }
   }
   if (!["issued", "acknowledged", "part_delivered"].includes(curStatus)) {
     fail(400, `Cannot record GRN when PO is in '${curStatus}' status.`);
@@ -7550,7 +7586,7 @@ async function createPoGrn(user: SessionUser, poId: string, body: any) {
     const accRaw = Number(line?.accepted_qty);
     const rejRaw = line?.rejected_qty === undefined || line?.rejected_qty === null ? 0 : Number(line.rejected_qty);
     const dmgRaw = line?.damaged_qty === undefined || line?.damaged_qty === null ? 0 : Number(line.damaged_qty);
-    if (![recRaw, accRaw, rejRaw, dmgRaw].every((n) => Number.isInteger(n))) {
+    if (![recRaw, accRaw, rejRaw, dmgRaw].every((n) => Number.isSafeInteger(n))) {
       fail(400, `Receipt quantities for '${poi.material_name}' must be whole numbers.`);
     }
     if (recRaw <= 0 || accRaw < 0 || rejRaw < 0 || dmgRaw < 0 || accRaw + rejRaw + dmgRaw !== recRaw) {
@@ -7620,12 +7656,10 @@ async function createPoGrn(user: SessionUser, poId: string, body: any) {
       ]
     );
   } catch (err: any) {
+    // The transaction is aborted after a unique violation, so do not
+    // attempt a replay query using that failed transaction.
     if (idempotencyKey && isUniqueViolation(err, ["uq_grn_po_idempotency", "idempotency_key"])) {
-      const replay = await sqlOne<any>(
-        `select * from goods_receipt_notes where purchase_order_id = $1 and idempotency_key = $2`,
-        [po.id, idempotencyKey]
-      );
-      if (replay) return json(await serializeGrnPayload(po, replay, { idempotentReplay: true }));
+      fail(409, "Receipt key already exists. Retry the original request to recover the saved receipt.");
     }
     if (isUniqueViolation(err, ["uq_grn_po_number"])) fail(409, `GRN number '${grnNumber}' already exists for this PO.`);
     throw err;
@@ -7732,7 +7766,7 @@ async function listPoGrns(user: SessionUser, poId: string) {
       id: grn.id,
       grn_number: grn.grn_number,
       delivery_challan_no: grn.delivery_challan_no || null,
-      received_date: grn.received_date ? String(grn.received_date).slice(0, 10) : null,
+      received_date: grn.received_date ? (grn.received_date instanceof Date ? grn.received_date.toISOString() : String(grn.received_date)).slice(0, 10) : null,
       received_at: iso(grn.received_at),
       received_by: grn.received_by,
       notes: grn.notes || null,
@@ -8346,12 +8380,18 @@ async function submitPoInvoice(user: SessionUser, poId: string, body: any) {
 }
 
 async function reviewPoInvoice(user: SessionUser, poId: string, invId: string, body: any) {
-  const po = await resolveAccessiblePo(user, poId);
+  // Same PO lock as recordPoPayment; an invoice cannot be rejected while a
+  // concurrent payment is being committed against it.
+  const po = await resolveAccessiblePo(user, poId, { forUpdate: true });
   const inv = await sqlOne<any>(`select * from po_invoices where id = $1 and purchase_order_id = $2`, [invId, po.id]);
   if (!inv) fail(404, "Invoice not found on this PO.");
   const decision = String(body.decision || "").trim().toLowerCase();
   if (decision !== "approved" && decision !== "rejected") fail(400, "decision must be 'approved' or 'rejected'.");
   if (inv.status === "paid") fail(400, "Cannot review an invoice already marked as paid.");
+  if (decision === "rejected") {
+    const paid = await sqlOne<any>(`select coalesce(sum(amount_paise), 0)::bigint as s from po_payments where invoice_id = $1`, [inv.id]);
+    if (num(paid?.s) > 0) fail(400, "Cannot reject an invoice with recorded payments.");
+  }
 
   const updated = await sqlOne<any>(
     `update po_invoices set status = $1, reviewed_by = $2, reviewed_at = now(), notes = coalesce($3, notes), updated_at = now()
@@ -8362,49 +8402,72 @@ async function reviewPoInvoice(user: SessionUser, poId: string, invId: string, b
 }
 
 async function recordPoPayment(user: SessionUser, poId: string, body: any) {
-  const po = await resolveAccessiblePo(user, poId);
-  if (String(po.status || "").trim().toLowerCase() === "cancelled") {
-    fail(400, "Cannot record payment on a cancelled Purchase Order.");
-  }
+  // Serialize payments, receipt updates and invoice reviews by PO. An
+  // independent HTTP locking SELECT would release its lock too early.
+  const po = await resolveAccessiblePo(user, poId, { forUpdate: true });
   const payRef = String(body.payment_reference || "").trim();
   if (!payRef) fail(400, "payment_reference is required.");
   const amtPaise =
     body.amount_paise !== undefined && body.amount_paise !== null
-      ? Math.trunc(num(body.amount_paise))
+      ? Number(body.amount_paise)
       : Math.round(num(body.amount_inr) * 100);
-  if (amtPaise <= 0) fail(400, "Payment amount must be positive.");
+  if (!Number.isSafeInteger(amtPaise) || amtPaise <= 0) fail(400, "Payment amount must be positive whole paise.");
 
+  const linkedInvId: string | null = body.invoice_id ? String(body.invoice_id) : null;
+  const mode = String(body.payment_mode || "bank_transfer").trim();
+  const notes = body.notes ? String(body.notes).trim() : null;
+  const existing = await sqlOne<any>(
+    `select * from po_payments where purchase_order_id = $1 and payment_reference = $2`,
+    [po.id, payRef]
+  );
   const paidSumRow = await sqlOne<any>(`select coalesce(sum(amount_paise), 0)::bigint as s from po_payments where purchase_order_id = $1`, [po.id]);
   const alreadyPaid = num(paidSumRow?.s);
+  if (existing) {
+    if (num(existing.amount_paise) !== amtPaise || (existing.invoice_id || null) !== linkedInvId ||
+        existing.payment_mode !== mode || (existing.notes || null) !== (notes || null)) {
+      fail(409, `Payment reference '${payRef}' already recorded with different payment data on this PO.`);
+    }
+    return json({
+      id: existing.id, payment_reference: payRef, amount_paise: amtPaise, amount_inr: money(amtPaise),
+      total_paid_paise: alreadyPaid, balance_paise: Math.max(0, num(po.total_paise) - alreadyPaid),
+      idempotent_replay: true,
+    });
+  }
+  if (String(po.status || "").trim().toLowerCase() === "cancelled") {
+    fail(400, "Cannot record payment on a cancelled Purchase Order.");
+  }
   if (alreadyPaid + amtPaise > num(po.total_paise)) {
     fail(400, `Over-payment rejected: PO total ${num(po.total_paise)} paise, already paid ${alreadyPaid} paise, attempted ${amtPaise} paise.`);
   }
-  const dup = await sqlOne<any>(
-    `select id from po_payments where purchase_order_id = $1 and payment_reference = $2`,
-    [po.id, payRef]
-  );
-  if (dup) fail(409, `Payment reference '${payRef}' already recorded on this PO.`);
 
-  let linkedInvId: string | null = null;
-  if (body.invoice_id) {
-    const inv = await sqlOne<any>(`select * from po_invoices where id = $1 and purchase_order_id = $2`, [String(body.invoice_id), po.id]);
+  // Unallocated/advance payments without an invoice remain supported.
+  let invRemaining: number | null = null;
+  if (linkedInvId) {
+    const inv = await sqlOne<any>(`select * from po_invoices where id = $1 and purchase_order_id = $2`, [linkedInvId, po.id]);
     if (!inv) fail(404, "Referenced invoice not found on this PO.");
-    if (inv.status === "rejected") fail(400, "Cannot pay a rejected invoice.");
-    linkedInvId = inv.id;
+    if (!["approved", "part_paid", "partially_paid"].includes(String(inv.status || "").toLowerCase())) {
+      fail(400, "Payments can only be linked to an approved invoice with an outstanding balance.");
+    }
+    const invPaidRow = await sqlOne<any>(`select coalesce(sum(amount_paise), 0)::bigint as s from po_payments where invoice_id = $1`, [linkedInvId]);
+    invRemaining = num(inv.amount_paise) - num(invPaidRow?.s);
+    if (amtPaise > invRemaining) fail(400, `Invoice over-payment rejected: outstanding balance is ${Math.max(0, invRemaining)} paise.`);
   }
 
   const payId = newId("pay");
-  await sql(
-    `insert into po_payments (id, purchase_order_id, invoice_id, payment_reference, payment_mode, amount_paise, paid_at, recorded_by, notes, created_at, updated_at)
-     values ($1, $2, $3, $4, $5, $6, now(), $7, $8, now(), now())`,
-    [payId, po.id, linkedInvId, payRef, String(body.payment_mode || "bank_transfer").trim(), amtPaise, user.id, body.notes ? String(body.notes).trim() : null]
-  );
-  if (linkedInvId) {
-    const invPaidRow = await sqlOne<any>(`select coalesce(sum(amount_paise), 0)::bigint as s from po_payments where invoice_id = $1`, [linkedInvId]);
-    const invRow = await sqlOne<any>(`select amount_paise from po_invoices where id = $1`, [linkedInvId]);
-    if (invRow && num(invPaidRow?.s) >= num(invRow.amount_paise)) {
-      await sql(`update po_invoices set status = 'paid', updated_at = now() where id = $1`, [linkedInvId]);
+  try {
+    await sql(
+      `insert into po_payments (id, purchase_order_id, invoice_id, payment_reference, payment_mode, amount_paise, paid_at, recorded_by, notes, created_at, updated_at)
+       values ($1, $2, $3, $4, $5, $6, now(), $7, $8, now(), now())`,
+      [payId, po.id, linkedInvId, payRef, mode, amtPaise, user.id, notes]
+    );
+  } catch (err: any) {
+    if (isUniqueViolation(err, ["uq_po_payment_ref", "payment_reference"])) {
+      fail(409, "Payment reference already exists. Retry the original request to recover the saved payment.");
     }
+    throw err;
+  }
+  if (linkedInvId && invRemaining === amtPaise) {
+    await sql(`update po_invoices set status = 'paid', updated_at = now() where id = $1`, [linkedInvId]);
   }
   return json({
     id: payId,
@@ -8413,6 +8476,7 @@ async function recordPoPayment(user: SessionUser, poId: string, body: any) {
     amount_inr: money(amtPaise),
     total_paid_paise: alreadyPaid + amtPaise,
     balance_paise: Math.max(0, num(po.total_paise) - (alreadyPaid + amtPaise)),
+    idempotent_replay: false,
   });
 }
 
@@ -10715,7 +10779,8 @@ async function dispatch(req: NextRequest, path: string[]) {
       if (p2 && p3 === "grn" && method === "POST") {
         const user = await requireUser(req);
         requireBuilder(user);
-        return createPoGrn(user, p2, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => createPoGrn(user, p2, body));
       }
       if (p2 && p3 === "grns" && !p4 && method === "GET") {
         const user = await requireUser(req);
@@ -10724,7 +10789,8 @@ async function dispatch(req: NextRequest, path: string[]) {
       if (p2 && p3 === "grns" && p4 && p5 === "exception" && method === "POST") {
         const user = await requireUser(req);
         requireBuilder(user);
-        return reviewPoGrnException(user, p2, p4, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => reviewPoGrnException(user, p2, p4, body));
       }
       if (p2 && p3 === "grns" && p4 && !p5 && method === "GET") {
         const user = await requireUser(req);
@@ -10737,12 +10803,14 @@ async function dispatch(req: NextRequest, path: string[]) {
       if (p2 && p3 === "invoices" && p4 && p5 === "review" && method === "POST") {
         const user = await requireUser(req);
         requireBuilder(user);
-        return reviewPoInvoice(user, p2, p4, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => reviewPoInvoice(user, p2, p4, body));
       }
       if (p2 && p3 === "payments" && method === "POST") {
         const user = await requireUser(req);
         requireBuilder(user);
-        return recordPoPayment(user, p2, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => recordPoPayment(user, p2, body));
       }
       if (p2 && p3 === "status" && (method === "PATCH" || method === "POST")) {
         const user = await requireUser(req);

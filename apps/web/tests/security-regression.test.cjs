@@ -6,6 +6,16 @@ const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 const ts = require("typescript");
+const dns = require("node:dns");
+// Unit tests below supply an isolated webhook transport. Stub only their
+// documented example.com endpoint resolution; production SSRF logic and
+// dedicated private-IP / rebinding tests remain unchanged.
+const originalLookup = dns.promises.lookup;
+dns.promises.lookup = async (host, options) => {
+  if (host === "example.com" && options?.all === true) return [{ address: "93.184.216.34", family: 4 }];
+  return originalLookup(host, options);
+};
+after(() => { dns.promises.lookup = originalLookup; });
 
 const WEB_ROOT = path.resolve(__dirname, "..");
 const TMP_COMPILED_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "nb-web-sec-test-"));
@@ -1693,7 +1703,8 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       return state.purchase_order_items.filter((x) => x.purchase_order_id === params[0]);
     }
     if (q.startsWith("select * from goods_receipt_notes where purchase_order_id = $1")) {
-      return state.goods_receipt_notes.filter((g) => g.purchase_order_id === params[0]);
+      return state.goods_receipt_notes.filter((g) => g.purchase_order_id === params[0] &&
+        (!q.includes("idempotency_key =") || g.idempotency_key === params[1]));
     }
     if (q === "select id from goods_receipt_notes where purchase_order_id = $1 and grn_number = $2") {
       return state.goods_receipt_notes.filter((g) => g.purchase_order_id === params[0] && g.grn_number === params[1]);
@@ -1864,7 +1875,8 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select coalesce(sum(amount_paise), 0)::bigint as s from po_payments where invoice_id = $1")) {
       return [{ s: state.po_payments.filter((p) => p.invoice_id === params[0]).reduce((a, b) => a + Number(b.amount_paise || 0), 0) }];
     }
-    if (q === "select id from po_payments where purchase_order_id = $1 and payment_reference = $2") {
+    if (q === "select id from po_payments where purchase_order_id = $1 and payment_reference = $2" ||
+        q === "select * from po_payments where purchase_order_id = $1 and payment_reference = $2") {
       return state.po_payments.filter((p) => p.purchase_order_id === params[0] && p.payment_reference === params[1]);
     }
     if (q.startsWith("insert into po_payments")) {
@@ -2418,6 +2430,10 @@ const realNeon = require(path.join(TMP_COMPILED_DIR, "lib", "neon.js"));
 const patchedNeon = {
   ...realNeon,
   dbConfigured: () => true,
+  // Route behavior unit tests mock the DB. The PostgreSQL test suite exercises
+  // the real same-connection transaction helper, including rollback/concurrency.
+  withSqlTransaction: async (work) => work(),
+  afterSqlCommit: async (callback) => { await callback(); },
   sql: async (query, params) => activeMockDb.sql(query, params),
   sqlOne: async (query, params) => {
     const rows = await activeMockDb.sql(query, params);
@@ -4195,6 +4211,47 @@ describe("Next.js signing secrets & security regression suite", () => {
     });
     assert.equal(pay.status, 200);
     assert.equal(pay.body.balance_paise, 0);
+  });
+
+  it("Stage 2: GRN and payment retries compare persisted payloads and enforce invoice approval and balances", async () => {
+    activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
+    const buyerTok = serverAuth.signToken({ sub: "usr_buyer", role: "buyer", org_id: "org_builder" });
+    const approverTok = serverAuth.signToken({ sub: "usr_approver", role: "approver", org_id: "org_builder" });
+    const vaTok = serverAuth.signToken({ sub: "usr_va", role: "vendor_admin", org_id: "org_va" });
+    await callRoute("POST", "/api/v1/procurement/rfqs/rfq_1/invite-links", { token: buyerTok, body: { vendor_ids: ["vnd_a"], auto_match: false } });
+    const q = await callRoute("POST", "/api/v1/procurement/quotes", { token: vaTok, body: sampleQuoteBody("rfq_1") });
+    const aw = await callRoute("POST", `/api/v1/procurement/quotes/${q.body.quote_id}/award`, { token: approverTok, body: {} });
+    assert.equal(aw.status, 200);
+    const path = `/api/v1/procurement/purchase-orders/${aw.body.po_id}`;
+    const po = await callRoute("GET", path, { token: buyerTok });
+    const poi = po.body.items[0].id;
+    const grnBody = { idempotency_key: "stage2-grn", notes: "First load", items: [{ purchase_order_item_id: poi, received_qty: 30, accepted_qty: 30 }] };
+    const first = await callRoute("POST", path + "/grn", { token: buyerTok, body: grnBody });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    const replay = await callRoute("POST", path + "/grn", { token: buyerTok, body: grnBody });
+    assert.equal(replay.status, 200);
+    assert.equal(replay.body.idempotent_replay, true);
+    assert.equal(replay.body.grn_id, first.body.grn_id);
+    assert.equal((await callRoute("POST", path + "/grn", { token: buyerTok, body: { ...grnBody, notes: "changed" } })).status, 409);
+    assert.equal(activeMockDb.state.goods_receipt_notes.length, 1);
+    const inv = await callRoute("POST", path + "/invoices", { token: vaTok, body: { invoice_number: "INV-ATOMIC", amount_paise: 1000 } });
+    assert.equal(inv.status, 200);
+    const pay = { invoice_id: inv.body.id, payment_reference: "R-STAGE2", amount_paise: 600 };
+    assert.equal((await callRoute("POST", path + "/payments", { token: buyerTok, body: pay })).status, 400);
+    assert.equal((await callRoute("POST", path + "/invoices/" + inv.body.id + "/review", { token: buyerTok, body: { decision: "approved" } })).status, 200);
+    const firstPay = await callRoute("POST", path + "/payments", { token: buyerTok, body: pay });
+    assert.equal(firstPay.status, 200, JSON.stringify(firstPay.body));
+    const replayPay = await callRoute("POST", path + "/payments", { token: buyerTok, body: pay });
+    assert.equal(replayPay.status, 200);
+    assert.equal(replayPay.body.id, firstPay.body.id);
+    assert.equal(replayPay.body.idempotent_replay, true);
+    assert.equal((await callRoute("POST", path + "/payments", { token: buyerTok, body: { ...pay, amount_paise: 601 } })).status, 409);
+    assert.equal((await callRoute("POST", path + "/payments", { token: buyerTok, body: { ...pay, payment_reference: "OVER", amount_paise: 401 } })).status, 400);
+    assert.equal((await callRoute("POST", path + "/invoices/" + inv.body.id + "/review", { token: buyerTok, body: { decision: "rejected" } })).status, 400);
+    assert.equal((await callRoute("POST", path + "/payments", { token: buyerTok, body: { ...pay, payment_reference: "BAL", amount_paise: 400 } })).status, 200);
+    assert.equal(activeMockDb.state.po_invoices.find((i) => i.id === inv.body.id).status, "paid");
+    assert.equal((await callRoute("POST", path + "/payments", { token: buyerTok, body: { payment_reference: "ADVANCE", amount_paise: 100 } })).status, 200);
+    assert.equal(activeMockDb.state.po_payments.length, 3);
   });
 
   it("Batch 13: enforces ₹50k/₹5L approval tiers and records controlled PO revisions", async () => {
