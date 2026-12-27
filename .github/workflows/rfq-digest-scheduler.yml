@@ -1,0 +1,29 @@
+name: RFQ comparison and webhook scheduler
+
+on:
+  schedule:
+    # Poll the due queue every five minutes, offset from the hour.
+    - cron: '2-57/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connect-and-build-production-rfq-digest
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    # Explicit opt-in after both the Vercel and repository secrets are set.
+    if: vars.CB_RFQ_SCHEDULER_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Dispatch due RFQ comparison events and retry pending webhooks
+        env:
+          CRON_SECRET: ${{ secrets.CB_RFQ_CRON_SECRET }}
+        run: python3 scripts/run_rfq_scheduler.py
