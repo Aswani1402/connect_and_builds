@@ -61,20 +61,22 @@ test("real PostgreSQL: pre-PO approvals, distinct approvers, atomic PO issue and
     }
     await seed(1,50000100); await seed(2,6000000); await seed(3,5000000);
     await seed(4,5000000); await seed(5,5000000);
+    await seed(6,50000100); await seed(7,6000000); await seed(8,6000000);
+    await seed(9,50000100); await seed(10,6000000);
     await client.query("commit");
     const {signToken} = require(path.join(src,"lib/server-auth.ts"));
     const route = require(path.join(src,"app/api/v1/[...path]/route.ts"));
     const {NextRequest} = require("next/server");
-    const call = async (method, relative, user) => {
+    const call = async (method, relative, user, body = {}, rawBearer = null) => {
       const req = new NextRequest("http://localhost:3000/api/v1/"+relative, {
-        method,headers:{"content-type":"application/json",authorization:"Bearer "+signToken({sub:user})},
-        ...(method==="POST"?{body:"{}"}:{}),
+        method,headers:{"content-type":"application/json",authorization:"Bearer "+(rawBearer || signToken({sub:user}))},
+        ...(method==="POST"?{body:JSON.stringify(body)}:{}),
       });
       const res = await route[method](req,{params:Promise.resolve({path:relative.split("/")})});
-      const body = await res.json();
-      return {status:res.status,body};
+      const responseBody = await res.json();
+      return {status:res.status,body:responseBody};
     };
-    const act = (quote,action,user) => call("POST",`procurement/quotes/${quote}/${action}`,user);
+    const act = (quote,action,user,body = {}) => call("POST",`procurement/quotes/${quote}/${action}`,user,body);
     const buyer = "usr_t5buyer", a = "usr_t5a", b = "usr_t5b", foreign = "usr_t5foreign";
     let result = await act("qte_t51","award",buyer); assert.equal(result.status,403,JSON.stringify(result.body));
     const requests = await Promise.all([act("qte_t51","approval-request",buyer),act("qte_t51","approval-request",buyer)]);
@@ -154,6 +156,61 @@ test("real PostgreSQL: pre-PO approvals, distinct approvers, atomic PO issue and
     assert.equal((await client.query("select count(*)::int c from purchase_orders where quote_id='qte_t55'")).rows[0].c,0);
     assert.equal((await client.query("select status from quotes where id='qte_t55'")).rows[0].status,"rejected");
     assert.equal((await client.query("select count(*)::int c from audit_logs where action='QUOTE_REJECTED' and entity_id='qte_t55'")).rows[0].c,1);
+
+    // Enforce the expected state at INSERT time: a deferred UPDATE cannot
+    // repair these constraints, so this proves no premature issued PO exists.
+    await client.query(`alter table purchase_orders add constraint stage5_initial_approval_check check (
+      case
+        when quote_id='qte_t56' then status='pending_approval' and approval_status='pending' and required_approvals=2
+        when quote_id='qte_t57' then status='issued' and approval_status='approved' and required_approvals=1
+        when quote_id='qte_t58' then status='pending_approval' and approval_status='pending' and required_approvals=1
+        when quote_id='qte_t59' then status='pending_approval' and approval_status='pending' and required_approvals=2
+        else true end
+    )`);
+    const initialState = async (quote, expectedStatus, expectedApproval, expectedRequired, expectedApproverIds) => {
+      const {rows:[row]} = await client.query("select id,status,approval_status,required_approvals,revision from purchase_orders where quote_id=$1",[quote]);
+      assert.ok(row);
+      assert.deepEqual([row.status,row.approval_status,row.required_approvals,row.revision],[expectedStatus,expectedApproval,expectedRequired,1]);
+      const {rows:records} = await client.query("select approver_user_id from purchase_order_approvals where purchase_order_id=$1 order by approval_level",[row.id]);
+      assert.deepEqual(records.map(record=>record.approver_user_id),expectedApproverIds);
+      return row.id;
+    };
+    // Legacy portal direct approver gets exactly one credit, with the correct
+    // initial pending state for the second tier, and issued for the first.
+    result = await act("qte_t56","award",a,{notes:"First approval"});
+    assert.equal(result.status,200,JSON.stringify(result.body));
+    assert.equal(result.body.po_status,"pending_approval");
+    const pendingPo = await initialState("qte_t56","pending_approval","pending",2,[a]);
+    result = await act("qte_t57","award",a);
+    assert.equal(result.status,200,JSON.stringify(result.body));
+    assert.equal(result.body.po_status,"issued");
+    await initialState("qte_t57","issued","approved",1,[a]);
+
+    // Actual machine-to-machine selection API must not credit an API key
+    // as a human approver. Both manual thresholds are pending from insertion.
+    const issuedKey = await call("POST","integrations/api-keys",buyer,{label:"Disposable ERP test"});
+    assert.equal(issuedKey.status,200,JSON.stringify(issuedKey.body));
+    for (const [number,required] of [[8,1],[9,2]]) {
+      result = await call("POST",`integrations/rfqs/rfq_t5${number}/selection`,null,{quotation_reference:`qte_t5${number}`},issuedKey.body.api_key);
+      assert.equal(result.status,200,JSON.stringify(result.body));
+      assert.equal(result.body.requires_manual_approval,true);
+      assert.equal(result.body.po_status,"pending_approval");
+      await initialState(`qte_t5${number}`,"pending_approval","pending",required,[]);
+    }
+    await client.query("alter table purchase_orders drop constraint stage5_initial_approval_check");
+    result = await call("POST",`procurement/purchase-orders/${pendingPo}/approvals`,b,{reason:"Second approval"});
+    assert.equal(result.status,200,JSON.stringify(result.body));
+    assert.equal(result.body.issued,true);
+    await initialState("qte_t56","issued","approved",2,[a,b]);
+
+    // Failure inserting a credited first approval rolls back the complete
+    // award, not merely the approval record after an issued PO was committed.
+    await client.query("alter table purchase_order_approvals add constraint stage5_injected_approval_failure check (reason <> 'inject-approval-failure')");
+    result = await act("qte_t510","award",a,{notes:"inject-approval-failure"});
+    assert.equal(result.status,500);
+    assert.equal((await client.query("select count(*)::int c from purchase_orders where quote_id='qte_t510'")).rows[0].c,0);
+    assert.equal((await client.query("select status from quotes where id='qte_t510'")).rows[0].status,"submitted");
+    assert.equal((await client.query("select status from rfqs where id='rfq_t510'")).rows[0].status,"open");
   } finally {
     Module._resolveFilename=originalResolve;
     if (previousTs) require.extensions[".ts"]=previousTs; else delete require.extensions[".ts"];

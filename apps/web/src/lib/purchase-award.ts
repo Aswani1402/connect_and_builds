@@ -136,7 +136,7 @@ async function recordInitialDeliveryAndEvents(poRow: any, actorUserId: string, p
         resolvedDeliveryId,
         poRow.org_id,
         poRow.vendor_id,
-        "Purchase Order issued; awaiting vendor acceptance",
+        poStatus === "issued" ? "Purchase Order issued; awaiting vendor acceptance" : "Purchase Order awaiting approval; not issued",
         actorUserId,
         "system",
       ],
@@ -207,14 +207,15 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
       ? "pending_approval"
       : "issued";
   const approvalStatus = requiredApprovals === 0 ? "not_required" : poStatus === "issued" ? "approved" : "pending";
+  const creditApproval = requiredApprovals > 0 && input.creditFirstApproval && !preapproved;
 
   const executeAtomicAward = async (useCounters: boolean, fallbackPoNumber: string) => {
     const poId = newId("po");
     const poPdfUrl = `/api/v1/procurement/purchase-orders/${poId}/pdf`;
     // All values in these two SQL fragments are constants or a bounded 0/1/2 policy tier.
     // Approval metadata and decisions must commit together with the newly issued PO.
-    const approvalColumns = preapproved ? ", approval_status, required_approvals" : "";
-    const approvalValues = preapproved ? `, 'approved', ${requiredApprovals}` : "";
+    const approvalColumns = ", approval_status, required_approvals, revision";
+    const approvalValues = `, '${approvalStatus}', ${requiredApprovals}, 1`;
     const approvalInsert = preapproved ? `ins_po_approvals as (
          insert into purchase_order_approvals (
            id, purchase_order_id, approver_user_id, approval_level, decision, reason, created_at, updated_at
@@ -225,6 +226,13 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
                 'approved', d.reason, d.created_at, now()
          from ins_po p join quote_approval_decisions d on d.quote_id = p.quote_id
          returning id
+       ),` : creditApproval ? `ins_po_approvals as (
+         insert into purchase_order_approvals (
+           id, purchase_order_id, approver_user_id, approval_level, decision, reason, created_at, updated_at
+         )
+         select 'poa_' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 26),
+                p.id, $3, 1, 'approved', coalesce($6, 'Award approval'), now(), now()
+         from ins_po p returning id
        ),` : "";
     const approvalGuard = preapproved
       ? `and cb_quote_preapproval_ready(r.org_id, q.id, ${requiredApprovals})`
@@ -279,7 +287,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
                     when length(s.last_value::text) >= 4 then s.last_value::text
                     else lpad(s.last_value::text, 4, '0')
                   end,
-                  'issued',
+                  '${poStatus}',
                   e.subtotal_paise, e.tax_paise, e.delivery_paise, coalesce(e.other_charges_paise, 0), e.total_paise,
                   e.delivery_date, e.delivery_address, e.payment_terms,
                   coalesce($6, e.quote_notes), $7,
@@ -312,7 +320,7 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
              delivery_status, created_by, created_at, updated_at${approvalColumns}
            )
            select $4, e.rfq_org_id, e.project_id, e.rfq_id, e.quote_id, e.vendor_id,
-                  $5::text, 'issued',
+                  $5::text, '${poStatus}',
                   e.subtotal_paise, e.tax_paise, e.delivery_paise, coalesce(e.other_charges_paise, 0), e.total_paise,
                   e.delivery_date, e.delivery_address, e.payment_terms,
                   coalesce($6, e.quote_notes), $7,
@@ -602,28 +610,8 @@ export async function awardQuoteCore(input: AwardQuoteInput) {
     throw new PurchaseAwardError(400, "This RFQ or quotation is no longer eligible to be awarded.");
   }
 
-  const creditApproval = requiredApprovals > 0 && input.creditFirstApproval && !preapproved;
-  if (requiredApprovals > 0 && !preapproved) {
-    await sql(
-      `update purchase_orders
-       set status = $1, approval_status = $2, required_approvals = $3,
-           revision = coalesce(revision, 1), updated_at = now()
-       where id = $4`,
-      [poStatus, approvalStatus, requiredApprovals, result.po_id],
-      { readOnly: false }
-    );
-    if (creditApproval) {
-      await sql(
-        `insert into purchase_order_approvals (
-           id, purchase_order_id, approver_user_id, approval_level, decision, reason,
-           created_at, updated_at
-         ) values ($1, $2, $3, 1, 'approved', $4, now(), now())`,
-        [newId("poa"), result.po_id, actorUserId, awardNotes || "Award approval"],
-        { readOnly: false }
-      );
-    }
-  }
-
+  // Initial PO status and every credited approval were committed in the award
+  // statement; a pending PO can never become visible as issued between writes.
   // Preserve the initial revision snapshot and persistent delivery/order history.
   // Best-effort so older databases or additive tables cannot block a valid award.
   try {

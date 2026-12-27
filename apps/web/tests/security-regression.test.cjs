@@ -1520,10 +1520,14 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         err.constraint = "ix_purchase_orders_po_number";
         throw err;
       }
+      const initialApproval = q.match(/now\(\), now\(\), '(not_required|pending|approved)', ([012]), 1/);
+      assert.ok(initialApproval, "PO creation CTE must set initial approval metadata");
+      const [, initialApprovalStatus, initialRequired] = initialApproval;
       const poRow = {
         id: params[3], org_id: rfqRow.org_id, project_id: reqRow.project_id,
         rfq_id: rfqRow.id, quote_id: qRow.id, vendor_id: qRow.vendor_id,
-        po_number: poNumber, status: "issued",
+        po_number: poNumber, status: initialApprovalStatus === "pending" ? "pending_approval" : "issued",
+        approval_status: initialApprovalStatus, required_approvals: Number(initialRequired), revision: 1,
         subtotal_paise: qRow.subtotal_paise, tax_paise: qRow.tax_paise,
         delivery_paise: qRow.delivery_paise, total_paise: qRow.total_paise,
         delivery_date: reqRow.delivery_date, delivery_address: reqRow.delivery_address,
@@ -1534,12 +1538,12 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       qRow.status = "awarded";
       reqRow.status = "awarded";
       state.purchase_orders.push(poRow);
-      if (q.includes("ins_po_approvals as")) {
-        poRow.approval_status = "approved";
-        poRow.required_approvals = quoteApprovalTier(rfqRow.org_id,qRow.total_paise);
+      if (q.includes("ins_po_approvals as") && q.includes("join quote_approval_decisions d")) {
         state.quote_approval_decisions.filter(d => d.quote_id === qRow.id).forEach((d,index) => {
           state.purchase_order_approvals.push({id:`poa_${index}`,purchase_order_id:poRow.id,approver_user_id:d.approver_user_id,decision:"approved",approval_level:index+1,created_at:d.created_at,reason:d.reason});
         });
+      } else if (q.includes("ins_po_approvals as")) {
+        state.purchase_order_approvals.push({id:`poa_${crypto.randomUUID()}`,purchase_order_id:poRow.id,approver_user_id:params[2],decision:"approved",approval_level:1,created_at:nextIso(),reason:params[5] || "Award approval"});
       }
       const qLines = state.quote_line_items.filter((li) => li.quote_id === qRow.id);
       for (const li of qLines) {

@@ -781,10 +781,14 @@ function createConcurrentMockDb({
           throw err;
         }
 
+        const initialApproval = q.match(/now\(\), now\(\), '(not_required|pending|approved)', ([012]), 1/);
+        assert.ok(initialApproval, "PO creation CTE must set initial approval metadata");
+        const [, initialApprovalStatus, initialRequired] = initialApproval;
         const poRow = {
           id: params[3], org_id: rfqRow.org_id, project_id: reqRow.project_id,
           rfq_id: rfqRow.id, quote_id: qRow.id, vendor_id: qRow.vendor_id,
-          po_number: poNumber, status: "issued",
+          po_number: poNumber, status: initialApprovalStatus === "pending" ? "pending_approval" : "issued",
+          approval_status: initialApprovalStatus, required_approvals: Number(initialRequired), revision: 1,
           subtotal_paise: qRow.subtotal_paise, tax_paise: qRow.tax_paise,
           delivery_paise: qRow.delivery_paise, total_paise: qRow.total_paise,
           delivery_date: reqRow.delivery_date, delivery_address: reqRow.delivery_address,
@@ -795,6 +799,9 @@ function createConcurrentMockDb({
         qRow.status = "awarded";
         reqRow.status = "awarded";
         state.purchase_orders.push(poRow);
+        if (q.includes("ins_po_approvals as") && !q.includes("join quote_approval_decisions d")) {
+          state.purchase_order_approvals.push({id:`poa_${crypto.randomUUID()}`,purchase_order_id:poRow.id,approver_user_id:params[2],decision:"approved",approval_level:1,created_at:nextIso(),reason:params[5] || "Award approval"});
+        }
         for (const li of state.quote_line_items.filter((x) => x.quote_id === qRow.id)) {
           state.purchase_order_items.push({ id: `poi_${crypto.randomUUID().slice(0, 12)}`, purchase_order_id: poRow.id, quote_line_item_id: li.id });
         }
