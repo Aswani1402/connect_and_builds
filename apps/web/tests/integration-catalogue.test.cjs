@@ -1003,7 +1003,16 @@ describe("Connected Catalogue, Unit Normalization & Builder Integrations", () =>
     assert.deepEqual(mats.items[0].aliases, ["Portland 53 Cement"]);
   });
 
-  it("enforces PUT /vendors/{id} auth guard, webhook encryption/signing, idempotency & quote qty locking", async () => {
+  it("enforces PUT /vendors/{id} auth guard, webhook encryption/signing, idempotency & quote qty locking", async (t) => {
+    // This test supplies a mock HTTP transport. Resolve only its fixture
+    // domain deterministically; production SSRF validation is unchanged.
+    const dns = require("node:dns").promises;
+    t.mock.method(dns, "lookup", async (hostname, options) => {
+      assert.equal(hostname, "example.com");
+      assert.equal(options.all, true);
+      return [{ address: "93.184.216.34", family: 4 }];
+    });
+    t.after(() => integrationsMod.setWebhookPostTransport());
     mockDbConfigured = true;
     // 1. Unauthenticated PUT /vendors/{id} rejected with 401
     const putReq = new Request("http://localhost:3000/api/v1/vendors/vnd_pub", {
