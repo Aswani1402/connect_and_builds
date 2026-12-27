@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { fetchApi } from "@/lib/api";
+import { VendorVerificationTick, isVendorDisplayVerified } from "@/components/vendors/VendorVerificationTick";
 
 interface ServiceProviderMatch {
   vendor_id: string;
@@ -12,6 +13,7 @@ interface ServiceProviderMatch {
   district: string;
   pincode: string;
   is_verified: boolean;
+  display_verified?: boolean;
   products_summary: string | null;
   service_unit: string;
   service_area: string;
@@ -203,7 +205,7 @@ export default function ServiceDetailPage() {
                   onChange={(e) => setVerifiedOnly(e.target.checked)}
                   className="w-4 h-4 accent-[#2C2624]"
                 />
-                Verified Only
+                Verified Vendors Only
               </label>
             </div>
           </div>
@@ -244,29 +246,20 @@ export default function ServiceDetailPage() {
                 const renderCard = (v: ServiceProviderMatch) => (
                   <div
                     key={v.vendor_id}
-                    className="border-4 border-[#2C2624] bg-white shadow-[4px_4px_0px_#2C2624] p-6 flex flex-col justify-between space-y-4"
+                    className={`border-4 ${isVendorDisplayVerified(v) ? "border-green-700 bg-green-50" : "border-[#2C2624] bg-white"} shadow-[4px_4px_0px_#2C2624] p-6 flex flex-col justify-between space-y-4`}
                   >
                     <div>
                       <div className="flex flex-wrap justify-between gap-2 mb-3">
                         <span className="text-[10px] font-black uppercase px-2 py-0.5 bg-[#FFE1C3] border-2 border-[#2C2624]">
                           {v.match_type.replace("_", " ")}
                         </span>
-                        {v.is_verified ? (
-                          <span className="text-[10px] font-black uppercase px-2 py-0.5 bg-[#2C2624] text-white">
-                            ✓ VERIFIED PROVIDER
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-black uppercase px-2 py-0.5 bg-white border-2 border-[#2C2624]">
-                            UNVERIFIED LISTING
-                          </span>
-                        )}
                       </div>
 
                       <Link
                         href={`/vendors/${v.vendor_id}`}
-                        className="text-lg font-black uppercase hover:text-[#B94D24] transition block"
+                        className="text-lg font-black uppercase hover:text-[#B94D24] transition flex items-center gap-2"
                       >
-                        {v.name}
+                        {v.name}<VendorVerificationTick verified={isVendorDisplayVerified(v)} />
                       </Link>
                       <div className="mt-1 text-xs font-bold uppercase text-[#2C2624]/80">
                         📍 {v.service_area || `${v.town}, ${v.district}`} &bull; Rate Unit: {v.service_unit}
@@ -330,7 +323,7 @@ export default function ServiceDetailPage() {
                             Candidate Service Directory Matches ({candidateList.length})
                           </h3>
                           <span className="text-[10px] font-black uppercase px-2 py-0.5 bg-[#FFE1C3] border border-[#2C2624]">
-                            Directory Leads • Pending Verification
+                            Directory Leads • Mapping or Business Approval Pending
                           </span>
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">{candidateList.map(renderCard)}</div>

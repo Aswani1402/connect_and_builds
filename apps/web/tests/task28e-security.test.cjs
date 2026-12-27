@@ -142,6 +142,39 @@ beforeEach(() => {
   sqlOneImpl = async () => null;
 });
 
+describe("vendor phone verification delivery safety", () => {
+  it("rejects hosted-preview mock codes before writing any challenge", async () => {
+    const previous = process.env.VERCEL_ENV;
+    process.env.VERCEL_ENV = "preview";
+    let writes = 0;
+    sqlImpl = async () => { writes++; return []; };
+    try {
+      await assert.rejects(wa.issueOtp("+919842100001", { purpose: "vendor_verify:vnd_1" }), /not configured/);
+      assert.equal(writes, 0);
+    } finally {
+      if (previous === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = previous;
+    }
+  });
+  it("failed or queued provider challenges cannot be verified even with the exact code", async () => {
+    let writes = 0;
+    sqlImpl = async () => { writes++; return []; };
+    const phone = "+919842100001";
+    const row = { id: "wot_1", phone, purpose: "vendor_verify:vnd_1", code_hash: wa.hashOtp(phone, "123456"),
+      expires_at: new Date(Date.now() + 60_000).toISOString(), attempts: 0, max_attempts: 5 };
+    for (const delivery_status of ["failed", "queued", "invalidated"]) {
+      sqlOneImpl = async () => ({ ...row, delivery_status, provider_message_id: null });
+      await assert.rejects(wa.verifyOtp(phone, "123456", { purpose: row.purpose }), /not delivered/);
+    }
+    assert.equal(writes, 0);
+    sqlOneImpl = async (query) => String(query).trim().startsWith("select") ?
+      { ...row, delivery_status: "sent", provider_message_id: "wamid.real-test" } : { id: row.id };
+    const verified = await wa.verifyOtp(phone, "123456", { purpose: row.purpose });
+    assert.equal(verified.delivery_status, "verified");
+    assert.equal(verified.provider_message_id, "wamid.real-test");
+  });
+});
+
 function b64url(input) {
   return Buffer.from(typeof input === "string" ? input : JSON.stringify(input)).toString("base64url");
 }

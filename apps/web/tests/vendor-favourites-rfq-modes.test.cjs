@@ -24,9 +24,11 @@ test("phone confirmation BFF invalidates prior confirmed row and checks vendor a
 });
 
 test("phone badge SQL normalizes formatted numbers without JavaScript escape loss", () => {
-  assert.ok(!route.includes("'\\D'"), "single backslash regex in a template literal loses its escape");
-  assert.match(route, /regexp_replace\(coalesce\(vpc\.phone_normalized,''\), '\[\^0-9\]','',\s*'g'\)/);
-  assert.match(route, /regexp_replace\(coalesce\(v\.phone,''\), '\[\^0-9\]','',\s*'g'\)/);
+  const proofSql = fs.readFileSync(path.join(__dirname, "..", "src", "lib", "public-vendor.ts"), "utf8");
+  const source = route + proofSql;
+  assert.ok(!source.includes("'\\D'"), "single backslash regex in a template literal loses its escape");
+  assert.match(proofSql, /regexp_replace\(coalesce\(vpc\.phone_normalized,''\), '\[\^0-9\]','',\s*'g'\)/);
+  assert.match(proofSql, /regexp_replace\(coalesce\(v\.phone,''\), '\[\^0-9\]','',\s*'g'\)/);
 });
 test("RFQ dropdown has four choices, including link-only, and preserves direct vendor flow", () => {
   assert.match(form, /type RecipientMode = "matching" \| "favourites" \| "all";/);
@@ -127,4 +129,27 @@ test("RFQ share uses a distinct capability and explicit private guest claim, not
   assert.ok(guest.includes("claim-share"));
   const dashboard = fs.readFileSync(path.join(__dirname,"..","src","app","portal","builder","page.tsx"),"utf8");
   assert.ok(dashboard.includes("setCreatedRfqForShare(res.rfq_id)"));
+});
+
+test("service and vendor views render the same small green tick, without deriving verification from notification consent", () => {
+  const ts = require("typescript");
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const src = path.join(__dirname, "..", "src");
+  const tickSource = fs.readFileSync(path.join(src, "components/vendors/VendorVerificationTick.tsx"), "utf8");
+  const compiled = ts.transpileModule(tickSource, {compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}});
+  const exports = {};
+  new Function("require","exports",compiled.outputText)(require,exports);
+  const { VendorVerificationTick, isVendorDisplayVerified } = exports;
+  assert.equal(isVendorDisplayVerified({ whatsapp_opt_in: true, granted: true }), false);
+  assert.equal(isVendorDisplayVerified({ display_verified: false, is_verified: true }), false);
+  assert.equal(isVendorDisplayVerified({ display_verified: true, phone_confirmed_by_builder: true }), true);
+  assert.equal(renderToStaticMarkup(React.createElement(VendorVerificationTick,{verified:false})), "");
+  assert.match(renderToStaticMarkup(React.createElement(VendorVerificationTick,{verified:true})), /bg-green-700/);
+  const service = fs.readFileSync(path.join(src, "app/services/[id]/page.tsx"),"utf8");
+  assert.match(service, /VendorVerificationTick verified=\{isVendorDisplayVerified\(v\)\}/);
+  const portal = fs.readFileSync(path.join(src,"app/portal/vendor/page.tsx"),"utf8");
+  assert.match(portal, /VendorVerificationTick verified=\{storeData.display_verified\}/);
+  assert.match(portal, /\/vendors\/me\/phone-verification\//);
+  assert.doesNotMatch(portal, /Granted & phone verified|setWaVerified|\/notifications\/whatsapp\/otp\/verify/);
 });

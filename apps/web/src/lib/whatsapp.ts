@@ -33,7 +33,9 @@ function isProductionRuntime(): boolean {
   )
     .trim()
     .toLowerCase();
-  if (explicit) return explicit === "production" || explicit === "prod";
+  // Hosted previews can share the production database; never expose mock codes there.
+  if (process.env.VERCEL || process.env.VERCEL_ENV || process.env.VERCEL_TARGET_ENV) return true;
+  if (explicit) return explicit === "production" || explicit === "prod" || explicit === "preview";
   return process.env.NODE_ENV === "production";
 }
 
@@ -511,10 +513,10 @@ export async function issueOtp(
   const purpose = opts.purpose || OTP_PURPOSE_PHONE_VERIFICATION;
   const ttlMinutes = Math.max(1, opts.ttlMinutes || OTP_TTL_MINUTES);
   const maxAttempts = opts.maxAttempts || OTP_MAX_ATTEMPTS;
-  await ensureDefaultTemplates();
   if (isProductionRuntime() && getWhatsAppProvider().name === "mock") {
     throw new OTPError("Verification service is not configured.");
   }
+  await ensureDefaultTemplates();
   const recentRows = await sql<any>(
     `select created_at from whatsapp_otps
       where phone = $1 and purpose = $2 and created_at >= now() - interval '${OTP_RATE_WINDOW_SECONDS} seconds'
@@ -619,6 +621,10 @@ export async function verifyOtp(
     [normalized, purpose]
   );
   if (!row) throw new OTPError("No active verification code. Please request a new one.");
+  if (!row.provider_message_id || !["sent", "delivered", "read", "mock_sent"].includes(String(row.delivery_status)) ||
+      (isProductionRuntime() && String(row.provider_message_id).startsWith("wamid.mock."))) {
+    throw new OTPError("Verification code was not delivered. Please request a new one.");
+  }
 
   const expiresAt = new Date(row.expires_at);
   if (!Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
@@ -645,8 +651,8 @@ export async function verifyOtp(
     // A concurrent phone edit or newer OTP must not resurrect an invalidated proof.
     const confirmed = await sqlOne<any>(`update whatsapp_otps
       set consumed_at=now(), delivery_status='verified', updated_at=now()
-      where id=$1 and consumed_at is null and delivery_status <> 'invalidated'
-        and expires_at > now() and attempts < max_attempts returning id`, [row.id]);
+      where id=$1 and consumed_at is null and delivery_status in ('sent','delivered','read','mock_sent')
+        and provider_message_id is not null and expires_at > now() and attempts < max_attempts returning id`, [row.id]);
     if (!confirmed) throw new OTPError("Verification code is no longer active. Request a new one.");
   } else {
     await sql(

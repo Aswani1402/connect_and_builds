@@ -1,4 +1,4 @@
-import { iso, money, num } from "@/lib/neon";
+import { iso, money, num, sql } from "@/lib/neon";
 
 /**
  * Public (unauthenticated) vendor serialization.
@@ -17,15 +17,42 @@ export function isPublicVendorRow(row: any): boolean {
   return Boolean(row?.is_active) && Boolean(row?.is_public_directory);
 }
 
-function normalizePhone(raw: unknown): string {
-  return String(raw ?? "").replace(/[^0-9]/g, "").slice(-10);
+// Both forms of contact proof are bound to the vendor's current phone number.
+export const VENDOR_PHONE_OTP_PREFIX = "vendor_verify:";
+const CURRENT_PHONE_DIGITS = "regexp_replace(coalesce(v.phone,''), '[^0-9]','','g')";
+const BUILDER_PHONE_MATCH = `vpc.vendor_id = v.id and vpc.status = 'confirmed' and vpc.invalidated_at is null
+    and vpc.confirmed_after_call = true
+    and length(right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10)) = 10
+    and right(regexp_replace(coalesce(vpc.phone_normalized,''), '[^0-9]','','g'),10)
+      = right(${CURRENT_PHONE_DIGITS},10)`;
+export const VENDOR_BUILDER_VERIFIED_SQL = `exists (
+  select 1 from vendor_phone_confirmations vpc where ${BUILDER_PHONE_MATCH}
+)`;
+export const VENDOR_BUILDER_CONFIRMED_AT_SQL = `(
+  select max(vpc.created_at) from vendor_phone_confirmations vpc where ${BUILDER_PHONE_MATCH}
+)`;
+export const VENDOR_SELF_VERIFIED_SQL = `exists (
+  select 1 from whatsapp_otps wot
+  where wot.purpose = '${VENDOR_PHONE_OTP_PREFIX}' || v.id
+    and wot.delivery_status = 'verified' and wot.consumed_at is not null
+    and wot.provider_message_id is not null and wot.provider_message_id not like 'wamid.mock.%'
+    and wot.phone = '+91' || right(${CURRENT_PHONE_DIGITS},10)
+    and ${CURRENT_PHONE_DIGITS} ~ '^(0091|91|0)?[6-9][0-9]{9}$'
+)`;
+
+/** Fetch contact evidence for a matched set in one query without exposing OTPs or private notes. */
+export async function loadVendorContactProofs(vendorIds: string[]) {
+  const ids = [...new Set(vendorIds)];
+  if (!ids.length) return [];
+  const placeholders = ids.map((_, i) => '$' + (i + 1)).join(',');
+  return sql<any>(`select v.id, ${VENDOR_BUILDER_VERIFIED_SQL} as phone_confirmed_by_builder,
+    ${VENDOR_SELF_VERIFIED_SQL} as phone_confirmed_by_vendor, v.phone
+    from vendors v where v.id in (${placeholders})`, ids);
 }
 
 function hasPhoneConfirmedBadge(row: any): boolean {
-  if (typeof row.phone_confirmed_by_builder === "boolean") return row.phone_confirmed_by_builder;
-  const current = normalizePhone(row.phone);
-  const confirmed = normalizePhone(row.confirmed_phone_normalized || row.confirmed_phone);
-  return Boolean(row.phone_confirmed_at && current && confirmed && current === confirmed && String(row.phone_confirmed_status || "") === "confirmed");
+  // Never infer shared verification from a favourite or a stale/partial contact record.
+  return row.phone_confirmed_by_builder === true;
 }
 
 /** Fields allowed on a public vendor card (directory listing / detail header). */
@@ -47,8 +74,8 @@ export function serializePublicVendor(row: any) {
     is_verified: businessVerified,
     business_verified: businessVerified,
     phone_confirmed_by_builder: phoneConfirmed,
-    phone_confirmed_by_vendor: Boolean(row.phone_confirmed_by_vendor),
-    display_verified: businessVerified || phoneConfirmed || Boolean(row.phone_confirmed_by_vendor),
+    phone_confirmed_by_vendor: (row.phone_confirmed_by_vendor === true),
+    display_verified: businessVerified || phoneConfirmed || (row.phone_confirmed_by_vendor === true),
     phone_confirmed_at: row.phone_confirmed_at || null,
     phone: maskVendorPhone(row.phone),
   };
@@ -56,6 +83,7 @@ export function serializePublicVendor(row: any) {
 
 /** Fields allowed on a public vendor match result (material/service/requirement matching). */
 export function serializePublicVendorMatch(row: any) {
+  const verification = serializePublicVendor(row);
   return {
     vendor_id: row.id,
     name: row.name,
@@ -67,7 +95,10 @@ export function serializePublicVendorMatch(row: any) {
     description: row.description ?? null,
     logo_url: row.logo_url ?? null,
     is_verified: Boolean(row.is_verified),
-    display_verified: serializePublicVendor(row).display_verified,
+    business_verified: verification.business_verified,
+    phone_confirmed_by_builder: verification.phone_confirmed_by_builder,
+    phone_confirmed_by_vendor: verification.phone_confirmed_by_vendor,
+    display_verified: verification.display_verified,
     phone_masked: maskVendorPhone(row.phone),
   };
 }

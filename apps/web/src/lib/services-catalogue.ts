@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { num, sql, sqlOne } from "@/lib/neon";
-import { serializePublicVendorMatch } from "@/lib/public-vendor";
+import { loadVendorContactProofs, serializePublicVendorMatch } from "@/lib/public-vendor";
 import {
   fallbackServiceCategories,
   fallbackServices,
@@ -307,6 +307,12 @@ export async function getServiceVendors(req: NextRequest, serviceRef: string) {
     }
   }
 
+  // Directory-wide contact verification is independent of approval of this specific service.
+  for (const proof of await loadVendorContactProofs(Array.from(matched.keys()))) {
+    const entry = matched.get(proof.id);
+    if (entry) Object.assign(entry.vendor, proof);
+  }
+
   const results: any[] = [];
   let verifiedCount = 0;
   let candidateCount = 0;
@@ -314,12 +320,13 @@ export async function getServiceVendors(req: NextRequest, serviceRef: string) {
   for (const entry of matched.values()) {
     const v = entry.vendor;
     if (townFilter && !String(v.town || "").toLowerCase().includes(townFilter)) continue;
-    if (verifiedOnly && !v.is_verified) continue;
-    if (v.is_verified) verifiedCount++;
+    const publicVendor = serializePublicVendorMatch(v);
+    if (verifiedOnly && !publicVendor.display_verified) continue;
+    if (publicVendor.display_verified) verifiedCount++;
     else candidateCount++;
 
     results.push({
-      ...serializePublicVendorMatch(v),
+      ...publicVendor,
       service_unit: entry.service_unit,
       service_area: entry.service_area,
       mapping_status: entry.mapping_status,
@@ -331,7 +338,7 @@ export async function getServiceVendors(req: NextRequest, serviceRef: string) {
 
   results.sort((a, b) => {
     const score = (r: any) =>
-      (r.match_type === "verified_mapping" ? 20 : r.match_type === "candidate_mapping" ? 10 : 0) + (r.is_verified ? 5 : 0);
+      (r.match_type === "verified_mapping" ? 20 : r.match_type === "candidate_mapping" ? 10 : 0) + (r.display_verified ? 5 : 0);
     const diff = score(b) - score(a);
     return diff !== 0 ? diff : String(a.name).localeCompare(String(b.name));
   });

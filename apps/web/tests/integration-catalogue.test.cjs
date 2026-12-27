@@ -107,6 +107,8 @@ const mockState = {
   ],
   vendor_materials: [{ id: "vm_1", vendor_id: "vnd_pub", material_id: "mat_1", mapping_status: "verified", mapping_source: "admin", vendor_unit: "Bags", is_active: true }],
   vendor_services: [],
+  vendor_phone_confirmations: [],
+  whatsapp_otps: [],
   vendor_categories: [],
   projects: [{ id: "prj_1", org_id: "org_b1", name: "Site A", project_code: "PRJ-001", site_address: "Nagercoil", town: "Nagercoil", status: "active" }],
   requirements: [],
@@ -643,6 +645,25 @@ async function mockSql(rawQuery, params = []) {
         return { ...s, cat_name: cat?.name || "Earthwork" };
       });
   }
+  if (q.startsWith("select v.id, exists (") && q.includes("as phone_confirmed_by_builder")) {
+    // The real handler must request current-number, post-call and non-mock evidence.
+    assert.match(q, /vpc.confirmed_after_call = true/);
+    assert.match(q, /vpc.invalidated_at is null/);
+    assert.ok(q.includes("wot.provider_message_id not like 'wamid.mock.%'"));
+    assert.ok(q.includes("wot.purpose = 'vendor_verify:' || v.id"));
+    const digits = (number) => String(number || "").replace(/[^0-9]/g, "").slice(-10);
+    return mockState.vendors.filter(v => params.includes(v.id)).map(v => ({
+      id: v.id,
+      phone: v.phone,
+      phone_confirmed_by_builder: mockState.vendor_phone_confirmations.some(p =>
+        p.vendor_id === v.id && p.status === "confirmed" && p.confirmed_after_call && !p.invalidated_at &&
+        digits(p.phone_normalized).length === 10 && digits(p.phone_normalized) === digits(v.phone)),
+      phone_confirmed_by_vendor: mockState.whatsapp_otps.some(p =>
+        p.purpose === "vendor_verify:" + v.id && p.delivery_status === "verified" && p.consumed_at &&
+        p.provider_message_id && !p.provider_message_id.startsWith("wamid.mock.") &&
+        p.phone === "+91" + digits(v.phone)),
+    }));
+  }
   if (q.startsWith("select vsm.mapping_status")) {
     return mockState.vendor_services
       .filter((m) => m.service_id === params[0] && m.is_active && m.mapping_status !== "rejected")
@@ -1139,6 +1160,71 @@ describe("Connected Catalogue, Unit Normalization & Builder Integrations", () =>
     );
     assert.equal(revRes.status, 401, await revRes.clone().text());
     integrationsMod.setWebhookPostTransport();
+  });
+
+  it("uses actual vendor contact evidence on service matches without promoting candidate services", async () => {
+    const fixtures = ["business", "builder", "owner", "stale", "mock", "uncalled", "invalidated", "consent", "private"].map((key, i) => ({
+      id: "vnd_proof_" + key, name: key, phone: "984210020" + i,
+      is_verified: key === "business", verification_status: key === "business" ? "verified" : "unverified",
+      is_active: true, is_public_directory: key !== "private", town: "Test town", district: "Kanyakumari",
+      whatsapp_opt_in: key === "consent",
+    }));
+    const [business, builder, owner, stale, mock, uncalled, invalidated, consent, hidden] = fixtures;
+    const confirmation = (v, phone, extra = {}) => ({
+      vendor_id: v.id, phone_normalized: phone, status: "confirmed", confirmed_after_call: true,
+      invalidated_at: null, ...extra,
+    });
+    const otp = (v, provider) => ({
+      purpose: "vendor_verify:" + v.id, phone: "+91" + v.phone, delivery_status: "verified",
+      consumed_at: "2026-12-27T00:00:00Z", provider_message_id: provider,
+    });
+    mockState.vendors.push(...fixtures);
+    mockState.vendor_services.push(...fixtures.map(v => ({
+      vendor_id: v.id, service_id: "svc_1", mapping_status: [business.id, owner.id].includes(v.id) ? "verified" : "candidate",
+      is_active: true,
+    })));
+    mockState.vendor_phone_confirmations.push(
+      confirmation(builder, "+91 " + builder.phone),
+      confirmation(stale, "9842111111"),
+      confirmation(uncalled, uncalled.phone, { confirmed_after_call: false }),
+      confirmation(invalidated, invalidated.phone, { invalidated_at: "2026-12-27T00:00:00Z" }),
+      confirmation(hidden, hidden.phone),
+    );
+    mockState.whatsapp_otps.push(otp(owner, "wamid.real-test"), otp(mock, "wamid.mock.synthetic"));
+    try {
+      const endpoint = "http://localhost:3000/api/v1/services/svc_1/vendors";
+      const get = async (suffix = "") => {
+        const response = await catchAllMod.GET(new Request(endpoint + suffix), { params: Promise.resolve({ path: ["services", "svc_1", "vendors"] }) });
+        assert.equal(response.status, 200, await response.clone().text());
+        return response.json();
+      };
+      const result = await get();
+      const byId = Object.fromEntries(result.vendors.map(v => [v.vendor_id, v]));
+      assert.equal(result.verified_count, 3);
+      assert.equal(result.candidate_count, 5);
+      assert.equal(result.approved_count, 1);
+      assert.deepEqual(result.approved_vendors.map(v => v.vendor_id), [business.id]);
+      assert.equal(byId[builder.id].display_verified, true);
+      assert.equal(byId[builder.id].phone_confirmed_by_builder, true);
+      assert.equal(byId[builder.id].is_verified, false, "a call must not grant administrative business approval");
+      assert.equal(byId[owner.id].phone_confirmed_by_vendor, true);
+      assert.equal(byId[owner.id].is_verified, false, "OTP is contact evidence, not business approval");
+      assert.ok(result.candidate_vendors.some(v => v.vendor_id === builder.id));
+      assert.ok(result.candidate_vendors.some(v => v.vendor_id === owner.id));
+      for (const vendor of [stale, mock, uncalled, invalidated, consent]) assert.equal(byId[vendor.id].display_verified, false, vendor.id);
+      assert.equal(byId[hidden.id], undefined);
+      assert.ok(!("provider_message_id" in byId[owner.id]) && !("org_id" in byId[owner.id]));
+      const verifiedOnly = await get("?verified_only=true");
+      assert.deepEqual(verifiedOnly.vendors.map(v => v.vendor_id).sort(), [business.id, builder.id, owner.id].sort());
+      assert.equal(verifiedOnly.candidate_count, 0);
+      assert.equal(verifiedOnly.approved_count, 1);
+    } finally {
+      const ids = new Set(fixtures.map(v => v.id));
+      mockState.vendors = mockState.vendors.filter(v => !ids.has(v.id));
+      mockState.vendor_services = mockState.vendor_services.filter(v => !ids.has(v.vendor_id));
+      mockState.vendor_phone_confirmations = [];
+      mockState.whatsapp_otps = [];
+    }
   });
 
   it("supports Batch 4 Service / Equipment / Labour RFQ metadata and separated approved vs candidate providers", async () => {

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
+import { VendorVerificationTick, isVendorDisplayVerified } from "@/components/vendors/VendorVerificationTick";
 import VendorCatalogManager from "@/components/vendor/VendorCatalogManager";
 import VendorServiceListings from "@/components/vendor/VendorServiceListings";
 import PurchaseOrderDetailModal from "@/components/procurement/PurchaseOrderDetailModal";
@@ -108,6 +109,9 @@ export default function VendorPortalPage() {
     whatsapp_opt_in: true,
     is_verified: false,
     display_verified: false,
+    business_verified: false,
+    phone_confirmed_by_builder: false,
+    phone_confirmed_by_vendor: false,
     verification_status: "pending",
     latest_verification: null as any,
   });
@@ -130,10 +134,7 @@ export default function VendorPortalPage() {
   // WhatsApp notification consent & OTP lifecycle
   const [waProvider, setWaProvider] = useState<any>(null);
   const [waConsent, setWaConsent] = useState<any>(null);
-  const [waPhone, setWaPhone] = useState<string>("");
-  const [waOtpSent, setWaOtpSent] = useState<any>(null);
-  const [waCode, setWaCode] = useState<string>("");
-  const [waVerified, setWaVerified] = useState<boolean>(false);
+  const [savedBusinessPhone, setSavedBusinessPhone] = useState<string>("");
   const [waBusy, setWaBusy] = useState<boolean>(false);
   const [waMessage, setWaMessage] = useState<string | null>(null);
   const [waError, setWaError] = useState<string | null>(null);
@@ -241,52 +242,10 @@ export default function VendorPortalPage() {
       ]);
       setWaProvider(prov);
       setWaConsent(consent);
-      if (consent && consent.phone) setWaPhone(consent.phone);
-      setWaVerified(Boolean(consent && consent.granted));
+      // Notification consent is not evidence that a phone or business was verified.
     } catch (e) {
+      setWaConsent(null);
       console.warn("Could not load WhatsApp state:", e);
-    }
-  };
-
-  const sendWaOtp = async () => {
-    setWaBusy(true);
-    setWaError(null);
-    setWaMessage(null);
-    try {
-      const res: any = await fetchApi("/notifications/whatsapp/otp/send", {
-        method: "POST",
-        body: JSON.stringify({ phone: waPhone }),
-      });
-      setWaOtpSent(res);
-      setWaMessage(
-        res.debug_code
-          ? `Verification code sent (mock provider): ${res.debug_code}`
-          : "Verification code sent to your WhatsApp number."
-      );
-    } catch (e: any) {
-      setWaError(e?.message || "Failed to send verification code.");
-    } finally {
-      setWaBusy(false);
-    }
-  };
-
-  const verifyWaOtp = async () => {
-    setWaBusy(true);
-    setWaError(null);
-    try {
-      const res: any = await fetchApi("/notifications/whatsapp/otp/verify", {
-        method: "POST",
-        body: JSON.stringify({ phone: waPhone, code: waCode }),
-      });
-      setWaVerified(Boolean(res && res.verified));
-      setWaMessage("Phone number verified.");
-      setWaCode("");
-      setWaOtpSent(null);
-    } catch (e: any) {
-      setWaVerified(false);
-      setWaError(e?.message || "Verification failed.");
-    } finally {
-      setWaBusy(false);
     }
   };
 
@@ -296,13 +255,12 @@ export default function VendorPortalPage() {
     setWaMessage(null);
     try {
       const t = token;
-      const res: any = await fetchApi("/notifications/whatsapp/consent", {
+      await fetchApi("/notifications/whatsapp/consent", {
         method: "POST",
         headers: t ? { Authorization: `Bearer ${t}` } : {},
-        body: JSON.stringify({ phone: waPhone, vendor_id: vendorId || undefined }),
+        body: JSON.stringify({ phone: savedBusinessPhone, vendor_id: vendorId || undefined }),
       });
-      setWaConsent(res.consent || res);
-      setWaVerified(true);
+      // Refresh the current saved-number consent from the server.
       setWaMessage("WhatsApp notifications enabled.");
       await loadWhatsAppState(t);
     } catch (e: any) {
@@ -321,9 +279,8 @@ export default function VendorPortalPage() {
       await fetchApi("/notifications/whatsapp/consent/revoke", {
         method: "POST",
         headers: t ? { Authorization: `Bearer ${t}` } : {},
-        body: JSON.stringify({ phone: waPhone, vendor_id: vendorId || undefined }),
+        body: JSON.stringify({ phone: savedBusinessPhone, vendor_id: vendorId || undefined }),
       });
-      setWaVerified(false);
       setWaMessage("WhatsApp notifications disabled.");
       await loadWhatsAppState(t);
     } catch (e: any) {
@@ -358,6 +315,7 @@ export default function VendorPortalPage() {
       });
       if (v && v.id) {
         setVendorId(v.id);
+        setSavedBusinessPhone(v.phone || "");
         setStoreData({
           id: v.id,
           name: v.name || "",
@@ -375,7 +333,10 @@ export default function VendorPortalPage() {
           logo_url: v.logo_url || v.logo || "",
           whatsapp_opt_in: v.whatsapp_opt_in ?? true,
           is_verified: v.is_verified ?? false,
-          display_verified: Boolean(v.display_verified ?? v.is_verified),
+          display_verified: isVendorDisplayVerified(v),
+          business_verified: Boolean(v.business_verified ?? (v.is_verified || v.verification_status === "verified")),
+          phone_confirmed_by_builder: v.phone_confirmed_by_builder === true,
+          phone_confirmed_by_vendor: v.phone_confirmed_by_vendor === true,
           verification_status: v.verification_status || "pending",
           latest_verification: v.latest_verification || null,
         });
@@ -691,7 +652,10 @@ export default function VendorPortalPage() {
           latest_verification: updated.latest_verification ?? prev.latest_verification,
         }));
       }
-      if (token) await loadVendorProfile(token);
+      if (token) {
+        await loadVendorProfile(token);
+        await loadWhatsAppState(token);
+      }
       setStoreSaveMessage("Store profile and catalog details saved successfully.");
     } catch (err: any) {
       setStoreSaveError(err?.message || "Could not save store profile. Please review the highlighted values and retry.");
@@ -708,7 +672,9 @@ export default function VendorPortalPage() {
         method: "POST", headers: { Authorization: "Bearer " + token },
         body: JSON.stringify(action === "verify" ? { code: selfCode } : {}),
       });
-      if (res.verified) {
+      if (res.test_only) {
+        setSelfSent(false); setSelfCode(""); setSelfMessage("Local test code accepted. No real verification badge was issued.");
+      } else if (res.verified) {
         setSelfSent(false); setSelfCode(""); setSelfMessage("Vendor verified.");
         await loadVendorProfile(token);
       } else {
@@ -815,14 +781,10 @@ export default function VendorPortalPage() {
         </div>
 
         {/* Store Profile Badge / Quick Switcher */}
-        <div className="bg-[#FFE1C3] border-2 border-[#2C2624] p-3 shadow-[3px_3px_0px_#2C2624] text-xs">
+        <div className={`${storeData.display_verified ? "bg-green-50 border-green-700" : "bg-[#FFE1C3] border-[#2C2624]"} border-2 p-3 shadow-[3px_3px_0px_#2C2624] text-xs`}>
           <div className="font-black text-[#2C2624] uppercase flex items-center gap-1.5">
             <span>🏪 {storeData.name}</span>
-            {storeData.is_verified && (
-              <span className="bg-[#FFE1C3] text-[#2C2624] text-[10px] px-1 py-0.2 border border-[#2C2624] font-black">
-                VERIFIED
-              </span>
-            )}
+            <VendorVerificationTick verified={storeData.display_verified} />
           </div>
           <div className="text-[#2C2624] font-bold text-[11px] mt-0.5">
             📍 {storeData.town} • Phone: {storeData.phone}
@@ -1708,13 +1670,13 @@ export default function VendorPortalPage() {
                 </p>
               </div>
               <span className={`text-[10px] font-black uppercase px-2 py-1 border-2 border-[#2C2624] ${
-                storeData.is_verified || storeData.verification_status === "approved"
+                storeData.business_verified
                   ? "bg-[#FFE1C3]"
                   : storeData.verification_status === "rejected"
                   ? "bg-[#B94D24] text-white"
                   : "bg-white"
               }`}>
-                {storeData.is_verified || storeData.verification_status === "approved"
+                {storeData.business_verified
                   ? "Approved"
                   : storeData.verification_status === "rejected"
                   ? "Rejected"
@@ -1724,10 +1686,10 @@ export default function VendorPortalPage() {
 
             <div className={`border-2 p-4 space-y-3 ${storeData.display_verified ? "border-green-700 bg-green-50" : "border-[#2C2624] bg-white"}`}>
               <h4 className="text-sm font-black uppercase">{storeData.display_verified ? String.fromCharCode(10003) + " Verified" : "Verify your registered phone"}</h4>
-              {storeData.display_verified ? <p className="text-sm">Your vendor is already verified. No further verification is needed.</p> : <>
+              {storeData.display_verified ? <p className="text-sm">Your listing is already verified. {storeData.phone_confirmed_by_vendor ? "Registered phone confirmed by OTP." : storeData.phone_confirmed_by_builder ? "A builder confirmed your registered phone after contacting you." : "Business verification approved."} No additional contact verification is required for the directory badge.</p> : <>
                 <p className="text-sm">Receive a one-time code on your saved business mobile number. Verification is independent of WhatsApp marketing consent.</p>
-                <p className="font-mono text-sm font-bold">{storeData.phone || "Save your mobile number first."}</p>
-                <button type="button" disabled={selfBusy || !storeData.phone} onClick={() => selfVerifyPhone("send")} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-xs font-black uppercase disabled:opacity-50">{selfSent ? "Resend code" : "Send verification code"}</button>
+                <p className="font-mono text-sm font-bold">{savedBusinessPhone || "Save your mobile number first."}</p>
+                <button type="button" disabled={selfBusy || !savedBusinessPhone} onClick={() => selfVerifyPhone("send")} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-xs font-black uppercase disabled:opacity-50">{selfSent ? "Resend code" : "Send verification code"}</button>
                 {selfSent && <div className="flex gap-2"><input aria-label="Verification code" inputMode="numeric" maxLength={6} value={selfCode} onChange={e => setSelfCode(e.target.value)} className="w-32 border-2 border-[#2C2624] p-2" /><button type="button" disabled={selfBusy || selfCode.length !== 6} onClick={() => selfVerifyPhone("verify")} className="border-2 border-[#2C2624] px-3 py-2 text-xs font-black uppercase">Verify</button></div>}
               </>}
               {selfMessage && <p role="status" className="text-sm text-green-800">{selfMessage}</p>}
@@ -2022,51 +1984,34 @@ export default function VendorPortalPage() {
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <label className="block text-xs font-black uppercase">Registered WhatsApp Number</label>
-              <input
-                type="tel"
-                value={waPhone}
-                onChange={(e) => setWaPhone(e.target.value)}
-                placeholder="+91 98421 00000"
-                className="w-full bg-white border-2 border-[#2C2624] p-2.5 font-bold text-sm text-[#2C2624] focus:outline-none focus:border-[#FFE1C3]"
-              />
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={sendWaOtp}
-                  disabled={waBusy || !waPhone}
-                  className="px-4 py-2 bg-[#FFE1C3] text-[#2C2624] text-xs font-black uppercase border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] disabled:opacity-50"
-                >
-                  {waBusy ? "Working..." : "Send Code"}
-                </button>
-                <input
-                  type="text"
-                  value={waCode}
-                  onChange={(e) => setWaCode(e.target.value)}
-                  placeholder="6-digit code"
-                  className="w-32 bg-white border-2 border-[#2C2624] p-2 font-mono font-bold text-sm text-[#2C2624]"
-                />
-                <button
-                  type="button"
-                  onClick={verifyWaOtp}
-                  disabled={waBusy || !waCode}
-                  className="px-4 py-2 bg-white text-[#2C2624] text-xs font-black uppercase border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] disabled:opacity-50"
-                >
-                  Verify
-                </button>
+              <label className="block text-xs font-black uppercase">Registered Business Mobile</label>
+              <p className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC] text-xs font-mono font-bold">{savedBusinessPhone || "Save your business mobile in Store Profile first."}</p>
+              <div className="flex items-center gap-2 text-xs font-bold">
+                <VendorVerificationTick verified={storeData.display_verified} />
+                {storeData.phone_confirmed_by_vendor ? "Phone ownership confirmed by OTP." :
+                  storeData.phone_confirmed_by_builder ? "Phone contact confirmed by a builder (not an OTP check)." :
+                  storeData.business_verified ? "Business verified; phone ownership not confirmed by OTP." :
+                  "No directory verification yet."}
               </div>
+              {!storeData.display_verified && <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={selfBusy || !savedBusinessPhone} onClick={() => selfVerifyPhone("send")} className="border-2 border-[#2C2624] bg-[#FFE1C3] px-3 py-2 text-xs font-black uppercase disabled:opacity-50">{selfSent ? "Resend code" : "Send verification code"}</button>
+                {selfSent && <div className="flex gap-2"><input aria-label="Verification code" inputMode="numeric" maxLength={6} value={selfCode} onChange={e => setSelfCode(e.target.value)} className="w-32 border-2 border-[#2C2624] p-2" /><button type="button" disabled={selfBusy || selfCode.length !== 6} onClick={() => selfVerifyPhone("verify")} className="border-2 border-[#2C2624] px-3 py-2 text-xs font-black uppercase">Verify</button></div>}
+              </div>}
+              {selfMessage && <p role="status" className="text-sm text-green-800">{selfMessage}</p>}
+              {selfError && <p role="alert" className="text-sm text-red-700">{selfError}</p>}
             </div>
 
             <div className="space-y-2">
               <label className="block text-xs font-black uppercase">Consent Status</label>
               <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC] text-xs font-bold uppercase">
-                {waVerified ? "✅ Granted & phone verified" : "⏳ Not granted / not verified"}
+                {waConsent === null ? "Consent status unavailable" : waConsent.granted ? "Notifications enabled" : "Notifications disabled"}
+                <p className="mt-1 normal-case font-medium">Consent alone never grants a verified vendor badge.</p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={grantWaConsent}
-                  disabled={waBusy}
+                  disabled={waBusy || !savedBusinessPhone}
                   className="px-4 py-2 bg-[#FFE1C3] text-[#2C2624] text-xs font-black uppercase border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] disabled:opacity-50"
                 >
                   Enable Notifications
@@ -2074,7 +2019,7 @@ export default function VendorPortalPage() {
                 <button
                   type="button"
                   onClick={revokeWaConsent}
-                  disabled={waBusy}
+                  disabled={waBusy || !savedBusinessPhone}
                   className="px-4 py-2 bg-white text-[#2C2624] text-xs font-black uppercase border-2 border-[#2C2624] shadow-[2px_2px_0px_#2C2624] disabled:opacity-50"
                 >
                   Disable
