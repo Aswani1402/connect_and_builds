@@ -103,6 +103,7 @@ export default function VendorDetailPage() {
         body: JSON.stringify({
           vendor_id: vendorId,
           confirm_phone: needsPhoneConfirmation,
+          phone_snapshot: needsPhoneConfirmation ? vendor.phone : undefined,
           phone_confirmation_submitted: needsPhoneConfirmation,
           phone_valid: contacted === "yes",
           reported_material_ids: materials.map((m) => m.id).filter(Boolean),

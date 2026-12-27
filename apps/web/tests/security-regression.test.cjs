@@ -857,6 +857,38 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select id, status, document_type, reviewed_by, reviewed_at, reviewer_notes, rejection_reason, created_at from vendor_verifications where vendor_id = $1")) {
       return state.vendor_verifications.filter((vv) => vv.vendor_id === params[0]).slice(-1);
     }
+    // The empty-by-default contact ledgers are invalidated under the same
+    // vendor row transaction when a claim or quotation changes a phone.
+    if (q.startsWith("update whatsapp_otps set delivery_status='invalidated'")) {
+      for (const otp of state.whatsapp_otps || []) {
+        if (otp.purpose === params[0] && (otp.delivery_status === "verified" || !otp.consumed_at)) {
+          otp.delivery_status = "invalidated";
+          otp.consumed_at ||= nextIso();
+        }
+      }
+      return [];
+    }
+    if (q.startsWith("update vendor_phone_confirmations set status = 'reported_incorrect'")) {
+      for (const proof of state.vendor_phone_confirmations || []) {
+        if (proof.vendor_id === params[0] && proof.status === "confirmed" && !proof.invalidated_at) {
+          proof.status = "reported_incorrect";
+          proof.invalidated_at = nextIso();
+        }
+      }
+      return [];
+    }
+    if (q.startsWith("update builder_vendor_favourites set phone_confirmed_status = 'invalid'")) {
+      for (const favourite of state.builder_vendor_favourites || []) {
+        if (favourite.vendor_id === params[0] && favourite.phone_confirmed_status === "confirmed") favourite.phone_confirmed_status = "invalid";
+      }
+      return [];
+    }
+    if (q.startsWith("update whatsapp_consents set status='revoked'") && q.includes("where vendor_id=$1")) {
+      for (const consent of state.whatsapp_consents) {
+        if (consent.vendor_id === params[0] && consent.status === "granted") { consent.status = "revoked"; consent.revoked_at = nextIso(); }
+      }
+      return [];
+    }
     if (q.startsWith("update vendors set org_id = $1, contact_person = $2")) {
       const target = state.vendors.find(
         (v) =>
@@ -2449,11 +2481,17 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     }
     if (q.startsWith("update vendors set name = $1, contact_person = $2")) {
       const hasPhone = q.includes("phone = $3");
-      const v = state.vendors.find((x) => x.id === (hasPhone ? params[3] : params[2]));
+      const vendorId = q.includes("where id = $5") ? params[4] : hasPhone ? params[3] : params[2];
+      const v = state.vendors.find((x) => x.id === vendorId);
       if (v) {
         v.name = params[0];
         v.contact_person = params[1];
-        if (hasPhone) v.phone = params[2];
+        if (hasPhone) {
+          if (v.phone !== params[2] && q.includes("whatsapp_opt_in = case")) v.whatsapp_opt_in = false;
+          v.phone = params[2];
+          const gstin = q.includes("where id = $5") ? params[3] : params[4];
+          if (gstin) v.gstin = gstin;
+        }
         v.updated_at = nowIso();
       }
       return v ? [v] : [];

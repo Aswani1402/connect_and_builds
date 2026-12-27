@@ -819,65 +819,73 @@ function safeJsonArray(raw: any): any[] {
 async function upsertBuilderFavourite(user: SessionUser, body: any) {
   const vendorId = String(body?.vendor_id || '').trim();
   if (!vendorId) fail(400, 'vendor_id is required');
-  const vendor = await sqlOne<any>(`select id, phone, name, is_active, is_public_directory from vendors where id = $1`, [vendorId]);
-  if (!vendor) fail(404, 'Vendor not found');
-  if (!vendor.is_active || !vendor.is_public_directory) fail(400, 'Vendor is not available for favourites.');
+  // Use the same row lock as profile phone edits. Favourite and public proof are
+  // committed together, never as independent Neon HTTP requests.
+  return withSqlTransaction(async () => {
+    const vendor = await sqlOne<any>(`select id, phone, name, is_active, is_public_directory from vendors where id = $1 for update`, [vendorId]);
+    if (!vendor) fail(404, 'Vendor not found');
+    if (!vendor.is_active || !vendor.is_public_directory) fail(400, 'Vendor is not available for favourites.');
 
-  const confirmPhone = body?.confirm_phone === true;
-  const phoneValid = body?.phone_valid === true; // explicit yes
-  const phoneInvalid = body?.phone_valid === false && body?.phone_confirmation_submitted === true;
-  const currentPhone = String(vendor.phone || '');
-  const currentNorm = normalizePhone10(currentPhone);
-  const materialIds = Array.isArray(body?.reported_material_ids) ? body.reported_material_ids.map((x:any)=>String(x)).filter(Boolean).slice(0,100) : [];
-  const materialNames = Array.isArray(body?.reported_material_names) ? body.reported_material_names.map((x:any)=>String(x).trim()).filter(Boolean).slice(0,100) : [];
-  const notes = body?.notes ? String(body.notes).slice(0,2000) : null;
-  const now = new Date().toISOString();
-  const favId = newId('bvf');
+    const confirmPhone = body?.confirm_phone === true;
+    const phoneValid = body?.phone_valid === true; // explicit yes
+    const phoneInvalid = body?.phone_valid === false && body?.phone_confirmation_submitted === true;
+    const currentPhone = String(vendor.phone || '');
+    const currentNorm = normalizePhone10(currentPhone);
+    if (confirmPhone && (phoneValid || phoneInvalid)) {
+      // A builder confirms the number they actually saw and called, not a
+      // different number that happens to have been saved since the page loaded.
+      if (typeof body.phone_snapshot !== "string" || body.phone_snapshot.trim() !== currentPhone.trim()) {
+        fail(409, "Vendor phone number has changed. Refresh the vendor profile before confirming.");
+      }
+    }
+    const materialIds = Array.isArray(body?.reported_material_ids) ? body.reported_material_ids.map((x:any)=>String(x)).filter(Boolean).slice(0,100) : [];
+    const materialNames = Array.isArray(body?.reported_material_names) ? body.reported_material_names.map((x:any)=>String(x).trim()).filter(Boolean).slice(0,100) : [];
+    const notes = body?.notes ? String(body.notes).slice(0,2000) : null;
+    const now = new Date().toISOString();
+    const favId = newId('bvf');
 
-  let phoneConfirmedStatus = 'unconfirmed';
-  let confirmedPhone: string | null = null;
-  let confirmedPhoneNorm: string | null = null;
-  let phoneConfirmedAt: string | null = null;
+    let phoneConfirmedStatus = 'unconfirmed';
+    let confirmedPhone: string | null = null;
+    let confirmedPhoneNorm: string | null = null;
+    let phoneConfirmedAt: string | null = null;
 
-  if (confirmPhone && phoneValid) {
-    if (currentNorm.length !== 10) fail(400, 'Vendor has no valid phone number to confirm.');
-    phoneConfirmedStatus = 'confirmed';
-    confirmedPhone = currentPhone;
-    confirmedPhoneNorm = currentNorm;
-    phoneConfirmedAt = now;
-  } else if (confirmPhone && phoneInvalid) {
-    phoneConfirmedStatus = 'invalid';
-    confirmedPhone = currentPhone;
-    confirmedPhoneNorm = currentNorm || null;
-  }
+    if (confirmPhone && phoneValid) {
+      if (currentNorm.length !== 10) fail(400, 'Vendor has no valid phone number to confirm.');
+      phoneConfirmedStatus = 'confirmed';
+      confirmedPhone = currentPhone;
+      confirmedPhoneNorm = currentNorm;
+      phoneConfirmedAt = now;
+    } else if (confirmPhone && phoneInvalid) {
+      phoneConfirmedStatus = 'invalid';
+      confirmedPhone = currentPhone;
+      confirmedPhoneNorm = currentNorm || null;
+    }
 
-  await sql(
-    `insert into builder_vendor_favourites (
-      id, org_id, builder_user_id, vendor_id, is_favourite, phone_confirmed_status,
-      confirmed_phone, confirmed_phone_normalized, phone_confirmed_at,
-      reported_material_ids_json, reported_material_names_json, notes, created_at, updated_at
-    ) values ($1,$2,$3,$4,true,$5,$6,$7,$8::timestamptz,$9,$10,$11,now(),now())
-    on conflict (org_id, builder_user_id, vendor_id) do update set
-      is_favourite = true,
-      phone_confirmed_status = case when excluded.phone_confirmed_status = 'unconfirmed' then builder_vendor_favourites.phone_confirmed_status else excluded.phone_confirmed_status end,
-      confirmed_phone = case when excluded.confirmed_phone is null then builder_vendor_favourites.confirmed_phone else excluded.confirmed_phone end,
-      confirmed_phone_normalized = case when excluded.confirmed_phone_normalized is null then builder_vendor_favourites.confirmed_phone_normalized else excluded.confirmed_phone_normalized end,
-      phone_confirmed_at = case when excluded.phone_confirmed_at is null then builder_vendor_favourites.phone_confirmed_at else excluded.phone_confirmed_at end,
-      reported_material_ids_json = excluded.reported_material_ids_json,
-      reported_material_names_json = excluded.reported_material_names_json,
-      notes = excluded.notes,
-      updated_at = now()`,
-    [favId, user.org_id, user.id, vendorId, phoneConfirmedStatus, confirmedPhone, confirmedPhoneNorm, phoneConfirmedAt,
-     JSON.stringify(materialIds), JSON.stringify(materialNames), notes]
-  );
+    const saved = await sqlOne<any>(
+      `insert into builder_vendor_favourites (
+        id, org_id, builder_user_id, vendor_id, is_favourite, phone_confirmed_status,
+        confirmed_phone, confirmed_phone_normalized, phone_confirmed_at,
+        reported_material_ids_json, reported_material_names_json, notes, created_at, updated_at
+      ) values ($1,$2,$3,$4,true,$5,$6,$7,$8::timestamptz,$9,$10,$11,now(),now())
+      on conflict (org_id, builder_user_id, vendor_id) do update set
+        is_favourite = true,
+        phone_confirmed_status = case when excluded.phone_confirmed_status = 'unconfirmed' then builder_vendor_favourites.phone_confirmed_status else excluded.phone_confirmed_status end,
+        confirmed_phone = case when excluded.confirmed_phone is null then builder_vendor_favourites.confirmed_phone else excluded.confirmed_phone end,
+        confirmed_phone_normalized = case when excluded.confirmed_phone_normalized is null then builder_vendor_favourites.confirmed_phone_normalized else excluded.confirmed_phone_normalized end,
+        phone_confirmed_at = case when excluded.phone_confirmed_at is null then builder_vendor_favourites.phone_confirmed_at else excluded.phone_confirmed_at end,
+        reported_material_ids_json = excluded.reported_material_ids_json,
+        reported_material_names_json = excluded.reported_material_names_json,
+        notes = excluded.notes,
+        updated_at = now()
+        returning phone_confirmed_status`,
+      [favId, user.org_id, user.id, vendorId, phoneConfirmedStatus, confirmedPhone, confirmedPhoneNorm, phoneConfirmedAt,
+       JSON.stringify(materialIds), JSON.stringify(materialNames), notes]
+    );
 
-  // Record confirmation event (only when user explicitly confirmed/invalidated after call)
-  if (confirmPhone && (phoneValid || phoneInvalid) && currentNorm) {
-    const confId = newId('vpc');
-    const status = phoneValid ? 'confirmed' : 'invalid';
-    // Transactionally invalidate prior confirmed row for same builder/vendor/current number before writing new state.
-    await sql(`begin`).catch(()=>{});
-    try {
+    // Record confirmation event (only when user explicitly confirmed/invalidated after call)
+    if (confirmPhone && (phoneValid || phoneInvalid) && currentNorm) {
+      const confId = newId('vpc');
+      // Both this proof write and the favourite record share the locked transaction.
       if (phoneInvalid) {
         await sql(
           `update vendor_phone_confirmations
@@ -914,14 +922,10 @@ async function upsertBuilderFavourite(user: SessionUser, body: any) {
            JSON.stringify(materialNames.map((n:string)=>({name:n}))), notes]
         );
       }
-      await sql(`commit`).catch(()=>{});
-    } catch (e) {
-      await sql(`rollback`).catch(()=>{});
-      throw e;
     }
-  }
 
-  return json({ ok: true, vendor_id: vendorId, phone_confirmed_status: phoneConfirmedStatus });
+    return json({ ok: true, vendor_id: vendorId, phone_confirmed_status: saved?.phone_confirmed_status || phoneConfirmedStatus });
+  });
 }
 
 async function deleteBuilderFavourite(user: SessionUser, vendorId: string) {
@@ -929,7 +933,7 @@ async function deleteBuilderFavourite(user: SessionUser, vendorId: string) {
     `update builder_vendor_favourites set is_favourite=false, updated_at=now()
      where org_id=$1 and builder_user_id=$2 and vendor_id=$3`,
     [user.org_id, user.id, vendorId]
-  ).catch(() => null);
+  );
   return json({ ok: true });
 }
 
@@ -1107,145 +1111,160 @@ function normalizeVendorField(key: string, raw: any): string | null {
   return value;
 }
 
+/** Invalidate contact evidence and number-specific consent while holding the vendor row lock. */
+async function invalidateVendorContactProofs(vendorId: string) {
+  await sql(
+    `update whatsapp_otps set delivery_status='invalidated', consumed_at=coalesce(consumed_at,now()), updated_at=now()
+      where purpose = $1 and (delivery_status='verified' or consumed_at is null)`,
+    [VENDOR_PHONE_OTP_PREFIX + vendorId]
+  );
+  await sql(
+    `update vendor_phone_confirmations
+        set status = 'reported_incorrect', invalidated_at = now(), invalidation_reason = 'vendor_phone_changed', updated_at = now()
+      where vendor_id = $1 and status = 'confirmed' and invalidated_at is null`,
+    [vendorId]
+  );
+  await sql(
+    `update builder_vendor_favourites
+        set phone_confirmed_status = 'invalid', updated_at = now()
+      where vendor_id = $1 and phone_confirmed_status = 'confirmed'`,
+    [vendorId]
+  );
+  // Explicit consent is tied to the previous contact. It cannot silently
+  // revive if a supplier later changes from A to B and back to A.
+  await sql(
+    `update whatsapp_consents set status='revoked', revoked_at=now(), updated_at=now()
+      where vendor_id=$1 and status='granted'`,
+    [vendorId]
+  );
+}
+
 async function updateVendor(user: SessionUser, id: string, body: any) {
-  const v = await sqlOne<any>(
-    `select id, org_id, name, phone, is_verified, verification_status, whatsapp_opt_in from vendors where id = $1`,
-    [id]
-  );
-  if (!v) fail(404, "Vendor not found");
-  const isAdmin = user.role === "admin";
-  if (!isAdmin && (!v.org_id || v.org_id !== user.org_id)) {
-    fail(403, "Not authorized to update this vendor profile");
-  }
+  let rejectedAudit: (() => Promise<void>) | undefined;
+  try {
+    const response = await withSqlTransaction(async () => {
+      const v = await sqlOne<any>(`select * from vendors where id = $1 for update`, [id]);
+      if (!v) fail(404, "Vendor not found");
+      const isAdmin = user.role === "admin";
+      if (!isAdmin && (!v.org_id || v.org_id !== user.org_id)) {
+        fail(403, "Not authorized to update this vendor profile");
+      }
 
-  const protectedAttempts = VENDOR_PROTECTED_FIELDS.filter((field) => body?.[field] !== undefined);
-  if (protectedAttempts.length > 0) {
-    await audit("VENDOR_UPDATE_REJECTED", "vendor", id, {
-      orgId: user.org_id,
-      userId: user.id,
-      details: { reason: "protected_field", fields: protectedAttempts, admin_intervention_required: false },
-    }).catch(() => {});
-    fail(403, "Verification status and internal vendor fields cannot be changed through this endpoint.");
-  }
+      const protectedAttempts = VENDOR_PROTECTED_FIELDS.filter((field) => body?.[field] !== undefined);
+      if (protectedAttempts.length > 0) {
+        rejectedAudit = () => audit("VENDOR_UPDATE_REJECTED", "vendor", id, {
+          orgId: user.org_id,
+          userId: user.id,
+          details: { reason: "protected_field", fields: protectedAttempts, admin_intervention_required: false },
+        });
+        fail(403, "Verification status and internal vendor fields cannot be changed through this endpoint.");
+      }
 
-  const changedFields: string[] = [];
-  const nextValues: Record<string, string | null> = {};
-  for (const [key] of Object.entries(VENDOR_EDITABLE_COLUMNS)) {
-    if (body?.[key] === undefined || body?.[key] === null) continue;
-    const value = normalizeVendorField(key, body[key]);
-    if ((value ?? "") !== String(v[key] ?? "")) {
-      nextValues[key] = value;
-      changedFields.push(key);
-    }
-  }
+      const changedFields: string[] = [];
+      const nextValues: Record<string, string | null> = {};
+      for (const [key] of Object.entries(VENDOR_EDITABLE_COLUMNS)) {
+        if (body?.[key] === undefined || body?.[key] === null) continue;
+        const value = normalizeVendorField(key, body[key]);
+        if ((value ?? "") !== String(v[key] ?? "")) {
+          nextValues[key] = value;
+          changedFields.push(key);
+        }
+      }
 
-  const isVerified = Boolean(v.is_verified) || String(v.verification_status || "") === "verified";
-  const identityChanges = VENDOR_IDENTITY_FIELDS.filter((field) => changedFields.includes(field));
-  if (isVerified && identityChanges.length > 0) {
-    await audit("VENDOR_IDENTITY_CHANGE_REJECTED", "vendor", id, {
-      orgId: user.org_id,
-      userId: user.id,
-      details: {
-        reason: "verified_identity_locked",
-        fields: identityChanges,
-        rejected: true,
-        admin_intervention_required: true,
-      },
-    }).catch(() => {});
-    fail(
-      409,
-      "This supplier profile is verified. Name and phone changes require an administrative review and cannot be applied directly."
-    );
-  }
+      const isVerified = Boolean(v.is_verified) || String(v.verification_status || "") === "verified";
+      const identityChanges = VENDOR_IDENTITY_FIELDS.filter((field) => changedFields.includes(field));
+      if (isVerified && identityChanges.length > 0) {
+        rejectedAudit = () => audit("VENDOR_IDENTITY_CHANGE_REJECTED", "vendor", id, {
+          orgId: user.org_id,
+          userId: user.id,
+          details: {
+            reason: "verified_identity_locked",
+            fields: identityChanges,
+            rejected: true,
+            admin_intervention_required: true,
+          },
+        });
+        fail(
+          409,
+          "This supplier profile is verified. Name and phone changes require an administrative review and cannot be applied directly."
+        );
+      }
 
-  const phoneChanged = changedFields.includes("phone");
-  const consentRequested = body?.whatsapp_opt_in;
-  let nextConsent: boolean | null = null;
-  if (phoneChanged) {
-    // Consent is recorded per phone number and must never follow a number change.
-    nextConsent = false;
-  } else if (typeof consentRequested === "boolean" && consentRequested !== Boolean(v.whatsapp_opt_in)) {
-    nextConsent = consentRequested;
-  }
+      const phoneChanged = changedFields.includes("phone");
+      const consentRequested = body?.whatsapp_opt_in;
+      let nextConsent: boolean | null = null;
+      if (phoneChanged) {
+        // Consent is recorded per phone number and must never follow a number change.
+        nextConsent = false;
+      } else if (typeof consentRequested === "boolean" && consentRequested !== Boolean(v.whatsapp_opt_in)) {
+        nextConsent = consentRequested;
+      }
 
-  if (changedFields.length === 0 && nextConsent === null) {
-    return getVendor(id, { internal: true });
-  }
+      if (changedFields.length === 0 && nextConsent === null) {
+        return null;
+      }
 
-  const params: any[] = [];
-  const sets: string[] = [];
-  for (const [key, value] of Object.entries(nextValues)) {
-    params.push(value);
-    sets.push(`${VENDOR_EDITABLE_COLUMNS[key]} = $${params.length}`);
-  }
-  if (nextConsent !== null) {
-    params.push(nextConsent);
-    sets.push(`whatsapp_opt_in = $${params.length}`);
-  }
-  sets.push(`updated_at = now()`);
-  params.push(id);
-  const updated = await sqlOne<any>(
-    `update vendors set ${sets.join(", ")} where id = $${params.length} returning *`,
-    params
-  );
+      const params: any[] = [];
+      const sets: string[] = [];
+      for (const [key, value] of Object.entries(nextValues)) {
+        params.push(value);
+        sets.push(`${VENDOR_EDITABLE_COLUMNS[key]} = $${params.length}`);
+      }
+      if (nextConsent !== null) {
+        params.push(nextConsent);
+        sets.push(`whatsapp_opt_in = $${params.length}`);
+      }
+      sets.push(`updated_at = now()`);
+      params.push(id);
+      const updated = await sqlOne<any>(
+        `update vendors set ${sets.join(", ")} where id = $${params.length} returning *`,
+        params
+      );
 
-  if (phoneChanged) {
-    // Phone number changed: invalidate both forms of contact confirmation.
-    await sql(
-      `update whatsapp_otps set delivery_status='invalidated', consumed_at=coalesce(consumed_at,now()), updated_at=now()
-        where purpose = $1 and (delivery_status='verified' or consumed_at is null)`,
-      [VENDOR_PHONE_OTP_PREFIX + id]
-    );
-    // Phone number changed: invalidate builder phone confirmations for old number.
-    await sql(
-      `update vendor_phone_confirmations
-          set status = 'reported_incorrect', invalidated_at = now(), invalidation_reason = 'vendor_phone_changed', updated_at = now()
-        where vendor_id = $1 and status = 'confirmed' and invalidated_at is null`,
-      [id]
-    ).catch(() => {});
-    await sql(
-      `update builder_vendor_favourites
-          set phone_confirmed_status = 'invalid', updated_at = now()
-        where vendor_id = $1 and phone_confirmed_status = 'confirmed'`,
-      [id]
-    ).catch(() => {});
+      if (!updated) fail(409, "Vendor profile changed. Reload and retry.");
+      if (phoneChanged) await invalidateVendorContactProofs(id);
+
+      await afterSqlCommit(() => audit("VENDOR_PROFILE_UPDATED", "vendor", id, {
+        orgId: user.org_id,
+        userId: user.id,
+        details: {
+          fields: changedFields,
+          whatsapp_opt_in_changed: nextConsent !== null,
+          consent_reset_for_phone_change: phoneChanged,
+          rejected: false,
+          admin_intervention_required: false,
+        },
+      }).catch(() => {}));
+
+      return json({
+        status: "success",
+        message: "Vendor profile updated successfully",
+        vendor: {
+          id: updated.id,
+          name: updated.name,
+          contact_person: updated.contact_person,
+          phone: updated.phone,
+          address: updated.address,
+          town: updated.town,
+          district: updated.district,
+          state: updated.state,
+          pincode: updated.pincode,
+          gstin: updated.gstin,
+          products_summary: updated.products_summary,
+          description: updated.description,
+          logo_url: updated.logo_url,
+          whatsapp_number: updated.whatsapp_number,
+          whatsapp_opt_in: updated.whatsapp_opt_in,
+          is_verified: updated.is_verified,
+          verification_status: updated.verification_status,
+        },
+      });
+    });
+    return response ?? getVendor(id, { internal: true });
+  } catch (error) {
+    if (rejectedAudit) await rejectedAudit().catch(() => {});
+    throw error;
   }
-
-  await audit("VENDOR_PROFILE_UPDATED", "vendor", id, {
-    orgId: user.org_id,
-    userId: user.id,
-    details: {
-      fields: changedFields,
-      whatsapp_opt_in_changed: nextConsent !== null,
-      consent_reset_for_phone_change: phoneChanged,
-      rejected: false,
-      admin_intervention_required: false,
-    },
-  }).catch(() => {});
-
-  return json({
-    status: "success",
-    message: "Vendor profile updated successfully",
-    vendor: {
-      id: updated.id,
-      name: updated.name,
-      contact_person: updated.contact_person,
-      phone: updated.phone,
-      address: updated.address,
-      town: updated.town,
-      district: updated.district,
-      state: updated.state,
-      pincode: updated.pincode,
-      gstin: updated.gstin,
-      products_summary: updated.products_summary,
-      description: updated.description,
-      logo_url: updated.logo_url,
-      whatsapp_number: updated.whatsapp_number,
-      whatsapp_opt_in: updated.whatsapp_opt_in,
-      is_verified: updated.is_verified,
-      verification_status: updated.verification_status,
-    },
-  });
 }
 
 async function claimVendor(user: SessionUser, id: string, body: any) {
@@ -1254,82 +1273,85 @@ async function claimVendor(user: SessionUser, id: string, body: any) {
     fail(403, "Only authenticated supplier accounts may claim a vendor directory profile.");
   }
 
-  const v = await sqlOne<any>(`select * from vendors where id = $1`, [id]);
-  if (!v) fail(404, "Vendor not found");
+  return withSqlTransaction(async () => {
+    const v = await sqlOne<any>(`select * from vendors where id = $1 for update`, [id]);
+    if (!v) fail(404, "Vendor not found");
 
-  if (v.org_id && v.org_id !== user.org_id && !isAdmin) {
-    fail(403, "This vendor profile is already claimed by another organisation.");
-  }
-
-  if (!isAdmin && user.org_id) {
-    const existingOrgVendor = await findLinkedVendorForUser(user);
-    if (existingOrgVendor && existingOrgVendor.id !== id) {
-      fail(409, "Your organisation already owns a supplier profile.");
+    if (v.org_id && v.org_id !== user.org_id && !isAdmin) {
+      fail(403, "This vendor profile is already claimed by another organisation.");
     }
-  }
 
-  if (v.is_verified || v.verification_status === "pending" || v.verification_status === "verified") {
-    fail(409, "This vendor already has a pending claim or is verified.");
-  }
+    if (!isAdmin && user.org_id) {
+      const existingOrgVendor = await findLinkedVendorForUser(user);
+      if (existingOrgVendor && existingOrgVendor.id !== id) {
+        fail(409, "Your organisation already owns a supplier profile.");
+      }
+    }
 
-  const contactPerson = String(body.contact_person || "").trim();
-  const phone = String(body.phone || "").trim();
-  if (!contactPerson || !phone) {
-    fail(400, "Contact person and phone are required to submit a claim.");
-  }
+    if (v.is_verified || v.verification_status === "pending" || v.verification_status === "verified") {
+      fail(409, "This vendor already has a pending claim or is verified.");
+    }
 
-  // Consent is never inferred from a claim: it requires an explicit opt-in from the claimant.
-  const whatsappOptIn = body.whatsapp_opt_in === true;
-  const targetOrgId = v.org_id || user.org_id;
-  const updated = await sqlOne<any>(
-    `update vendors
-     set org_id = $1,
-         contact_person = $2,
-         phone = $3,
-         whatsapp_opt_in = $4,
-         verification_status = 'pending',
-         claimed_by_user_id = $5,
-         claimed_at = now(),
-         updated_at = now()
-     where id = $6
-       and (org_id is null or org_id = $7)
-       and is_verified = false
-       and verification_status not in ('pending', 'verified')
-     returning id, org_id, verification_status, whatsapp_opt_in`,
-    [targetOrgId, contactPerson, phone, whatsappOptIn, user.id, id, user.org_id]
-  );
-  if (!updated) {
-    fail(409, "Vendor claim conflict: profile was already claimed or is pending review.");
-  }
+    const contactPerson = String(body.contact_person || "").trim();
+    const phone = String(body.phone || "").trim();
+    if (!contactPerson || !phone) {
+      fail(400, "Contact person and phone are required to submit a claim.");
+    }
 
-  const verifId = newId("vvr");
-  await sql(
-    `insert into vendor_verifications (
-       id, vendor_id, status, document_type, document_url, requested_by, reviewer_notes, created_at, updated_at
-     ) values ($1, $2, 'pending', $3, $4, $5, $6, now(), now())`,
-    [
-      verifId,
-      id,
-      String(body.document_type || "profile_claim").trim(),
-      body.document_url ? String(body.document_url).trim() : null,
-      user.id,
-      String(body.notes || "Directory profile ownership claim submitted.").trim(),
-    ]
-  );
+    // Consent is never inferred from a claim: it requires an explicit opt-in from the claimant.
+    const whatsappOptIn = body.whatsapp_opt_in === true;
+    const targetOrgId = v.org_id || user.org_id;
+    const updated = await sqlOne<any>(
+      `update vendors
+       set org_id = $1,
+           contact_person = $2,
+           phone = $3,
+           whatsapp_opt_in = $4,
+           verification_status = 'pending',
+           claimed_by_user_id = $5,
+           claimed_at = now(),
+           updated_at = now()
+       where id = $6
+         and (org_id is null or org_id = $7)
+         and is_verified = false
+         and verification_status not in ('pending', 'verified')
+       returning id, org_id, verification_status, whatsapp_opt_in`,
+      [targetOrgId, contactPerson, phone, whatsappOptIn, user.id, id, user.org_id]
+    );
+    if (!updated) {
+      fail(409, "Vendor claim conflict: profile was already claimed or is pending review.");
+    }
 
-  await audit("VENDOR_CLAIM_SUBMITTED", "vendor", id, {
-    orgId: user.org_id,
-    userId: user.id,
-    details: { verification_id: verifId, whatsapp_opt_in: whatsappOptIn },
-  });
-  return json({
-    status: "success",
-    message: "Vendor claim submitted for administrative verification.",
-    vendor_id: updated.id,
-    verification_id: verifId,
-    org_id: updated.org_id,
-    verification_status: updated.verification_status,
-    whatsapp_opt_in: updated.whatsapp_opt_in,
+    if (String(v.phone || "") !== phone) await invalidateVendorContactProofs(id);
+    const verifId = newId("vvr");
+    await sql(
+      `insert into vendor_verifications (
+         id, vendor_id, status, document_type, document_url, requested_by, reviewer_notes, created_at, updated_at
+       ) values ($1, $2, 'pending', $3, $4, $5, $6, now(), now())`,
+      [
+        verifId,
+        id,
+        String(body.document_type || "profile_claim").trim(),
+        body.document_url ? String(body.document_url).trim() : null,
+        user.id,
+        String(body.notes || "Directory profile ownership claim submitted.").trim(),
+      ]
+    );
+
+    await audit("VENDOR_CLAIM_SUBMITTED", "vendor", id, {
+      orgId: user.org_id,
+      userId: user.id,
+      details: { verification_id: verifId, whatsapp_opt_in: whatsappOptIn },
+    });
+    return json({
+      status: "success",
+      message: "Vendor claim submitted for administrative verification.",
+      vendor_id: updated.id,
+      verification_id: verifId,
+      org_id: updated.org_id,
+      verification_status: updated.verification_status,
+      whatsapp_opt_in: updated.whatsapp_opt_in,
+    });
   });
 }
 
@@ -5448,81 +5470,75 @@ async function submitQuote(req: NextRequest, body: any) {
     if (duplicateGuest) fail(409,"A quotation for this contact already exists. Use your original private session or ask the builder for a supplier invitation.");
   }
   // Identity capture / update happens only after all line and money validation succeeds.
-  if (isExternalVendor) {
-    const nameChanged = submitterBusinessName !== String(vendor.name || "");
-    const phoneChanged = submitterPhone !== String(vendor.phone || "");
-    const contactChanged = submitterContactName !== String(vendor.contact_person || "");
-    if (
-      (nameChanged || phoneChanged) &&
-      (Boolean(vendor.is_verified) || String(vendor.verification_status || "") === "verified")
-    ) {
-      await audit("VENDOR_IDENTITY_CHANGE_REJECTED", "vendor", vendor.id, {
-        orgId: rfq.org_id,
-        userId: authUser?.id,
-        details: {
-          source: "external_quote_submission",
-          fields: [
-            ...(nameChanged ? ["name"] : []),
-            ...(phoneChanged ? ["phone"] : []),
-          ],
-          rejected: true,
-          admin_intervention_required: true,
-        },
+  // Contact edits from a quote use the same vendor row lock as favourite/profile
+  // operations. No quote, PO or eligibility state transition is changed here.
+  if (isExternalVendor || submitterBusinessName || submitterContactName || submitterPhone || submitterGstin) {
+    let identityRejectedAudit: (() => Promise<void>) | undefined;
+    try {
+      vendor = await withSqlTransaction(async () => {
+        const locked = await sqlOne<any>(`select * from vendors where id = $1 for update`, [vendor.id]);
+        if (!locked) fail(404, "Vendor not found");
+        const nextName = isExternalVendor ? submitterBusinessName : submitterBusinessName || locked.name;
+        const nextContact = isExternalVendor ? submitterContactName : submitterContactName || locked.contact_person;
+        const nextPhone = isExternalVendor ? submitterPhone : submitterPhone || locked.phone;
+        const nextGstin = submitterGstin || locked.gstin || null;
+        const nameChanged = nextName !== String(locked.name || "");
+        const phoneChanged = nextPhone !== String(locked.phone || "");
+        const contactChanged = nextContact !== locked.contact_person;
+        const changedFields = [
+          ...(nameChanged ? ["name"] : []),
+          ...(phoneChanged ? ["phone"] : []),
+          ...(contactChanged ? ["contact_person"] : []),
+        ];
+        const source = isExternalVendor ? "external_quote_submission" : "vendor_quote_submission";
+        if ((nameChanged || phoneChanged) &&
+            (Boolean(locked.is_verified) || String(locked.verification_status || "") === "verified")) {
+          identityRejectedAudit = () => audit("VENDOR_IDENTITY_CHANGE_REJECTED", "vendor", locked.id, {
+            orgId: rfq.org_id, userId: authUser?.id,
+            details: { source, fields: changedFields, rejected: true, admin_intervention_required: true },
+          });
+          fail(409, "This supplier profile is verified. Name and phone changes require an administrative review and cannot be applied directly.");
+        }
+
+        if (changedFields.length || submitterGstin) {
+          if (isExternalVendor) {
+            await sql(
+              `update vendors
+                  set name = $1,
+                      contact_person = $2,
+                      phone = $3::text,
+                      gstin = case when $5::text <> '' then $5::text else gstin end,
+                      whatsapp_opt_in = case when phone is distinct from $3::text then false else whatsapp_opt_in end,
+                      updated_at = now()
+                where id = $4`,
+              [nextName, nextContact, nextPhone, locked.id, submitterGstin],
+              { readOnly: false }
+            );
+          } else {
+            await sql(
+              `update vendors
+                  set name = $1, contact_person = $2, phone = $3::text, gstin = $4,
+                      whatsapp_opt_in = case when phone is distinct from $3::text then false else whatsapp_opt_in end,
+                      updated_at = now()
+                where id = $5`,
+              [nextName, nextContact, nextPhone, nextGstin, locked.id],
+              { readOnly: false }
+            );
+          }
+          if (phoneChanged) await invalidateVendorContactProofs(locked.id);
+          if (changedFields.length) {
+            await afterSqlCommit(() => audit("VENDOR_IDENTITY_UPDATED", "vendor", locked.id, {
+              orgId: rfq.org_id, userId: authUser?.id,
+              details: { source, fields: changedFields, whatsapp_consent_reset: phoneChanged },
+            }));
+          }
+        }
+        return { ...locked, name: nextName, contact_person: nextContact, phone: nextPhone, gstin: nextGstin };
       });
-      fail(
-        409,
-        "This supplier profile is verified. Name and phone changes require an administrative review and cannot be applied directly."
-      );
+    } catch (error) {
+      if (identityRejectedAudit) await identityRejectedAudit().catch(() => {});
+      throw error;
     }
-    if (nameChanged || phoneChanged || contactChanged || submitterGstin) {
-      await sql(
-        `update vendors
-            set name = $1,
-                contact_person = $2,
-                phone = $3::text,
-                gstin = case when $5::text <> '' then $5::text else gstin end,
-                whatsapp_opt_in = case when phone is distinct from $3::text then false else whatsapp_opt_in end,
-                updated_at = now()
-          where id = $4`,
-        [submitterBusinessName, submitterContactName, submitterPhone, vendor.id, submitterGstin],
-        { readOnly: false }
-      );
-      if (nameChanged || phoneChanged || contactChanged) {
-        await audit("VENDOR_IDENTITY_UPDATED", "vendor", vendor.id, {
-          orgId: rfq.org_id,
-          userId: authUser?.id,
-          details: {
-            source: "external_quote_submission",
-            fields: [
-              ...(nameChanged ? ["name"] : []),
-              ...(phoneChanged ? ["phone"] : []),
-              ...(contactChanged ? ["contact_person"] : []),
-            ],
-            whatsapp_consent_reset: phoneChanged,
-          },
-        });
-      }
-      vendor = {
-        ...vendor,
-        name: submitterBusinessName,
-        contact_person: submitterContactName,
-        phone: submitterPhone,
-        gstin: submitterGstin || vendor.gstin,
-      };
-    }
-  } else if (submitterBusinessName || submitterContactName || submitterPhone || submitterGstin) {
-    const nextName = submitterBusinessName || vendor.name;
-    const nextContact = submitterContactName || vendor.contact_person;
-    const nextPhone = submitterPhone || vendor.phone;
-    const nextGstin = submitterGstin || vendor.gstin || null;
-    await sql(
-      `update vendors
-          set name = $1, contact_person = $2, phone = $3, gstin = $4, updated_at = now()
-        where id = $5`,
-      [nextName, nextContact, nextPhone, nextGstin, vendor.id],
-      { readOnly: false }
-    ).catch(() => {});
-    vendor = { ...vendor, name: nextName, contact_person: nextContact, phone: nextPhone, gstin: nextGstin };
   }
 
   const priorQuote = await sqlOne<any>(

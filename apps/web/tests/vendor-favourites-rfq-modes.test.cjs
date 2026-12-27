@@ -23,6 +23,16 @@ test("phone confirmation BFF invalidates prior confirmed row and checks vendor a
   assert.ok(route.includes("normalizePhone10"), "uses phone normalization");
 });
 
+test("favourite confirmation carries the displayed phone and shares the profile row lock", () => {
+  const detail = fs.readFileSync(path.join(__dirname, "..", "src", "app", "vendors", "[id]", "page.tsx"), "utf8");
+  assert.match(detail, /phone_snapshot: needsPhoneConfirmation \? vendor.phone/);
+  const favourite = route.slice(route.indexOf("async function upsertBuilderFavourite"), route.indexOf("async function deleteBuilderFavourite"));
+  assert.match(favourite, /withSqlTransaction/);
+  assert.match(favourite, /from vendors where id = \$1 for update/);
+  assert.match(favourite, /body.phone_snapshot/);
+  assert.doesNotMatch(favourite, /sql\(`(?:begin|commit|rollback)`\)/i);
+});
+
 test("phone badge SQL normalizes formatted numbers without JavaScript escape loss", () => {
   const proofSql = fs.readFileSync(path.join(__dirname, "..", "src", "lib", "public-vendor.ts"), "utf8");
   const source = route + proofSql;
