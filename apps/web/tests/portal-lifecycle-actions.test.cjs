@@ -130,4 +130,18 @@ describe("portal RFQ lifecycle actions", () => {
     assert.match(quotePage, /Revision Number/);
     assert.match(quotePage, /aria-live="polite"/);
   });
+  it("public signed quotation resumes the same guest session and shows the saved receipt", () => {
+    const loadForm = between(quotePage, "async function loadForm()", "const subtotalPaise");
+    assert.match(loadForm, /localStorage\.getItem\("cb-rfq-guest-" \+ formId\)/);
+    assert.match(loadForm, /if \(!\/\^\[a-f0-9\]\{64\}\$\/\.test\(key\)\) return/);
+    assert.match(loadForm, /share_token: shared, claim_key: key/);
+    assert.match(loadForm, /res\.can_submit && res\.submission_mode === "signed_link" && latest\?\.quote_number/);
+    assert.match(loadForm, /submission_outcome: "recorded"/);
+    const receipt = between(quotePage, "if (submittedQuote)", "  return (\n    <div className=\"max-w-4xl");
+    assert.match(receipt, /You can now close this window/);
+    assert.match(receipt, /No further submission is required/);
+    assert.match(receipt, /Revise this quotation \(optional\)/);
+    assert.match(quotePage, /Retry opening quotation/);
+  });
+
 });

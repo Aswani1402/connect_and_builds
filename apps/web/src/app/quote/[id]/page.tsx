@@ -47,6 +47,7 @@ export default function PublicVendorQuoteFormPage() {
   const [shareInvite,setShareInvite] = useState("");
   const [claimBusy,setClaimBusy] = useState(false);
   const [claimError,setClaimError] = useState("");
+  const [resumingGuest, setResumingGuest] = useState(false);
   async function startSharedQuotation() {
     setClaimBusy(true); setClaimError("");
     try {
@@ -89,16 +90,40 @@ export default function PublicVendorQuoteFormPage() {
   const [submittedQuote, setSubmittedQuote] = useState<any>(null);
 
   useEffect(() => {
+    let cancelled = false;
     async function loadForm() {
       setLoading(true);
       setError(null);
+      setSubmittedQuote(null);
+      setReviewStep(false);
+      setInviteToken("");
+      setClaimError("");
+      setResumingGuest(false);
       try {
         const searchParams =
           typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
         const shared = searchParams?.get("s") || "";
         setShareToken(shared);
-        if (shared && !shareInvite) { setLoading(false); return; }
-        const t = shared ? shareInvite : (searchParams?.get("t") || "");
+        let t = shared ? shareInvite : (searchParams?.get("t") || "");
+        if (shared && !t) {
+          // A returning guest must use the original private session, not create
+          // another supplier or expose another supplier's quotation.
+          const key = localStorage.getItem("cb-rfq-guest-" + formId) || "";
+          if (!/^[a-f0-9]{64}$/.test(key)) return;
+          setResumingGuest(true);
+          try {
+            const res: any = await fetchApi(`/procurement/public-form/${encodeURIComponent(formId)}/claim-share`, {
+              method: "POST",
+              body: JSON.stringify({ share_token: shared, claim_key: key }),
+            });
+            if (!res.invite_token) throw new Error("Could not reopen your private quotation.");
+            t = res.invite_token;
+          } catch (err: any) {
+            if (!cancelled) setClaimError(err.message || "Could not reopen your private quotation.");
+            return;
+          }
+        }
+        if (cancelled) return;
         setInviteToken(t);
 
         const authToken =
@@ -111,9 +136,22 @@ export default function PublicVendorQuoteFormPage() {
           ? `/procurement/public-form/${encodeURIComponent(formId)}?t=${encodeURIComponent(t)}`
           : `/procurement/public-form/${encodeURIComponent(formId)}`;
         const res: any = await fetchApi(endpoint, { headers });
+        if (cancelled) return;
         setFormInfo(res);
         setCanSubmit(Boolean(res.can_submit));
         setSubmissionMode(res.submission_mode || "read_only");
+
+        // The API returns history only for this verified invitation/vendor.
+        // An existing submission is a receipt, not a new editable form.
+        const latest = Array.isArray(res.revisions) ? res.revisions[0] : null;
+        if (res.can_submit && res.submission_mode === "signed_link" && latest?.quote_number) {
+          setSubmittedQuote({
+            quote_number: latest.quote_number,
+            total_inr: formatInr(Number(latest.total_paise)),
+            revision_number: latest.revision_number,
+            submission_outcome: "recorded",
+          });
+        }
 
         // Pre-populate line items with vendor's saved/previous rates if invited
         const items: LineQuoteInput[] = (res.line_items || []).map((it: any) => ({
@@ -164,12 +202,13 @@ export default function PublicVendorQuoteFormPage() {
           setInvitedVendor(null);
         }
       } catch (err: any) {
-        setError(err.message || "Could not load vendor quotation form.");
+        if (!cancelled) setError(err.message || "Could not load vendor quotation form.");
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
     loadForm();
+    return () => { cancelled = true; };
   }, [formId, shareInvite]);
 
   const subtotalPaise = lineItems.reduce(
@@ -329,12 +368,14 @@ export default function PublicVendorQuoteFormPage() {
     );
   }
 
-  if (shareToken && !shareInvite) {
+  if (shareToken && !inviteToken) {
     return <div className="max-w-xl mx-auto px-4 py-16">
       <section className="border-4 border-[#2C2624] bg-white p-8 space-y-5 text-center">
-        <h1 className="text-2xl font-black uppercase">Submit your quotation</h1>
-        <p className="text-sm font-semibold">A builder has shared a request for quotation. Start your private supplier quotation, enter your business details and rates. No account is required.</p>
-        <button type="button" onClick={startSharedQuotation} disabled={claimBusy} className="border-2 border-[#2C2624] bg-[#B94D24] px-6 py-3 text-white font-black uppercase">{claimBusy ? "Opening..." : "Start quotation"}</button>
+        <h1 className="text-2xl font-black uppercase">{resumingGuest ? "Your private quotation" : "Submit your quotation"}</h1>
+        <p className="text-sm font-semibold">{resumingGuest
+          ? "We could not reopen your existing session. If you already submitted a quotation, do not create another one. Retry the same session or close this window."
+          : "A builder has shared a request for quotation. Start your private supplier quotation, enter your business details and rates. No account is required."}</p>
+        <button type="button" onClick={startSharedQuotation} disabled={claimBusy} className="border-2 border-[#2C2624] bg-[#B94D24] px-6 py-3 text-white font-black uppercase">{claimBusy ? "Opening..." : resumingGuest ? "Retry opening quotation" : "Start quotation"}</button>
         {claimError && <p role="alert" className="text-sm font-bold text-red-700">{claimError}</p>}
         <p className="text-xs text-[#2C2624]/70">Use the same browser to return to your quotation. Do not share your private quotation session.</p>
       </section>
@@ -361,6 +402,8 @@ export default function PublicVendorQuoteFormPage() {
     const submissionOutcome = submittedQuote.submission_outcome || "created";
     const isUnchanged = submissionOutcome === "unchanged";
     const isRevision = submissionOutcome === "revised";
+    const isRecorded = submissionOutcome === "recorded";
+    const isSignedLink = submissionMode === "signed_link";
     return (
       <div className="max-w-2xl mx-auto px-4 py-14">
         <div className="bg-white border-4 border-[#2C2624] p-8 shadow-[4px_4px_0px_#2C2624] space-y-6" aria-live="polite">
@@ -394,7 +437,7 @@ export default function PublicVendorQuoteFormPage() {
             <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
               <span className="font-bold text-[#2C2624] uppercase block">Submission Outcome</span>
               <span className="font-mono font-black text-base text-[#2C2624] uppercase">
-                {submissionOutcome}
+                {isRecorded ? "Already submitted" : submissionOutcome}
               </span>
             </div>
             <div className="p-3 border-2 border-[#2C2624] bg-[#FEF7EC]">
@@ -413,14 +456,24 @@ export default function PublicVendorQuoteFormPage() {
               <>
                 Your revised quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}) is now the latest submission visible to the builder. Earlier revisions remain preserved in quotation history.
               </>
+            ) : isRecorded ? (
+              <>
+                This is your previously recorded quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}). Reopening this link does not submit it again.
+              </>
             ) : (
               <>
                 Your quotation for <strong>{formInfo.title}</strong> ({formInfo.rfq_number}) is now visible to the builder in Purchase Management for comparison and Purchase Order issuance.
               </>
             )}
           </p>
-          <div className="pt-2 flex flex-wrap gap-3">
-            <button
+          {isSignedLink && (
+            <div role="status" className="border-2 border-[#2C2624] bg-[#F2FAF2] p-4 text-center space-y-1">
+              <p className="text-base font-black text-green-800">You can now close this window.</p>
+              <p className="text-xs font-bold">Your quotation is saved. No further submission is required.</p>
+            </div>
+          )}
+          <div className="pt-2 flex flex-wrap items-center gap-3">
+            {!isSignedLink && <button
               type="button"
               onClick={() => {
                 setSubmittedQuote(null);
@@ -429,14 +482,21 @@ export default function PublicVendorQuoteFormPage() {
               className="px-4 py-2 bg-white text-[#2C2624] font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#FEF7EC]"
             >
               {isUnchanged ? "Edit Values & Resubmit" : "Submit Revised Quotation"}
-            </button>
+            </button>}
             {submissionMode === "signed_link" ? (
+              <>
               <Link
                 href="/"
                 className="px-4 py-2 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624]"
               >
                 Go to Home
               </Link>
+              {canSubmit && <button
+                type="button"
+                onClick={() => { setSubmittedQuote(null); setReviewStep(false); }}
+                className="px-2 py-2 text-[#2C2624] font-bold text-xs underline underline-offset-2"
+              >Revise this quotation (optional)</button>}
+              </>
             ) : (
               <Link
                 href="/portal/vendor"
