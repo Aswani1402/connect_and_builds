@@ -200,7 +200,7 @@ def _comparison_ts(value) -> float:
     return value.timestamp()
 
 
-def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
+def build_rfq_comparison_data(db: Session, rfq: RFQ, submitted_through: Optional[datetime] = None) -> dict:
     """Deterministic quotation comparison matrix (parity with Next.js builder).
 
     Includes each RFQ's expected requirement lines so every quote can be checked
@@ -208,7 +208,12 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
     revisions so older submissions stay in history without being recommended or
     awarded. Filtering/sorting is left to callers; stored data is never mutated.
     """
-    quotes = db.query(Quote).filter(Quote.rfq_id == rfq.id).all()
+    query = db.query(Quote).filter(Quote.rfq_id == rfq.id)
+    if submitted_through is not None:
+        # Quote timestamps are UTC-naive; the checkpoint is UTC-aware.
+        cutoff = submitted_through.astimezone(timezone.utc).replace(tzinfo=None)
+        query = query.filter(Quote.created_at <= cutoff)
+    quotes = query.all()
 
     expected_items = []
     rfq_line_items = list(getattr(rfq, "line_items", None) or [])
@@ -267,7 +272,10 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
         return base
 
     def _is_active(q: Quote) -> bool:
-        return (q.status or "").strip().lower() not in _COMPARISON_EXCLUDED_QUOTE_STATUSES
+        status = (q.status or "").strip().lower()
+        return status not in _COMPARISON_EXCLUDED_QUOTE_STATUSES and not (
+            submitted_through is not None and status == "invalid"
+        )
 
     # Latest active quotation per vendor is the awardable revision; earlier
     # active revisions remain listed as history with is_superseded=True.
@@ -276,7 +284,12 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ) -> dict:
         if not _is_active(q):
             continue
         cur = latest_by_vendor.get(q.vendor_id)
-        if cur is None or (_comparison_ts(q.created_at), q.id) > (_comparison_ts(cur.created_at), cur.id):
+        def order_key(row: Quote):
+            return (
+                int(getattr(row, "revision_number", 1) or 1) if submitted_through is not None else 0,
+                _comparison_ts(row.created_at), row.id,
+            )
+        if cur is None or order_key(q) > order_key(cur):
             latest_by_vendor[q.vendor_id] = q
     latest_ids = {q.id for q in latest_by_vendor.values()}
 
@@ -962,11 +975,28 @@ def emit_integration_event_best_effort(
                     win_mins = resolve_comparison_window_minutes(intg, rfq)
                     body["comparison_window_minutes"] = win_mins
                 elif event_type in {"rfq.completed", "rfq.comparison_ready"} and rfq is not None:
-                    comp = build_rfq_comparison_data(db, rfq)
                     digest = (extra_data or {}).get("digest")
+                    cutoff = None
                     if digest:
+                        raw_cutoff = (extra_data or {}).get("comparison_cutoff")
+                        if not isinstance(raw_cutoff, str):
+                            raise ValueError("Scheduled comparison requires its checkpoint cutoff")
+                        cutoff = datetime.fromisoformat(raw_cutoff.replace("Z", "+00:00"))
+                        if cutoff.tzinfo is None:
+                            raise ValueError("Scheduled comparison cutoff must be timezone-aware")
+                    comp = (build_rfq_comparison_data(db, rfq, submitted_through=cutoff)
+                            if digest else build_rfq_comparison_data(db, rfq))
+                    if digest and digest.get("stage") == "final":
+                        latest = [row for row in comp["comparison_matrix"]
+                                  if row["is_latest_revision"] and not row["is_superseded"]]
+                        body["comparison_scope"] = "final_snapshot"
+                        comp = dict(comp, quotes_count=len(latest),
+                                    suppliers_quoted=[row["vendor_name"] for row in latest],
+                                    comparison_matrix=latest)
+                    elif digest:
                         matrix = {row["quote_id"]: row for row in comp["comparison_matrix"]}
                         delta = [matrix[i] for i in digest["quote_ids"] if i in matrix]
+                        body["comparison_scope"] = "delta"
                         comp = {"rfq_id": rfq.id, "quotes_count": len(delta), "comparison_matrix": delta}
                     body.update({
                         "builder_reference": req_obj.external_id if req_obj else None,
@@ -1182,6 +1212,7 @@ def dispatch_due_comparison_jobs(
             req_obj = db.query(Requirement).filter(Requirement.id == rfq.requirement_id).first() if rfq else None
 
             digest = None
+            comparison_cutoff = None
             # Digest jobs must never run for a superseded/terminal checkpoint or an
             # old collection generation, even if they were already claimed.
             if str(job_id).startswith("whj_digest_"):
@@ -1214,6 +1245,21 @@ def dispatch_due_comparison_jobs(
                     )
                     continue
 
+                checkpoint_time = cp.scheduled_for
+                if checkpoint_time is not None:
+                    if checkpoint_time.tzinfo is None:
+                        checkpoint_time = checkpoint_time.replace(tzinfo=timezone.utc)
+                    checkpoint_time = checkpoint_time.astimezone(timezone.utc)
+                if checkpoint_time is None or checkpoint_time > datetime.now(timezone.utc):
+                    # The claimed job may have been forced early or rescheduled;
+                    # never deliver a future checkpoint as a completed snapshot.
+                    guarded_update_scheduled_job(
+                        db, job_id, claim_id=claim_id, lease_version=lease_version,
+                        values={"status": "pending", "locked_by": None, "claim_id": None,
+                                "locked_at": None, "lease_expires_at": None},
+                    )
+                    continue
+                comparison_cutoff = checkpoint_time.isoformat()
                 if db.get_bind().dialect.name == "postgresql":
                     digest = db.scalar(text("select cb_digest_window(:job)"), {"job": job_id})
                     if not digest:
@@ -1235,7 +1281,7 @@ def dispatch_due_comparison_jobs(
                     rfq=rfq,
                     req_obj=req_obj,
                     extra_data={"scheduled_job_id": job_id, "scheduled_for": scheduled_for_iso,
-                                **({"digest": digest} if digest else {})},
+                                **({"digest": digest, "comparison_cutoff": comparison_cutoff} if digest else {})},
                     event_id=stable_scheduled_event_id(job_id),
                     worker_id=worker_id,
                     raise_on_error=True,

@@ -1647,7 +1647,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     }
     if (q.startsWith("select q.*, v.name as vendor_name")) {
       return state.quotes
-        .filter((x) => x.rfq_id === params[0])
+        .filter((x) => x.rfq_id === params[0] &&
+          (!q.includes("q.created_at <= ($3::timestamptz at time zone 'utc')") ||
+            Date.parse(x.created_at) <= Date.parse(params[2])))
         .map((x) => {
           const v = state.vendors.find((vx) => vx.id === x.vendor_id);
           return { ...x, vendor_name: v?.name, vendor_town: v?.town, is_verified: v?.is_verified };
@@ -2218,6 +2220,27 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       if (d) d.updated_at = nowIso();
       return d ? [d] : [];
     }
+    if (q.startsWith("select status, generation, extract(epoch from scheduled_for) * 1000 as cutoff_ms from rfq_digest_checkpoints where job_id = $1")) {
+      return (state.rfq_digest_checkpoints || []).filter(c => c.job_id === params[0]).map(c => ({ ...c, cutoff_ms: String(Date.parse(c.scheduled_for)) }));
+    }
+    if (q.startsWith("select collection_generation from rfqs where id = $1")) {
+      return state.rfqs.filter(r => r.id === params[0]).map(r => ({ collection_generation: r.collection_generation || 1 }));
+    }
+    if (q.startsWith("select cb_digest_window($1) as digest")) {
+      const cp = (state.rfq_digest_checkpoints || []).find(c => c.job_id === params[0]);
+      return cp ? [{ digest: cp.test_digest }] : [];
+    }
+    if (q.startsWith("select c.*, r.collection_generation as rfq_generation")) {
+      return (state.rfq_digest_checkpoints || []).filter(c => c.job_id === params[0])
+        .map(c => ({ ...c, rfq_generation: state.rfqs.find(r => r.id === c.rfq_id)?.collection_generation || 1 }));
+    }
+    if (q.startsWith("update rfq_digest_checkpoints set status = 'delivered'")) {
+      const cp = (state.rfq_digest_checkpoints || []).find(c => c.id === params[0]);
+      if (!cp || cp.status === "delivered" || cp.generation !== params[3]) return [];
+      Object.assign(cp, { status: "delivered", delivered_at: nowIso(), last_quote_created_at: params[4], last_quote_id: params[5],
+        cumulative_count: params[6], new_count: params[7], revised_count: params[8] });
+      return [cp];
+    }
     if (q.startsWith("select * from webhook_scheduled_jobs where integration_id = $1 and rfq_id = $2")) {
       return state.webhook_scheduled_jobs.filter(
         (j) =>
@@ -2390,7 +2413,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     }
     if (q.includes("from quotes q") && q.includes("where q.rfq_id = $1")) {
       return state.quotes
-        .filter((x) => x.rfq_id === params[0])
+        .filter((x) => x.rfq_id === params[0] &&
+          (!q.includes("q.created_at <= ($3::timestamptz at time zone 'utc')") ||
+            Date.parse(x.created_at) <= Date.parse(params[2])))
         .map((x) => {
           const v = state.vendors.find((vv) => vv.id === x.vendor_id);
           const ext = state.external_vendor_references.find(
@@ -2881,6 +2906,89 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
     const revokedConfig = await callRoute("GET", "/api/v1/integrations/config", { token });
     const revokedEntry = revokedConfig.body.api_keys.find((k) => k.id === rotated.body.id);
     assert.equal(revokedEntry.api_key, null, "revoked keys never expose key material");
+  });
+
+  it("sends incremental digest updates and a complete final comparison even when the final delta is empty", async () => {
+    const token = freshBuilderToken();
+    await issueBuilderKey(token);
+    const cfg = await callRoute("PUT", "/api/v1/integrations/webhook", {
+      token, body: { url: "https://example.com/hooks/final-snapshot", subscribed_events: ["rfq.comparison_ready"] },
+    });
+    assert.equal(cfg.status, 200);
+    const state = activeMockDb.state;
+    const rfq = state.rfqs.find(r => r.id === "rfq_1");
+    rfq.collection_generation = 1;
+    state.requirement_line_items.find(r => r.id === "rli_1").external_item_id = "AMAL-CEMENT";
+    // Start off the wall-clock boundary; A, B, A revised. A late revision must
+    // not displace A's eligible latest revision in the final snapshot.
+    const issued = Date.parse("2026-12-02T09:02:00Z");
+    const at = minutes => new Date(issued + minutes * 60_000).toISOString();
+    const add = (id, vendor, revision, mins, total) => {
+      seedQuoteForRfq1({ id, quoteNumber: "QTE-" + id, subtotal: total, tax: 0, delivery: 0, total });
+      const quote = state.quotes.find(q => q.id === id);
+      Object.assign(quote, { vendor_id: vendor, revision_number: revision, created_at: at(mins) });
+    };
+    add("a1", "vnd_a", 1, 5, 400000);
+    add("b1", "vnd_b", 1, 20, 300000);
+    add("a2", "vnd_a", 2, 35, 350000);
+    add("a3_late", "vnd_a", 3, 62, 100000);
+    state.rfq_digest_checkpoints = [];
+    const stages = [
+      ["15", 15, ["a1"], 1, 0, 1, "a1", 5],
+      ["30", 30, ["b1"], 1, 0, 2, "b1", 20],
+      ["45", 45, ["a2"], 0, 1, 3, "a2", 35],
+      ["final", 60, [], 0, 0, 3, "a2", 35],
+    ];
+    for (const [stage, mins, ids, n, revised, count, cursor, cursorMin] of stages) {
+      const id = "whj_digest_rfq_1_g1_" + stage;
+      state.rfq_digest_checkpoints.push({
+        id: "cp_" + stage, job_id: id, rfq_id: rfq.id, org_id: rfq.org_id,
+        generation: 1, stage, status: "scheduled", scheduled_for: at(mins),
+        test_digest: { stage, generation: 1, quote_ids: ids, new_count: n,
+          revised_count: revised, cumulative_count: count, cursor: { created_at: at(cursorMin), quote_id: cursor } },
+      });
+      state.webhook_scheduled_jobs.push({ id, org_id: rfq.org_id,
+        integration_id: state.integrations[0].id, rfq_id: rfq.id,
+        event_type: "rfq.comparison_ready", status: "pending",
+        scheduled_for: stage === "final" ? at(mins + 5) : at(mins), delivery_ids_json: null });
+    }
+    // Manual force must not deliver a checkpoint before its fixed cutoff.
+    const futureId = "whj_digest_rfq_1_g1_future";
+    state.rfq_digest_checkpoints.push({ id: "cp_future", job_id: futureId, rfq_id: rfq.id,
+      generation: 1, status: "scheduled", scheduled_for: "2099-01-01T00:00:00Z" });
+    state.webhook_scheduled_jobs.push({ id: futureId, org_id: rfq.org_id, rfq_id: rfq.id,
+      integration_id: state.integrations[0].id, status: "pending", event_type: "rfq.comparison_ready",
+      scheduled_for: at(60) });
+    const captured = [];
+    integrationsLib.setWebhookPostTransport(async (_url, bytes, headers) => {
+      const payload = JSON.parse(bytes.toString("utf8"));
+      assert.equal(headers["X-Nanjil-Signature"], integrationsLib.signWebhookPayload(cfg.body.signing_secret,
+        Number(headers["X-Nanjil-Timestamp"]), bytes));
+      captured.push(payload);
+      return { status: 200, body: "ok" };
+    });
+    try {
+      const response = await callRoute("POST", "/api/v1/integrations/webhooks/dispatch-due", { token, body: { force: true } });
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      assert.equal(response.body.dispatched_count, 4);
+      assert.deepEqual(captured.map(p => p.comparison_scope), ["delta", "delta", "delta", "final_snapshot"]);
+      assert.deepEqual(captured.slice(0, 3).map(p => p.comparison.comparison_matrix.map(q => q.quote_id)), [["a1"], ["b1"], ["a2"]]);
+      const final = captured[3];
+      assert.equal(final.comparison_cutoff, at(60), "backoff must not extend submission cutoff");
+      assert.deepEqual(final.digest.quote_ids, [], "the final cursor remains an empty delta");
+      assert.equal(final.digest.cumulative_count, 3);
+      assert.equal(final.comparison.quotes_count, 2);
+      assert.deepEqual(final.comparison.comparison_matrix.map(q => q.quote_id), ["b1", "a2"]);
+      assert.ok(final.comparison.comparison_matrix.every(q => q.is_latest_revision && !q.is_superseded));
+      assert.ok(final.comparison.comparison_matrix.every(q => q.items[0].external_item_id === "AMAL-CEMENT"));
+      assert.equal(final.comparison.recommendation.recommended_quote_id, "b1");
+      assert.equal(state.webhook_scheduled_jobs.find(j => j.id === futureId).status, "pending");
+      const replay = await callRoute("POST", "/api/v1/integrations/webhooks/dispatch-due", { token, body: { force: true } });
+      assert.equal(replay.body.dispatched_count, 0);
+      assert.equal(captured.length, 4);
+    } finally {
+      integrationsLib.setWebhookPostTransport(null);
+    }
   });
 
   it("creates RFQs from builder requirements with idempotency, duplicate prevention and org isolation", async () => {

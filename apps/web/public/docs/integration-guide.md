@@ -109,3 +109,25 @@ Example quote.received (abbreviated)
 
 Error handling: 401 missing/invalid/revoked key; 403 forbidden or inactive integration; 404 not found; 409 duplicate reference/state conflict; 422 invalid inputs; 429 rate limit; 5xx retry conservatively. Never create duplicate requirements after a network timeout; reuse the original Idempotency-Key. API keys and signature secrets must never be included in emails, screenshots, URLs, frontend code or logs.
 
+
+## 8. Scheduled RFQ comparison updates
+
+Subscribe to rfq.comparison_ready (or its supported alias rfq.comparison.ready). For a default 60-minute RFQ, the scheduled checkpoints are +15, +30, +45 and final +60 minutes. They are due times; dispatch and receipt may be delayed by scheduler availability or retries. Actual signed delivery and receiver processing must be verified separately.
+
+At intermediate checkpoints, comparison_scope is delta and comparison.comparison_matrix contains the new or revised quotations since the previous delivered checkpoint. A final checkpoint has comparison_scope final_snapshot: replace the active quotation comparison for this RFQ revision and generation with its full latest eligible rows, even if digest.quote_ids is empty. A previous quote revision is not another active offer. Expired rows remain labelled and are not recommended for award. comparison_cutoff is the checkpoint's fixed UTC time; later submissions are excluded, even if delivery is delayed. The current status of each included quote is reflected.
+
+The digest object is still incremental for all four checkpoints. digest.quote_ids, new_count, revised_count, cumulative_count and cursor describe the delivered delta, not the total number of active vendors in the final comparison. Use comparison.quotes_count and comparison.comparison_matrix to read the final snapshot; the optional revisions_by_vendor and summary retain historical counts. Deduplicate by event_id, store the generation and reject stale generation updates. For recovery, GET /integrations/rfqs/{ref}/quotes is a live comparison including revision history, not the historical cutoff snapshot.
+
+Acceptance test: start a synthetic RFQ off the scheduler boundary, submit A at +5, B at +20, revise A at +35, and submit nothing after +45. The three deltas contain A, B and revised A. The final event has an empty delta but the complete comparison contains B and latest A. Confirm the receiver actually processed that event and record due, dispatch and processed timestamps; an HTTP 200 or Test Webhook alone is not proof.
+
+```json
+{"event":"rfq.comparison_ready","comparison_scope":"final_snapshot",
+ "comparison_cutoff":"2027-02-01T10:02:00Z",
+ "digest":{"stage":"final","generation":1,"quote_ids":[],
+           "new_count":0,"revised_count":0,"cumulative_count":3},
+ "comparison":{"rfq_id":"rfq_example","quotes_count":2,
+    "comparison_matrix":[{"quote_id":"qte_b1","revision_number":1},
+                         {"quote_id":"qte_a2","revision_number":2}]}}
+```
+
+Short illustrative excerpt; full typed request in the OpenAPI file.

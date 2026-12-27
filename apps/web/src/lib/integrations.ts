@@ -287,7 +287,10 @@ async function nextSeqCode(prefix: string, table: string, column: string, width:
   }
 }
 
-export async function buildRfqComparisonData(rfq: any) {
+export async function buildRfqComparisonData(rfq: any, submittedThrough?: string) {
+  // Scheduled snapshots must use the checkpoint cutoff, not the time a retry
+  // happens to run. The normal live comparison remains unrestricted.
+  const cutoffClause = submittedThrough ? " and q.created_at <= ($3::timestamptz AT TIME ZONE 'UTC')" : "";
   const quotes = await sql<any>(
     `select q.*, v.name as vendor_name, v.town as vendor_town, v.is_verified,
             v.contact_person as vendor_contact_person, v.phone as vendor_phone,
@@ -295,8 +298,8 @@ export async function buildRfqComparisonData(rfq: any) {
      from quotes q
      left join vendors v on v.id = q.vendor_id
      left join external_vendor_references evr on evr.org_id = $2 and evr.shadow_vendor_id = q.vendor_id
-     where q.rfq_id = $1`,
-    [rfq.id, rfq.org_id]
+     where q.rfq_id = $1${cutoffClause}`,
+    submittedThrough ? [rfq.id, rfq.org_id, submittedThrough] : [rfq.id, rfq.org_id]
   );
 
   const rfqItems = await sql<any>(
@@ -360,6 +363,7 @@ export async function buildRfqComparisonData(rfq: any) {
 
   const toPaise = (value: any) => num(value);
   const excludedStatuses = new Set(["rejected", "cancelled", "withdrawn", "draft"]);
+  if (submittedThrough) excludedStatuses.add("invalid");
   const statusOf = (q: any) => String(q.status || "").trim().toLowerCase();
   const isActive = (q: any) => !excludedStatuses.has(statusOf(q));
   const todayUtc = new Date().toISOString().slice(0, 10);
@@ -1135,7 +1139,15 @@ export async function emitIntegrationEvent(opts: {
             quotes_count: comp.quotes_count,
           };
         } else if (opts.eventType === "rfq.completed" || opts.eventType === "rfq.comparison_ready") {
-          const comp = await buildRfqComparisonData(opts.rfq);
+          const digest = opts.extraData?.digest;
+          const cutoff = opts.extraData?.comparison_cutoff;
+          // Keep the digest cursor/counts incremental. A final checkpoint,
+          // however, sends a complete latest-quote comparison, even when its
+          // own delta is empty. Never turn a missing cutoff into a live snapshot.
+          if (digest && (!cutoff || !Number.isFinite(Date.parse(cutoff)))) {
+            throw new Error("Scheduled comparison requires its checkpoint cutoff.");
+          }
+          const comp = await buildRfqComparisonData(opts.rfq, digest ? cutoff : undefined);
           const storedInbound = await readStoredInboundPayload(opts.rfq.requirement_id);
           body.builder_reference = opts.reqRow?.external_id || null;
           body.external_po_id = storedInbound?.external_po_id || storedInbound?.builder_reference || opts.reqRow?.external_id || null;
@@ -1148,10 +1160,19 @@ export async function emitIntegrationEvent(opts: {
           body.rfq_id = opts.rfq.id;
           body.revision = num(opts.rfq.revision) || 1;
           body.comparison_window_minutes = resolveComparisonWindowMinutes(intg, opts.rfq);
-          const digest = opts.extraData?.digest;
-          if (digest) {
+          if (digest?.stage === "final") {
+            const latest = comp.comparison_matrix.filter(entry => entry.is_latest_revision && !entry.is_superseded);
+            body.comparison_scope = "final_snapshot";
+            body.comparison = {
+              ...comp,
+              quotes_count: latest.length,
+              suppliers_quoted: latest.map(entry => entry.vendor_name),
+              comparison_matrix: latest,
+            };
+          } else if (digest) {
             const matrix = new Map(comp.comparison_matrix.map(entry => [entry.quote_id, entry]));
             const changes = digest.quote_ids.map((id: string) => matrix.get(id)).filter(Boolean);
+            body.comparison_scope = "delta";
             body.comparison = { rfq_id: comp.rfq_id, quotes_count: changes.length, comparison_matrix: changes };
           } else {
             body.comparison = comp;
@@ -1374,9 +1395,10 @@ export async function dispatchDueComparisonJobs(
   const dispatched: any[] = [];
   for (const job of jobs) {
     let digest: any = null;
+    let comparisonCutoff: string | null = null;
     if (String(job.id || "").startsWith("whj_digest_")) {
       const cp = await sqlOne<any>(
-        `select status, generation from rfq_digest_checkpoints where job_id = $1 limit 1`,
+        `select status, generation, extract(epoch from scheduled_for) * 1000 as cutoff_ms from rfq_digest_checkpoints where job_id = $1 limit 1`,
         [job.id]
       );
       const rfqGenRow = await sqlOne<any>(
@@ -1398,6 +1420,11 @@ export async function dispatchDueComparisonJobs(
         ).catch(() => null);
         continue;
       }
+      // The job's scheduled_for can be moved for backoff; the checkpoint's
+      // scheduled_for is the authoritative end of this generation's window.
+      const checkpointTime = cp.cutoff_ms == null ? Number.NaN : Number(cp.cutoff_ms);
+      if (!Number.isFinite(checkpointTime) || checkpointTime > Date.now()) continue;
+      comparisonCutoff = new Date(checkpointTime).toISOString();
       const window = await sqlOne<any>("select cb_digest_window($1) as digest", [job.id]);
       if (!window?.digest) {
         // A previous checkpoint still awaits confirmation. Release claim for later retry.
@@ -1433,7 +1460,7 @@ export async function dispatchDueComparisonJobs(
         rfq,
         reqRow,
         extraData: {
-          ...(digest ? { digest } : {}),
+          ...(digest ? { digest, comparison_cutoff: comparisonCutoff } : {}),
           scheduled_job_id: job.id,
           scheduled_for: iso(job.scheduled_for),
         },
