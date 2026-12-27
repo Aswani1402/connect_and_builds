@@ -120,11 +120,11 @@ export default function BuilderLedgerPage() {
   };
 
   return (
-    <main className="max-w-7xl mx-auto px-4 sm:px-6 py-8 text-[#2C2624] space-y-5">
+    <section aria-labelledby="ledger-title" className="max-w-7xl mx-auto px-4 sm:px-6 py-8 text-[#2C2624] space-y-5">
       <header className="flex flex-wrap justify-between gap-4 items-start border-b-4 border-[#2C2624] pb-4">
         <div>
           <p className="text-xs font-black uppercase text-[#B94D24]">Builder Portal • Reports</p>
-          <h1 className="text-2xl sm:text-3xl tracking-tight font-black uppercase">Procurement Ledger</h1>
+          <h1 id="ledger-title" className="text-2xl sm:text-3xl tracking-tight font-black uppercase">Procurement Ledger</h1>
           <p className="text-sm font-semibold mt-2">Purchase orders, delivery, goods receipts, invoices and manually recorded payments for your organisation.</p>
         </div>
         <Link href="/portal/builder" className={button}>Back to dashboard</Link>
@@ -139,25 +139,25 @@ export default function BuilderLedgerPage() {
           <form onSubmit={apply} className="border-2 border-[#2C2624] bg-white p-4 shadow-[3px_3px_0px_#2C2624] space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               <label className="min-w-0 space-y-1 text-xs font-black uppercase">Project
-                <select value={draft.project_id} onChange={(e) => setDraft({...draft, project_id:e.target.value})} className={field}>
+                <select aria-label="Project" value={draft.project_id} onChange={(e) => setDraft({...draft, project_id:e.target.value})} className={field}>
                   <option value="">All projects</option>
                   {choices.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
               </label>
               <label className="min-w-0 space-y-1 text-xs font-black uppercase">Vendor
-                <select value={draft.vendor_id} onChange={(e) => setDraft({...draft, vendor_id:e.target.value})} className={field}>
+                <select aria-label="Vendor" value={draft.vendor_id} onChange={(e) => setDraft({...draft, vendor_id:e.target.value})} className={field}>
                   <option value="">All vendors</option>
                   {choices.vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
                 </select>
               </label>
               <label className="min-w-0 space-y-1 text-xs font-black uppercase">PO date from (IST)
-                <input type="date" value={draft.date_from} onChange={(e) => setDraft({...draft, date_from:e.target.value})} className={field}/>
+                <input aria-label="PO date from (IST)" type="date" value={draft.date_from} onChange={(e) => setDraft({...draft, date_from:e.target.value})} className={field}/>
               </label>
               <label className="min-w-0 space-y-1 text-xs font-black uppercase">PO date to (IST)
-                <input type="date" min={draft.date_from || undefined} value={draft.date_to} onChange={(e) => setDraft({...draft, date_to:e.target.value})} className={field}/>
+                <input aria-label="PO date to (IST)" type="date" min={draft.date_from || undefined} value={draft.date_to} onChange={(e) => setDraft({...draft, date_to:e.target.value})} className={field}/>
               </label>
               <label className="min-w-0 space-y-1 text-xs font-black uppercase">PO status
-                <select value={draft.status} onChange={(e) => setDraft({...draft, status:e.target.value})} className={field}>
+                <select aria-label="PO status" value={draft.status} onChange={(e) => setDraft({...draft, status:e.target.value})} className={field}>
                   <option value="">All statuses</option>
                   {LEDGER_STATUSES.map((s) => <option key={s} value={s}>{s.replace(/_/g," ")}</option>)}
                 </select>
@@ -224,6 +224,6 @@ export default function BuilderLedgerPage() {
           </>}
         </>
       )}
-    </main>
+    </section>
   );
 }
