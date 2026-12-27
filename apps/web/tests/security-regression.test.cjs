@@ -2529,21 +2529,13 @@ const patchedNeon = {
 const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (request === "@/lib/neon") return patchedNeon;
-  if (request === "@/lib/site-url") return require(path.join(TMP_COMPILED_DIR, "lib", "site-url.js"));
-  if (request === "@/lib/document-counters") return require(path.join(TMP_COMPILED_DIR, "lib", "document-counters.js"));
-  if (request === "@/lib/audit") return require(path.join(TMP_COMPILED_DIR, "lib", "audit.js"));
-  if (request === "@/lib/purchase-award") return require(path.join(TMP_COMPILED_DIR, "lib", "purchase-award.js"));
-  if (request === "@/lib/server-auth") return require(path.join(TMP_COMPILED_DIR, "lib", "server-auth.js"));
-  if (request === "@/lib/po-pdf") return require(path.join(TMP_COMPILED_DIR, "lib", "po-pdf.js"));
-  if (request === "@/lib/ssrf") return require(path.join(TMP_COMPILED_DIR, "lib", "ssrf.js"));
-  if (request === "@/lib/integrations") return require(path.join(TMP_COMPILED_DIR, "lib", "integrations.js"));
-  if (request === "@/lib/services-catalogue") return require(path.join(TMP_COMPILED_DIR, "lib", "services-catalogue.js"));
-  if (request === "@/lib/vendor-catalog-import") return require(path.join(TMP_COMPILED_DIR, "lib", "vendor-catalog-import.js"));
-  if (request === "@/lib/catalogue-workflow") return require(path.join(TMP_COMPILED_DIR, "lib", "catalogue-workflow.js"));
-  if (request === "@/lib/whatsapp") return require(path.join(TMP_COMPILED_DIR, "lib", "whatsapp.js"));
-  if (request === "@/lib/units") return require(path.join(TMP_COMPILED_DIR, "lib", "units.js"));
-  if (request === "@/lib/public-fallback") return require(path.join(TMP_COMPILED_DIR, "lib", "public-fallback.js"));
-  if (request === "@/lib/public-vendor") return require(path.join(TMP_COMPILED_DIR, "lib", "public-vendor.js"));
+  if (request.startsWith("@/lib/")) {
+    const moduleName = request.slice("@/lib/".length);
+    assert.match(moduleName, /^[A-Za-z0-9_-]+$/, "Unexpected test alias");
+    const target = path.join(TMP_COMPILED_DIR, "lib", moduleName + ".js");
+    assert.ok(fs.existsSync(target), `Missing compiled test module: ${request}`);
+    return require(target);
+  }
   if (request === "next/server") {
     return {
       NextRequest: globalThis.Request,
