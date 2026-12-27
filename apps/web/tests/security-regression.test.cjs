@@ -1791,6 +1791,9 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       return state.goods_receipt_notes.filter((g) => g.purchase_order_id === params[0] &&
         (!q.includes("idempotency_key =") || g.idempotency_key === params[1]));
     }
+    if (q === "select id from goods_receipt_notes where purchase_order_id = $1 limit 1") {
+      return state.goods_receipt_notes.filter((g) => g.purchase_order_id === params[0]).slice(0, 1);
+    }
     if (q === "select id from goods_receipt_notes where purchase_order_id = $1 and grn_number = $2") {
       return state.goods_receipt_notes.filter((g) => g.purchase_order_id === params[0] && g.grn_number === params[1]);
     }
@@ -1905,7 +1908,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       if (params[3] !== null) po.notes = params[3];
       return [po];
     }
-    if (q.startsWith("update purchase_orders set status = $1, acknowledged_at")) {
+    if (q.startsWith("update purchase_orders set status = $1::text, acknowledged_at")) {
       const po = state.purchase_orders.find((p) => p.id === params[5]);
       if (!po) return [];
       po.status = params[0];

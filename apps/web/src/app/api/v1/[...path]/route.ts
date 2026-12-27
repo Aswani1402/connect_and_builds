@@ -6274,7 +6274,7 @@ async function revisePurchaseOrder(user: SessionUser, poId: string, body: any) {
     fail(403, "Access denied to this Purchase Order");
   }
   const currentStatus = String(po.status || "").toLowerCase();
-  if (["cancelled", "delivered", "pending_approval"].includes(currentStatus)) {
+  if (["cancelled", "delivered", "pending_approval", "rejected"].includes(currentStatus)) {
     fail(400, `Cannot revise a ${po.status} Purchase Order.`);
   }
 
@@ -6291,9 +6291,13 @@ async function revisePurchaseOrder(user: SessionUser, poId: string, body: any) {
   if (body?.notes !== undefined) setField("notes", String(body.notes || "").trim());
 
   const lineUpdates = Array.isArray(body?.items) ? body.items : [];
+  const receivedTotals = lineUpdates.length > 0 ? await getEffectiveReceiptTotals(po.id) : new Map();
+  const seenLines = new Set<string>();
   for (const line of lineUpdates) {
     const itemId = String(line?.purchase_order_item_id || "");
     if (!itemId) fail(400, "Each revised line requires purchase_order_item_id.");
+    if (seenLines.has(itemId)) fail(400, "Duplicate purchase_order_item_id in revision.");
+    seenLines.add(itemId);
     const item = await sqlOne<any>(
       `select * from purchase_order_items where id = $1 and purchase_order_id = $2`,
       [itemId, po.id]
@@ -6301,9 +6305,15 @@ async function revisePurchaseOrder(user: SessionUser, poId: string, body: any) {
     if (!item) fail(400, `PO line item '${itemId}' not found on this PO.`);
     const quantity = line?.quantity === undefined || line?.quantity === null ? num(item.quantity) : Number(line.quantity);
     const price = line?.unit_price_paise === undefined || line?.unit_price_paise === null ? num(item.unit_price_paise) : Number(line.unit_price_paise);
-    if (!Number.isInteger(quantity) || quantity < 1) fail(400, "Revised quantity must be at least 1.");
-    if (!Number.isInteger(price) || price < 0) fail(400, "Revised unit price cannot be negative.");
+    if (!Number.isSafeInteger(quantity) || quantity < 1) fail(400, "Revised quantity must be at least 1.");
+    if (!Number.isSafeInteger(price) || price < 0) fail(400, "Revised unit price cannot be negative.");
+    // Existing expressly approved excess receipts are preserved. A revision
+    // cannot lower the order below accepted quantities.
+    if (quantity < num(item.quantity) && quantity < (receivedTotals.get(itemId)?.accepted_qty || 0)) {
+      fail(400, "Revised quantity cannot be below the quantity already accepted.");
+    }
     const base = quantity * price;
+    if (!Number.isSafeInteger(base)) fail(400, "Revised line total is too large.");
     const tax = Math.trunc((base * num(item.tax_rate_bps)) / 10000);
     await sql(
       `update purchase_order_items
@@ -6318,9 +6328,15 @@ async function revisePurchaseOrder(user: SessionUser, poId: string, body: any) {
     const allItems = await sql<any>(`select * from purchase_order_items where purchase_order_id = $1`, [po.id]);
     const subtotal = allItems.reduce((sum, it) => sum + num(it.quantity) * num(it.unit_price_paise), 0);
     const tax = allItems.reduce((sum, it) => sum + num(it.tax_paise), 0);
+    const total = subtotal + tax + num(po.delivery_paise) + num(po.other_charges_paise);
+    if (!Number.isSafeInteger(total)) fail(400, "Revised Purchase Order total is too large.");
+    const commitments = await getPoFinancialCommitments(po.id);
+    if (total < Math.max(commitments.paid, commitments.approvedInvoices)) {
+      fail(400, "Revised Purchase Order total cannot be below recorded payments or approved invoice amounts.");
+    }
     setField("subtotal_paise", subtotal);
     setField("tax_paise", tax);
-    setField("total_paise", subtotal + tax + num(po.delivery_paise));
+    setField("total_paise", total);
   }
   const nextRevision = (num(po.revision) || 1) + 1;
   setField("revision", nextRevision);
@@ -6760,6 +6776,27 @@ async function resolveAccessiblePo(user: SessionUser, poId: string, opts: { forU
     fail(403, "Access denied to this Purchase Order");
   }
   return po;
+}
+
+function isApprovedPoInvoice(status: unknown): boolean {
+  return ["approved", "part_paid", "partially_paid", "paid"].includes(String(status || "").toLowerCase());
+}
+
+async function getPoFinancialCommitments(poId: string, exceptInvoiceId?: string) {
+  const payments = await sqlOne<any>(`select coalesce(sum(amount_paise), 0)::bigint as s from po_payments where purchase_order_id = $1`, [poId]);
+  const invoices = await sql<any>(`select * from po_invoices where purchase_order_id = $1 order by created_at asc`, [poId]);
+  return {
+    paid: num(payments?.s),
+    approvedInvoices: invoices.filter((inv) => inv.id !== exceptInvoiceId && isApprovedPoInvoice(inv.status))
+      .reduce((sum, inv) => sum + num(inv.amount_paise), 0),
+  };
+}
+
+async function assertNoCommittedPoFinances(poId: string) {
+  const committed = await getPoFinancialCommitments(poId);
+  if (committed.paid > 0 || committed.approvedInvoices > 0) {
+    fail(400, "Cannot cancel or reject a Purchase Order with recorded payments or approved invoices.");
+  }
 }
 
 async function emitPoStatusUpdated(orgId: string, poRow: any, previousStatus: string | null, newStatus: string) {
@@ -7205,7 +7242,7 @@ async function acknowledgePurchaseOrder(user: SessionUser, poId: string, body: a
   if (!isVendor(user) && user.role !== "admin") {
     fail(403, "Only the awarded vendor or an admin can acknowledge this PO.");
   }
-  const po = await resolveAccessiblePo(user, poId);
+  const po = await resolveAccessiblePo(user, poId, { forUpdate: true });
   const curStatus = String(po.status || "").trim().toLowerCase();
   if (curStatus !== "issued" && curStatus !== "acknowledged") {
     fail(400, `Cannot acknowledge or reschedule a PO in '${curStatus}' status.`);
@@ -7231,7 +7268,7 @@ async function acknowledgePurchaseOrder(user: SessionUser, poId: string, body: a
     userId: user.id,
     details: { po_number: po.po_number, expected_delivery_date: expDate },
   });
-  await emitPoStatusUpdated(po.org_id, updated, curStatus, "acknowledged");
+  await afterSqlCommit(() => emitPoStatusUpdated(po.org_id, updated, curStatus, "acknowledged"));
   return json({
     status: "success",
     id: updated.id,
@@ -7339,6 +7376,7 @@ async function vendorRejectPurchaseOrder(user: SessionUser, poId: string, body: 
     [po.id]
   );
   if (existingGrn) fail(400, "Goods have already been received against this Purchase Order.");
+  await assertNoCommittedPoFinances(po.id);
   const updated = await sqlOne<any>(
     `update purchase_orders
      set status = 'rejected', vendor_rejected_at = now(), vendor_rejected_by = $1,
@@ -7475,7 +7513,7 @@ async function updatePoDelivery(user: SessionUser, poId: string, body: any) {
 }
 
 async function updatePurchaseOrderStatus(user: SessionUser, poId: string, body: any) {
-  const po = await resolveAccessiblePo(user, poId);
+  const po = await resolveAccessiblePo(user, poId, { forUpdate: true });
   const curStatus = String(po.status || "").trim().toLowerCase();
   const nextStatus = String(body.status || "").trim().toLowerCase();
   const allowedNext = PO_ALLOWED_TRANSITIONS[curStatus] || [];
@@ -7484,6 +7522,11 @@ async function updatePurchaseOrderStatus(user: SessionUser, poId: string, body: 
   }
   if (isVendor(user) && nextStatus !== "acknowledged") {
     fail(403, "Vendors can only acknowledge an issued Purchase Order. Delivery confirmation or cancellation must be done by the builder.");
+  }
+  if (nextStatus === "cancelled") {
+    const receipt = await sqlOne<any>(`select id from goods_receipt_notes where purchase_order_id = $1 limit 1`, [po.id]);
+    if (receipt) fail(400, "Cannot cancel a Purchase Order with recorded goods receipts.");
+    await assertNoCommittedPoFinances(po.id);
   }
   if (nextStatus === "delivered") {
     const poItemsCheck = await sql<any>(`select * from purchase_order_items where purchase_order_id = $1`, [po.id]);
@@ -7499,15 +7542,15 @@ async function updatePurchaseOrderStatus(user: SessionUser, poId: string, body: 
   const schedNotes = body.delivery_schedule_notes ? String(body.delivery_schedule_notes).trim() : null;
   const updated = await sqlOne<any>(
     `update purchase_orders
-     set status = $1,
-         acknowledged_at = case when $1 = 'acknowledged' then coalesce(acknowledged_at, now()) else acknowledged_at end,
-         acknowledged_by = case when $1 = 'acknowledged' then coalesce(acknowledged_by, $2) else acknowledged_by end,
-         vendor_accepted_at = case when $1 = 'acknowledged' and $7 = 'vendor' then coalesce(vendor_accepted_at, now()) else vendor_accepted_at end,
-         cancelled_at = case when $1 = 'cancelled' then coalesce(cancelled_at, now()) else cancelled_at end,
-         cancellation_reason = case when $1 = 'cancelled' and $3 is not null then $3 else cancellation_reason end,
+     set status = $1::text,
+         acknowledged_at = case when $1::text = 'acknowledged' then coalesce(acknowledged_at, now()) else acknowledged_at end,
+         acknowledged_by = case when $1::text = 'acknowledged' then coalesce(acknowledged_by, $2) else acknowledged_by end,
+         vendor_accepted_at = case when $1::text = 'acknowledged' and $7 = 'vendor' then coalesce(vendor_accepted_at, now()) else vendor_accepted_at end,
+         cancelled_at = case when $1::text = 'cancelled' then coalesce(cancelled_at, now()) else cancelled_at end,
+         cancellation_reason = case when $1::text = 'cancelled' and $3::text is not null then $3::text else cancellation_reason end,
          expected_delivery_date = coalesce(nullif($4, '')::date, expected_delivery_date),
          delivery_schedule_notes = coalesce($5, delivery_schedule_notes),
-         notes = case when $1 <> 'cancelled' and $3 is not null then $3 else notes end,
+         notes = case when $1::text <> 'cancelled' and $3::text is not null then $3::text else notes end,
          updated_at = now()
      where id = $6
      returning *`,
@@ -7543,7 +7586,7 @@ async function updatePurchaseOrderStatus(user: SessionUser, poId: string, body: 
     userId: user.id,
     details: { po_number: po.po_number, previous_status: curStatus, new_status: nextStatus },
   });
-  await emitPoStatusUpdated(po.org_id, updated, curStatus, nextStatus);
+  await afterSqlCommit(() => emitPoStatusUpdated(po.org_id, updated, curStatus, nextStatus));
   return json({ id: updated.id, po_number: updated.po_number, status: updated.status, new_status: updated.status });
 }
 
@@ -7902,6 +7945,9 @@ async function reviewPoGrnException(user: SessionUser, poId: string, grnId: stri
   const decision = String(body?.decision || "").trim().toLowerCase();
   if (decision !== "approved" && decision !== "rejected") {
     fail(400, "decision must be 'approved' or 'rejected'.");
+  }
+  if (decision === "approved" && ["cancelled", "rejected", "pending_approval"].includes(String(po.status || "").toLowerCase())) {
+    fail(400, "Cannot approve a receipt exception for a cancelled, rejected or unissued Purchase Order.");
   }
   const curExc = String(grn.exception_status || "none").toLowerCase();
   if (curExc !== "pending") {
@@ -8449,9 +8495,9 @@ async function getProcurementHistory(user: SessionUser, searchParams: URLSearchP
 }
 
 async function submitPoInvoice(user: SessionUser, poId: string, body: any) {
-  const po = await resolveAccessiblePo(user, poId);
-  if (String(po.status || "").trim().toLowerCase() === "cancelled") {
-    fail(400, "Cannot submit an invoice for a cancelled Purchase Order.");
+  const po = await resolveAccessiblePo(user, poId, { forUpdate: true });
+  if (["cancelled", "rejected", "pending_approval"].includes(String(po.status || "").trim().toLowerCase())) {
+    fail(400, "Cannot submit an invoice for a cancelled, rejected or unissued Purchase Order.");
   }
   const invoiceNumber = String(body.invoice_number || "").trim();
   if (!invoiceNumber) fail(400, "invoice_number is required.");
@@ -8486,6 +8532,15 @@ async function reviewPoInvoice(user: SessionUser, poId: string, invId: string, b
   const decision = String(body.decision || "").trim().toLowerCase();
   if (decision !== "approved" && decision !== "rejected") fail(400, "decision must be 'approved' or 'rejected'.");
   if (inv.status === "paid") fail(400, "Cannot review an invoice already marked as paid.");
+  if (decision === "approved") {
+    if (["cancelled", "rejected", "pending_approval"].includes(String(po.status || "").toLowerCase())) {
+      fail(400, "Cannot approve an invoice for a cancelled, rejected or unissued Purchase Order.");
+    }
+    const committed = await getPoFinancialCommitments(po.id, inv.id);
+    if (committed.approvedInvoices + num(inv.amount_paise) > num(po.total_paise)) {
+      fail(400, "Approved invoice amounts cannot exceed the Purchase Order total.");
+    }
+  }
   if (decision === "rejected") {
     const paid = await sqlOne<any>(`select coalesce(sum(amount_paise), 0)::bigint as s from po_payments where invoice_id = $1`, [inv.id]);
     if (num(paid?.s) > 0) fail(400, "Cannot reject an invoice with recorded payments.");
@@ -8531,8 +8586,8 @@ async function recordPoPayment(user: SessionUser, poId: string, body: any) {
       idempotent_replay: true,
     });
   }
-  if (String(po.status || "").trim().toLowerCase() === "cancelled") {
-    fail(400, "Cannot record payment on a cancelled Purchase Order.");
+  if (["cancelled", "rejected", "pending_approval"].includes(String(po.status || "").trim().toLowerCase())) {
+    fail(400, "Cannot record payment on a cancelled, rejected or unissued Purchase Order.");
   }
   if (alreadyPaid + amtPaise > num(po.total_paise)) {
     fail(400, `Over-payment rejected: PO total ${num(po.total_paise)} paise, already paid ${alreadyPaid} paise, attempted ${amtPaise} paise.`);
@@ -10864,15 +10919,18 @@ async function dispatch(req: NextRequest, path: string[]) {
       }
       if (p2 && p3 === "acknowledge" && method === "POST") {
         const user = await requireUser(req);
-        return acknowledgePurchaseOrder(user, p2, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => acknowledgePurchaseOrder(user, p2, body));
       }
       if (p2 && p3 === "accept" && method === "POST") {
         const user = await requireUser(req);
-        return vendorAcceptPurchaseOrder(user, p2, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => vendorAcceptPurchaseOrder(user, p2, body));
       }
       if (p2 && p3 === "reject" && method === "POST") {
         const user = await requireUser(req);
-        return vendorRejectPurchaseOrder(user, p2, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => vendorRejectPurchaseOrder(user, p2, body));
       }
       if (p2 && p3 === "delivery" && !p4 && method === "GET") {
         const user = await requireUser(req);
@@ -10884,7 +10942,8 @@ async function dispatch(req: NextRequest, path: string[]) {
       }
       if (p2 && p3 === "delivery" && !p4 && (method === "PATCH" || method === "POST")) {
         const user = await requireUser(req);
-        return updatePoDelivery(user, p2, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => updatePoDelivery(user, p2, body));
       }
       if (p2 && p3 === "approvals" && !p4 && method === "GET") {
         const user = await requireUser(req);
@@ -10900,7 +10959,8 @@ async function dispatch(req: NextRequest, path: string[]) {
       }
       if (p2 && p3 === "revisions" && !p4 && method === "POST") {
         const user = await requireUser(req);
-        return revisePurchaseOrder(user, p2, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => revisePurchaseOrder(user, p2, body));
       }
       if (p2 && p3 === "grn" && method === "POST") {
         const user = await requireUser(req);
@@ -10924,7 +10984,8 @@ async function dispatch(req: NextRequest, path: string[]) {
       }
       if (p2 && p3 === "invoices" && !p4 && method === "POST") {
         const user = await requireUser(req);
-        return submitPoInvoice(user, p2, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => submitPoInvoice(user, p2, body));
       }
       if (p2 && p3 === "invoices" && p4 && p5 === "review" && method === "POST") {
         const user = await requireUser(req);
@@ -10941,7 +11002,8 @@ async function dispatch(req: NextRequest, path: string[]) {
       if (p2 && p3 === "status" && (method === "PATCH" || method === "POST")) {
         const user = await requireUser(req);
         if (!isVendor(user)) requireBuilder(user);
-        return updatePurchaseOrderStatus(user, p2, await req.json().catch(() => ({})));
+        const body = await req.json().catch(() => ({}));
+        return withSqlTransaction(() => updatePurchaseOrderStatus(user, p2, body));
       }
     }
   }

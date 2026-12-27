@@ -49,10 +49,18 @@ if (!url) {
     create table organizations (id varchar(32) primary key, name text, org_type text, is_active boolean default true);
     create table users (id varchar(32) primary key, email text, full_name text, role text, org_id varchar(32) references organizations, token_version integer default 0, is_active boolean default true);
     create table purchase_orders (id varchar(32) primary key, org_id varchar(32) not null references organizations, vendor_id varchar(32) not null,
-      po_number varchar(100) not null unique, status text not null, total_paise bigint not null, delivery_status text not null default 'pending',
-      delivery_status_updated_at timestamptz, expected_delivery_date date, delivery_date date, updated_at timestamptz default now());
+      po_number varchar(100) not null unique, status varchar(50) not null, total_paise bigint not null, delivery_status varchar(50) not null default 'pending',
+      subtotal_paise bigint not null default 0, tax_paise bigint not null default 0, delivery_paise bigint not null default 0, other_charges_paise bigint not null default 0, revision integer not null default 1,
+      delivery_status_updated_at timestamptz, expected_delivery_date date, delivery_date date, delivery_schedule_notes text, notes text,
+      acknowledged_at timestamptz, acknowledged_by varchar(32), vendor_accepted_at timestamptz, vendor_rejected_at timestamptz, vendor_rejected_by varchar(32),
+      vendor_rejection_reason text, cancelled_at timestamptz, cancellation_reason text,
+      updated_at timestamptz default now());
     create table purchase_order_items (id varchar(32) primary key, purchase_order_id varchar(32) not null references purchase_orders,
-      material_name text not null, quantity bigint not null);
+      material_name text not null, quantity bigint not null, unit_price_paise bigint default 10, tax_basis_paise bigint default 0,
+      tax_rate_bps integer default 0, tax_paise bigint default 0, total_paise bigint default 0);
+    create table purchase_order_revisions (id varchar(32) primary key, purchase_order_id varchar(32) not null references purchase_orders, revision_number integer not null,
+      status text not null, reason text, snapshot_json text, created_by varchar(32), approved_by varchar(32), approved_at timestamptz,
+      created_at timestamptz, updated_at timestamptz, unique(purchase_order_id,revision_number));
     create table goods_receipt_notes (id varchar(32) primary key, purchase_order_id varchar(32) not null references purchase_orders,
       org_id varchar(32) not null references organizations, grn_number varchar(100) not null, delivery_challan_no varchar(100), received_date date,
       received_by varchar(32) not null references users, received_at timestamptz not null, notes text, idempotency_key varchar(128),
@@ -85,9 +93,12 @@ if (!url) {
       invoice_id varchar(32) references po_invoices, payment_reference varchar(150) not null, payment_mode varchar(50) not null,
       amount_paise bigint not null, paid_at timestamptz not null, recorded_by varchar(32) not null references users, notes text,
       created_at timestamptz not null, updated_at timestamptz not null, constraint uq_po_payment_ref unique(purchase_order_id,payment_reference));
-    insert into organizations(id,name,org_type) values ('builder','Test builder','builder'),('other','Other builder','builder');
+    insert into organizations(id,name,org_type) values ('builder','Test builder','builder'),('other','Other builder','builder'),('vendor_org','Vendor','vendor');
     insert into users(id,email,full_name,role,org_id) values
-      ('buyer','buyer@test.invalid','Test buyer','buyer','builder'),('otherbuyer','other@test.invalid','Other','buyer','other');
+      ('buyer','buyer@test.invalid','Test buyer','buyer','builder'),('otherbuyer','other@test.invalid','Other','buyer','other'),
+      ('approver','approver@test.invalid','Approver','approver','builder'),('vendor_user','vendor@test.invalid','Vendor','vendor_admin','vendor_org');
+    create table vendors (id varchar(32) primary key, org_id varchar(32) references organizations, created_at timestamptz default now());
+    insert into vendors(id,org_id) values ('vendor','vendor_org');
   `;
   async function seedPo(po, total = 1000, items = [[po + "_1", 100]]) {
     await pool.query("insert into purchase_orders(id,org_id,vendor_id,po_number,status,total_paise) values($1,'builder','vendor',$2,'issued',$3)", [po,po,total]);
@@ -100,7 +111,9 @@ if (!url) {
   }
   async function post(po, suffix, body, user = "buyer") {
     const segments = ["procurement", "purchase-orders", po, ...suffix.split("/")];
-    const token = auth.signToken({ sub: user, role: "buyer", org_id: user === "buyer" ? "builder" : "other" });
+    const token = auth.signToken({ sub: user,
+      role: user === "approver" ? "approver" : user === "vendor_user" ? "vendor_admin" : "buyer",
+      org_id: user === "otherbuyer" ? "other" : user === "vendor_user" ? "vendor_org" : "builder" });
     const req = new Request("http://localhost/api/v1/" + segments.join("/"), {
       method: "POST", body: JSON.stringify(body), headers: { authorization: "Bearer " + token, "content-type": "application/json" },
     });
@@ -245,6 +258,77 @@ if (!url) {
         assert.deepEqual(adv.map(r=>r.status).sort(),[200,400],JSON.stringify(adv));
         assert.equal(Number(await value("select sum(amount_paise) from po_payments where purchase_order_id='po_pay'")),1000);
         await pool.query("drop trigger slow_payment on po_payments");
+      });
+
+      await t.test("PO revision races with GRN; accepted quantity is never invalidated", async () => {
+        await seedPo("po_rev_qty");
+        const outcomes = await Promise.all([
+          post("po_rev_qty","grn",grn("qty-race",line("po_rev_qty_1",60))),
+          post("po_rev_qty","revisions",{reason:"Reduce order",items:[{purchase_order_item_id:"po_rev_qty_1",quantity:50}]},"approver"),
+        ]);
+        assert.deepEqual(outcomes.map(r=>r.status).sort(),[200,400],JSON.stringify(outcomes));
+        const accepted = Number(await value("select coalesce(sum(accepted_qty),0) from goods_receipt_items where purchase_order_item_id='po_rev_qty_1'"));
+        const quantity = Number(await value("select quantity from purchase_order_items where id='po_rev_qty_1'"));
+        assert.ok(accepted <= quantity);
+        if (accepted) {
+          assert.equal((await post("po_rev_qty","revisions",{reason:"Lower below accepted",items:[{purchase_order_item_id:"po_rev_qty_1",quantity:50}]},"approver")).status,400);
+        }
+      });
+
+      await t.test("revision cannot lower PO below paid or approved invoice amounts; concurrent invoice approval obeys PO total", async () => {
+        await seedPo("po_rev_paid");
+        assert.equal((await post("po_rev_paid","payments",{payment_reference:"advance",amount_paise:800})).status,200);
+        const revise = {reason:"Reduce price",items:[{purchase_order_item_id:"po_rev_paid_1",unit_price_paise:5}]};
+        assert.equal((await post("po_rev_paid","revisions",revise,"approver")).status,400);
+        assert.equal(Number(await value("select unit_price_paise from purchase_order_items where id='po_rev_paid_1'")),10);
+        assert.equal(Number(await value("select total_paise from purchase_orders where id='po_rev_paid'")),1000);
+        assert.equal(await count("purchase_order_revisions","po_rev_paid"),0);
+        assert.equal((await post("po_rev_paid","status",{status:"cancelled"})).status,400);
+
+        await seedPo("po_rev_inv"); await seedInvoice("po_rev_inv","rev_inv",700);
+        const results = await Promise.all([
+          post("po_rev_inv","invoices/rev_inv/review",{decision:"approved"}),
+          post("po_rev_inv","revisions",{reason:"Reduce price",items:[{purchase_order_item_id:"po_rev_inv_1",unit_price_paise:5}]},"approver"),
+        ]);
+        assert.deepEqual(results.map(r=>r.status).sort(),[200,400],JSON.stringify(results));
+        const issued = Number(await value("select total_paise from purchase_orders where id='po_rev_inv'"));
+        const invoiced = Number(await value("select coalesce(sum(amount_paise),0) from po_invoices where purchase_order_id='po_rev_inv' and status='approved'"));
+        assert.ok(invoiced <= issued);
+
+        await seedPo("po_approve_race");
+        await seedInvoice("po_approve_race","inv1",700);await seedInvoice("po_approve_race","inv2",700);
+        const approvals = await Promise.all(["inv1","inv2"].map(id=>post("po_approve_race","invoices/"+id+"/review",{decision:"approved"})));
+        assert.deepEqual(approvals.map(r=>r.status).sort(),[200,400],JSON.stringify(approvals));
+        assert.equal(Number(await value("select sum(amount_paise) from po_invoices where purchase_order_id='po_approve_race' and status='approved'")),700);
+      });
+
+      await t.test("terminal PO state cannot be overwritten by concurrent acknowledgement, cancellation, rejection or payment", async () => {
+        await seedPo("po_ack_race");
+        const acknowledgement = await Promise.all([
+          post("po_ack_race","grn",grn("full",line("po_ack_race_1",100))),
+          post("po_ack_race","acknowledge",{},"vendor_user"),
+        ]);
+        assert.equal(acknowledgement[0].status,200,JSON.stringify(acknowledgement));
+        assert.ok([200,400].includes(acknowledgement[1].status),JSON.stringify(acknowledgement));
+        assert.equal(await value("select status from purchase_orders where id='po_ack_race'"),"delivered");
+        await seedPo("po_cancel_race");
+        const cancel = await Promise.all([
+          post("po_cancel_race","grn",grn("full",line("po_cancel_race_1",100))),
+          post("po_cancel_race","status",{status:"cancelled"}),
+        ]);
+        assert.deepEqual(cancel.map(r=>r.status).sort(),[200,400],JSON.stringify(cancel));
+        const state = await value("select status from purchase_orders where id='po_cancel_race'");
+        assert.equal(state, cancel[0].status===200 ? "delivered":"cancelled");
+        assert.equal(await count("goods_receipt_notes","po_cancel_race"),cancel[0].status===200 ? 1:0);
+
+        await seedPo("po_reject_race");
+        const reject = await Promise.all([
+          post("po_reject_race","payments",{payment_reference:"advance",amount_paise:100}),
+          post("po_reject_race","reject",{reason:"Cannot fulfil"},"vendor_user"),
+        ]);
+        assert.deepEqual(reject.map(r=>r.status).sort(),[200,400],JSON.stringify(reject));
+        assert.equal(await count("po_payments","po_reject_race"),reject[0].status===200 ? 1:0);
+        assert.equal(await value("select status from purchase_orders where id='po_reject_race'"),reject[0].status===200 ? "issued":"rejected");
       });
 
       await t.test("postcommit callbacks observe committed state and never run on rollback", async () => {
