@@ -25,8 +25,8 @@ describe("portal RFQ lifecycle actions", () => {
     assert.match(builder, /const CANCELLABLE_RFQ_STATUSES = new Set\(\["open", "issued", "active", "submitted"\]\)/);
     assert.match(builder, /function isRfqCancellable\(status: unknown\)/);
     assert.match(builder, /CANCELLABLE_RFQ_STATUSES\.has\(String\(status \|\| ""\)\.trim\(\)\.toLowerCase\(\)\)/);
-    assert.match(builder, /\{isRfqCancellable\(rfq\.status\) && \(/);
-    assert.match(builder, /\{isRfqCancellable\(selectedRfqDetail\.status\) && \(/);
+    assert.match(builder, /\{isRfqSubmissionOpen\(rfq, rfqNow\) && isRfqCancellable\(rfq\.status\) && \(/);
+    assert.match(builder, /\{isRfqSubmissionOpen\(selectedRfqDetail, rfqNow\) && isRfqCancellable\(selectedRfqDetail\.status\) && \(/);
     const setValues = builder.match(/CANCELLABLE_RFQ_STATUSES = new Set\(\[([^\]]+)\]/);
     assert.ok(setValues, "cancellable status set should be defined");
     for (const inactiveStatus of ["awarded", "closed", "expired", "cancelled"]) {
@@ -144,4 +144,53 @@ describe("portal RFQ lifecycle actions", () => {
     assert.match(quotePage, /Retry opening quotation/);
   });
 
+});
+
+
+describe("builder RFQ history", () => {
+  const ts = require("typescript");
+  const vm = require("node:vm");
+  const source = fs.readFileSync(path.join(WEB_ROOT, "src", "lib", "rfq-history.ts"), "utf8");
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const history = { exports: {} };
+  vm.runInNewContext(compiled, { exports: history.exports });
+  const { filterRfqHistory, isRfqSubmissionOpen, rfqDisplayStatus, rfqSubmissionTimestamp } = history.exports;
+
+  it("retains expired and terminal RFQs, filters exact submission time independently of early comparison end", () => {
+    const now = Date.parse("2026-12-28T06:00:00Z");
+    const records = [
+      { rfq_number: "A", status: "open", submission_closes_at: "2026-12-29T06:00:00Z", collection_deadline: "2026-12-28T01:00:00Z" },
+      { rfq_number: "B", status: "open", submission_closes_at: "2026-12-28T06:00:00Z" },
+      { rfq_number: "C", status: "awarded", submission_closes_at: "2026-12-29T06:00:00Z" },
+      { rfq_number: "D", status: "closed" },
+      { rfq_number: "E", status: "cancelled" },
+      { rfq_number: "F", status: "expired" },
+      { rfq_number: "G", status: "superseded" },
+    ];
+    assert.equal(isRfqSubmissionOpen(records[0], now), true);
+    assert.equal(rfqDisplayStatus(records[1], now), "Submission ended");
+    assert.deepEqual(Array.from(filterRfqHistory(records, "active", "", now), rfq => rfq.rfq_number), ["A"]);
+    assert.deepEqual(Array.from(filterRfqHistory(records, "history", "", now), rfq => rfq.rfq_number), ["B", "C", "D", "E", "F", "G"]);
+    assert.equal(filterRfqHistory(records, "all", "", now).length, records.length);
+    assert.deepEqual(Array.from(filterRfqHistory(records, "history", "c", now), rfq => rfq.rfq_number), ["C"]);
+    assert.equal(rfqSubmissionTimestamp({ submission_deadline: "2026-12-28T00:00:00.000Z" }), Date.parse("2026-12-29T00:00:00Z"));
+  });
+
+  it("shows permanent authorised details without invitation actions after closure; routes to linked records", () => {
+    const detail = fs.readFileSync(path.join(WEB_ROOT, "src", "app", "portal", "builder", "rfqs", "[id]", "page.tsx"), "utf8");
+    const compare = fs.readFileSync(path.join(WEB_ROOT, "src", "app", "portal", "builder", "rfqs", "[id]", "compare", "page.tsx"), "utf8");
+    assert.match(builder, /filterRfqHistory\(rfqs, rfqFilter, rfqQuery, rfqNow\)/);
+    assert.match(builder, /RFQ History/);
+    assert.match(builder, /View RFQ Details/);
+    assert.match(builder, /isRfqSubmissionOpen\(selectedRfqDetail, rfqNow\) \? \(/);
+    assert.match(detail, /RFQ history · quotation submissions closed/);
+    assert.match(detail, /Requested items/);
+    assert.match(detail, /rows\.filter\(po => po\.rfq_id === detail\.id\)/);
+    assert.match(detail, /portal\/builder\?open_po=/);
+    assert.match(detail, /\{open && <SharedRfqLinkPanel/);
+    assert.match(detail, /const usable = open && i\.signed_path/);
+    assert.match(detail, /readOnly=\{!open\}/);
+    assert.match(compare, /historicalDecision = !isRfqOpenStatus\(data\?\.status\)/);
+    assert.match(compare, /historicalDecision \? <p[^>]*>Historical record/);
+  });
 });

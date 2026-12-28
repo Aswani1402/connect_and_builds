@@ -5,6 +5,7 @@ import RfqSubmissionTimingControl, { submissionTimingPayload, submissionTimingLa
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import RfqCollectionWindow from "@/components/procurement/RfqCollectionWindow";
+import { filterRfqHistory, formatRfqTime, isRfqSubmissionOpen, rfqDisplayStatus, rfqSubmissionTimestamp, type RfqHistoryFilter } from "@/lib/rfq-history";
 import { API_BASE_URL, fetchApi } from "@/lib/api";
 import BuilderProfileSummary from "./BuilderProfileSummary";
 import RequirementFormView from "@/components/procurement/RequirementFormView";
@@ -73,6 +74,17 @@ export default function BuilderPortalPage() {
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [requirements, setRequirements] = useState<any[]>([]);
   const [rfqs, setRfqs] = useState<any[]>([]);
+  const [rfqFilter, setRfqFilter] = useState<RfqHistoryFilter>("all");
+  const [rfqQuery, setRfqQuery] = useState("");
+  const [rfqLoadError, setRfqLoadError] = useState<string | null>(null);
+  const [rfqNow, setRfqNow] = useState(Date.now);
+  const activeRfqs = filterRfqHistory(rfqs, "active", "", rfqNow);
+  const historicalRfqs = filterRfqHistory(rfqs, "history", "", rfqNow);
+  const visibleRfqs = filterRfqHistory(rfqs, rfqFilter, rfqQuery, rfqNow);
+  useEffect(() => {
+    const timer = window.setInterval(() => setRfqNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [pos, setPos] = useState<any[]>([]);
   const [recentActivity, setRecentActivity] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -149,6 +161,7 @@ export default function BuilderPortalPage() {
   // Quick Action Notification
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [createdRfqForShare,setCreatedRfqForShare] = useState<string | null>(null);
+  const displayedShareRfq = rfqs.find((row) => row.id === createdRfqForShare);
   const [copiedReqId, setCopiedReqId] = useState<string | null>(null);
   const [prefillApplied, setPrefillApplied] = useState<boolean>(false);
 
@@ -204,6 +217,13 @@ export default function BuilderPortalPage() {
   useEffect(() => {
     if (!isLoggedIn || loading || prefillApplied) return;
     const params = new URLSearchParams(window.location.search);
+    const rfqView = params.get("rfqs");
+    if (rfqView === "history" || rfqView === "active" || rfqView === "all") {
+      setPrefillApplied(true);
+      setActiveTab("rfqs");
+      setRfqFilter(rfqView);
+      return;
+    }
     const openPo = params.get("open_po");
     if (openPo && pos.some((po) => po.id === openPo)) {
       setPrefillApplied(true);
@@ -315,6 +335,14 @@ export default function BuilderPortalPage() {
   const loadDashboardData = async (jwtToken: string) => {
     setLoading(true);
     const authHeaders = { Authorization: `Bearer ${jwtToken}` };
+    // History is independent of project, metrics, and purchase-order availability.
+    setRfqLoadError(null);
+    const rfqRequest = fetchApi<any[]>("/procurement/rfqs", { headers: authHeaders, cache: "no-store" })
+      .then((rows) => {
+        if (!Array.isArray(rows)) throw new Error("Invalid RFQ history response.");
+        setRfqs(rows);
+      })
+      .catch((err) => setRfqLoadError(err?.message || "Could not load RFQs."));
 
     try {
       // 1. Load 8 metrics & recent activity
@@ -336,17 +364,15 @@ export default function BuilderPortalPage() {
       const reqData: any = await fetchApi("/procurement/requirements", { headers: authHeaders });
       setRequirements(reqData);
 
-      // 4. Load RFQs
-      const rfqData: any = await fetchApi("/procurement/rfqs", { headers: authHeaders });
-      setRfqs(rfqData);
-
-      // 5. Load POs
+      // 4. Load POs
       const poData: any = await fetchApi("/procurement/purchase-orders", { headers: authHeaders });
       setPos(poData);
 
-      setLoading(false);
     } catch (err) {
       console.error("Error loading builder dashboard:", err);
+    } finally {
+      await rfqRequest;
+      setRfqNow(Date.now());
       setLoading(false);
     }
   };
@@ -443,6 +469,17 @@ export default function BuilderPortalPage() {
     }
   };
 
+  // Keep RFQ filters bookmarkable, including after a page reload. Clear this
+  // query when navigating to another builder dashboard tab.
+  useEffect(() => {
+    if (!prefillApplied && activeTab !== "rfqs") return;
+    const url = new URL(window.location.href);
+    if (activeTab === "rfqs") url.searchParams.set("rfqs", rfqFilter);
+    else if (url.searchParams.has("rfqs")) url.searchParams.delete("rfqs");
+    else return;
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+  }, [activeTab, rfqFilter, prefillApplied]);
+
   // Phase 4: Open Create RFQ Workflow from a Requirement
   const openCreateRfqModal = (req: any) => {
     setRfqRequirement(req);
@@ -534,13 +571,14 @@ export default function BuilderPortalPage() {
   const openRfqDetail = async (rfqId: string) => {
     setIsLoadingRfqDetail(true);
     setSelectedRfqDetail(null);
+    setRfqActionError(null);
     try {
       const detail: any = await fetchApi(`/procurement/rfqs/${rfqId}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       setSelectedRfqDetail(detail);
     } catch (err: any) {
-      console.error("Error fetching RFQ detail:", err);
+      setRfqActionError(err?.message || "Could not load RFQ details. Please retry.");
     } finally {
       setIsLoadingRfqDetail(false);
     }
@@ -550,7 +588,7 @@ export default function BuilderPortalPage() {
     if (!rfqId || cancellingRfqId) return;
 
     const current = selectedRfqDetail?.id === rfqId ? selectedRfqDetail : rfqs.find((r) => r.id === rfqId);
-    if (!isRfqCancellable(current?.status)) {
+    if (!isRfqCancellable(current?.status) || !isRfqSubmissionOpen(current)) {
       setRfqActionError("Only open RFQs before award can be cancelled.");
       return;
     }
@@ -928,7 +966,7 @@ export default function BuilderPortalPage() {
         </div>
       </div>
 
-      {createdRfqForShare && <div className="max-w-7xl mx-auto px-4 py-4 space-y-2">
+      {createdRfqForShare && (!displayedShareRfq || isRfqSubmissionOpen(displayedShareRfq, rfqNow)) && <div className="max-w-7xl mx-auto px-4 py-4 space-y-2">
         <SharedRfqLinkPanel key={createdRfqForShare} rfqId={createdRfqForShare} token={token} />
         <button type="button" onClick={()=>setCreatedRfqForShare(null)} className="text-xs font-bold underline">Dismiss share panel</button>
       </div>}
@@ -1425,6 +1463,7 @@ export default function BuilderPortalPage() {
                       >
                         View Details
                       </button>
+                      {isRfqSubmissionOpen(rfqs.find((rfq) => rfq.id === req.rfq_id), rfqNow) && <>
                       <button
                         type="button"
                         onClick={async () => {
@@ -1470,6 +1509,10 @@ export default function BuilderPortalPage() {
                       >
                         🔍 Preview
                       </Link>
+                      </>}
+                      {req.rfq_id && <Link href={`/portal/builder/rfqs/${encodeURIComponent(req.rfq_id)}`} className="px-3 py-1.5 border-2 border-[#2C2624] bg-white font-black uppercase text-xs">
+                        View RFQ
+                      </Link>}
                     </div>
                   </div>
                 ))}
@@ -1489,7 +1532,7 @@ export default function BuilderPortalPage() {
                   Quotation Requests (RFQs)
                 </h1>
                 <p className="text-xs sm:text-sm font-bold uppercase text-[#2C2624]/70 mt-1">
-                  RFQs broadcast to local suppliers and incoming price quotes
+                  View all RFQs, including closed, expired, cancelled and awarded requests.
                 </p>
               </div>
             </div>
@@ -1500,16 +1543,37 @@ export default function BuilderPortalPage() {
               </div>
             )}
 
-            {rfqs.length === 0 ? (
+            <div className="flex flex-wrap gap-2" aria-label="Filter RFQs">
+              {([["all", "All RFQs", rfqs.length], ["active", "Active", activeRfqs.length], ["history", "RFQ History", historicalRfqs.length]] as const).map(([value, label, count]) => (
+                <button key={value} type="button" aria-pressed={rfqFilter === value}
+                  onClick={() => setRfqFilter(value)}
+                  className={`px-4 py-2 border-2 border-[#2C2624] font-black text-xs uppercase ${rfqFilter === value ? "bg-[#B94D24] text-white" : "bg-white text-[#2C2624]"}`}>
+                  {label} ({count})
+                </button>
+              ))}
+            </div>
+            <label className="block text-xs font-black uppercase">
+              Search RFQ history
+              <input type="search" value={rfqQuery} onChange={(event) => setRfqQuery(event.target.value)}
+                placeholder="RFQ reference, title, requirement or project"
+                className="w-full mt-1 border-2 border-[#2C2624] p-3 bg-white text-sm font-semibold normal-case" />
+            </label>
+            {rfqLoadError && (
+              <div role="alert" className="border-2 border-[#7D301A] bg-white p-3 text-xs font-bold">
+                Could not refresh RFQs: {rfqLoadError}
+                <button type="button" onClick={() => loadDashboardData(token)} className="ml-2 underline font-black">Retry</button>
+              </div>
+            )}
+            {visibleRfqs.length === 0 ? (
               <div className="border-4 border-[#2C2624] p-8 text-center bg-white shadow-[4px_4px_0px_#2C2624]">
-                <h3 className="text-lg font-black uppercase">No Active RFQs</h3>
-                <p className="text-xs font-bold uppercase text-[#2C2624]/60 mt-1">
-                  Create a purchase request to broadcast RFQ invitations to matching vendors.
+                <h3 className="text-lg font-black uppercase">{rfqLoadError ? "RFQ history unavailable" : rfqQuery ? "No matching RFQs" : rfqFilter === "history" ? "No historical RFQs yet" : rfqFilter === "active" ? "No active RFQs" : "No RFQs yet"}</h3>
+                <p className="text-xs font-bold text-[#2C2624]/60 mt-1">
+                  {rfqFilter === "history" ? "When a request stops accepting quotations, its details remain available here." : "Try another filter or create a purchase request."}
                 </p>
               </div>
             ) : (
               <div className="space-y-4">
-                {rfqs.map((rfq) => (
+                {visibleRfqs.map((rfq) => (
                   <div
                     key={rfq.id}
                     className="border-3 border-[#2C2624] p-5 bg-white shadow-[4px_4px_0px_#2C2624] flex flex-col md:flex-row md:items-center justify-between gap-4"
@@ -1520,7 +1584,7 @@ export default function BuilderPortalPage() {
                           {rfq.rfq_number}
                         </span>
                         <span className="text-[10px] font-black uppercase bg-[#2C2624] text-white px-2 py-0.5">
-                          Status: {rfq.status}
+                          Status: {rfqDisplayStatus(rfq, rfqNow)}
                         </span>
                         {rfq.requirement_code && (
                           <span className="text-[10px] font-black uppercase bg-white text-[#2C2624] border border-[#2C2624] px-1.5 py-0.5">
@@ -1540,13 +1604,14 @@ export default function BuilderPortalPage() {
                         {rfq.line_items_count || 0} Material Line Item(s) &bull; {rfq.invites_count || 0} Vendors Invited &bull; {rfq.quotes_count || 0} Quotes Received
                       </div>
                       <div className="text-[11px] font-bold text-[#2C2624]/60 uppercase mt-0.5">
-                        Submission Deadline: {rfq.submission_deadline || (rfq.collection_deadline ? "No separate date" : "Open until fulfilled")} {rfq.delivery_address && `• 📍 ${rfq.delivery_address}`}
+                        Created: {formatRfqTime(rfq.created_at)} &bull; Submission closes: {formatRfqTime(rfqSubmissionTimestamp(rfq))} {rfq.delivery_address && `• 📍 ${rfq.delivery_address}`}
                       </div>
+                      {!isRfqSubmissionOpen(rfq, rfqNow) && <p className="mt-2 text-xs font-bold text-[#7D301A]">Historical record · no new quotations</p>}
                       <RfqCollectionWindow rfq={rfq} />
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      {isRfqCancellable(rfq.status) && (
+                    <div className="flex flex-wrap items-center gap-3">
+                      {isRfqSubmissionOpen(rfq, rfqNow) && isRfqCancellable(rfq.status) && (
                         <button
                           type="button"
                           onClick={() => handleCancelRfq(rfq.id)}
@@ -1561,8 +1626,12 @@ export default function BuilderPortalPage() {
                         onClick={() => openRfqDetail(rfq.id)}
                         className="px-3 py-2 bg-white text-[#2C2624] font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#2C2624] hover:text-white transition"
                       >
-                        View Items & Vendors
+                        Quick View
                       </button>
+                      <Link href={`/portal/builder/rfqs/${encodeURIComponent(rfq.id)}`}
+                        className="px-3 py-2 bg-white text-[#2C2624] font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#FEF7EC]">
+                        View RFQ Details
+                      </Link>
                       <Link
                         href={`/portal/builder/rfqs/${rfq.id}/compare`}
                         className="px-4 py-2 bg-[#2C2624] text-white font-black uppercase text-xs border-2 border-[#2C2624] hover:bg-[#B94D24] hover:text-white transition"
@@ -2726,7 +2795,7 @@ export default function BuilderPortalPage() {
                     {selectedRfqDetail.rfq_number}
                   </span>
                   <span className="text-[10px] font-black uppercase bg-[#2C2624] text-white px-2 py-0.5">
-                    STATUS: {selectedRfqDetail.status}
+                    STATUS: {rfqDisplayStatus(selectedRfqDetail, rfqNow)}
                   </span>
                 </div>
                 <h2 className="text-xl sm:text-2xl font-black uppercase tracking-tight text-[#2C2624] mt-1">
@@ -2762,9 +2831,10 @@ export default function BuilderPortalPage() {
               <div className="p-3 border-2 border-[#2C2624] bg-white">
                 <span className="font-black text-[#2C2624]/60 block uppercase">Commercial Parameters</span>
                 <div className="font-bold uppercase mt-1">
-                  Submission deadline: {selectedRfqDetail.submission_deadline || (selectedRfqDetail.collection_deadline ? "No separate date" : "Open")}
+                  Created: {formatRfqTime(selectedRfqDetail.created_at)}
+                  <br />Submission closes: {formatRfqTime(rfqSubmissionTimestamp(selectedRfqDetail))}
                 </div>
-                <RfqCollectionWindow rfq={selectedRfqDetail} manage />
+                <RfqCollectionWindow rfq={selectedRfqDetail} manage readOnly={!isRfqSubmissionOpen(selectedRfqDetail, rfqNow)} />
                 {selectedRfqDetail.delivery_address && (
                   <div className="text-[#2C2624]/70 mt-0.5">
                     📍 {selectedRfqDetail.delivery_address}
@@ -2800,17 +2870,27 @@ export default function BuilderPortalPage() {
             </div>
 
             {/* Vendor selection & signed invitations */}
-            <VendorInviteLinksPanel
-              rfqId={selectedRfqDetail.id}
-              rfqNumber={selectedRfqDetail.rfq_number}
-              title={selectedRfqDetail.title}
-              token={token}
-              initialInvitations={selectedRfqDetail.invited_vendors || []}
-            />
+            {isRfqSubmissionOpen(selectedRfqDetail, rfqNow) ? (
+              <VendorInviteLinksPanel
+                rfqId={selectedRfqDetail.id}
+                rfqNumber={selectedRfqDetail.rfq_number}
+                title={selectedRfqDetail.title}
+                token={token}
+                initialInvitations={selectedRfqDetail.invited_vendors || []}
+              />
+            ) : (
+              <section className="border-2 border-[#2C2624] bg-[#FEF7EC] p-3 text-xs space-y-2">
+                <h3 className="font-black uppercase">Historical RFQ · submissions closed</h3>
+                <p>No new invitations or quotations can be submitted. Existing supplier responses and permissions are recorded.</p>
+                {(selectedRfqDetail.invited_vendors || []).map((vendor: any) =>
+                  <p key={vendor.invitation_id}>{vendor.vendor_name} · {vendor.status}</p>)}
+                <Link href={`/portal/builder/rfqs/${encodeURIComponent(selectedRfqDetail.id)}`} className="font-black underline">View full historical details</Link>
+              </section>
+            )}
 
             <div className="pt-4 border-t-3 border-[#2C2624] flex flex-wrap justify-between items-center gap-3">
               <div className="flex flex-wrap items-center gap-3">
-                {isRfqCancellable(selectedRfqDetail.status) && (
+                {isRfqSubmissionOpen(selectedRfqDetail, rfqNow) && isRfqCancellable(selectedRfqDetail.status) && (
                   <button
                     type="button"
                     onClick={() => handleCancelRfq(selectedRfqDetail.id)}

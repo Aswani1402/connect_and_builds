@@ -22,7 +22,7 @@ const display = (value: string | number) => new Date(value).toLocaleString(undef
   second: "2-digit", timeZoneName: "short",
 });
 
-export default function RfqCollectionWindow({ rfq, manage = false }: { rfq: WindowData; manage?: boolean }) {
+export default function RfqCollectionWindow({ rfq, manage = false, readOnly = false }: { rfq: WindowData; manage?: boolean; readOnly?: boolean }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [now, setNow] = useState(Date.now);
   const [offset, setOffset] = useState(0);
@@ -61,12 +61,12 @@ export default function RfqCollectionWindow({ rfq, manage = false }: { rfq: Wind
   const seconds = Math.max(0, Math.ceil((end - clock) / 1000));
   const time = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
     .map(n => String(n).padStart(2, "0")).join(":");
-  const closed = ["closed", "cancelled", "awarded", "superseded"].includes(snapshot?.rfq_status || rfq.status);
-  const state = closed ? "Closed" : !seconds ? "Expired" : original && end > Date.parse(original) ? "Extended" : "Active";
+  const closed = ["closed", "cancelled", "awarded", "superseded", "expired"].includes(snapshot?.rfq_status || rfq.status);
+  const state = closed ? "RFQ closed" : !seconds ? "Comparison window ended" : original && end > Date.parse(original) ? "Extended" : "Active";
   const valid = /^\d+$/.test(minutes) && +minutes >= 1 && +minutes <= 1440;
 
   async function confirm() {
-    if (busy || !valid || !key) return;
+    if (readOnly || closed || busy || !valid || !key) return;
     setBusy(true);
     setError("");
     try {
@@ -88,18 +88,18 @@ export default function RfqCollectionWindow({ rfq, manage = false }: { rfq: Wind
 
   return <section className="mt-3 space-y-2 border-l-4 border-[#B94D24] bg-[#FEF7EC] p-3 text-xs text-[#2C2624]">
     <div className="flex flex-wrap justify-between gap-2 font-bold">
-      <span>Quotation collection · {state}</span>
-      {!closed && <span role="timer" className="font-mono text-[#7D301A]">{time} remaining</span>}
+      <span>Comparison window · {state}</span>
+      {!closed && seconds > 0 && <span role="timer" className="font-mono text-[#7D301A]">{time} remaining</span>}
     </div>
     {rfq.collection_started_at && <div>Issued {display(rfq.collection_started_at)}</div>}
-    {original && <div>Original deadline <time dateTime={original}>{display(original)}</time></div>}
-    <div>Current deadline <time dateTime={current}>{display(current)}</time></div>
-    {!manage && <Link className="inline-block font-bold underline" href={"/portal/builder/rfqs/" + rfq.id}>View collection and history</Link>}
+    {original && <div>Original comparison deadline <time dateTime={original}>{display(original)}</time></div>}
+    <div>Current comparison deadline <time dateTime={current}>{display(current)}</time></div>
+    {!manage && <Link className="inline-block font-bold underline" href={"/portal/builder/rfqs/" + rfq.id}>View RFQ details and history</Link>}
     {manage && snapshot?.extensions.map(row => <div key={row.generation} className="border-t pt-2">
       Extended {display(row.created_at)} · {display(row.previous_deadline)} → {display(row.new_deadline)}
     </div>)}
-    {manage && snapshot && !closed && (!key ?
-      <button type="button" className="bg-[#2C2624] px-3 py-2 font-bold text-white" onClick={() => setKey(crypto.randomUUID())}>Extend collection</button>
+    {manage && snapshot && !closed && !readOnly && (!key ?
+      <button type="button" className="bg-[#2C2624] px-3 py-2 font-bold text-white" onClick={() => setKey(crypto.randomUUID())}>Extend comparison window</button>
       : <div className="space-y-2">
         <label>Additional minutes (1–1,440)
           <input type="number" min="1" max="1440" step="1" value={minutes} disabled={busy}
@@ -109,6 +109,7 @@ export default function RfqCollectionWindow({ rfq, manage = false }: { rfq: Wind
         <button type="button" disabled={!valid || busy} onClick={confirm} className="bg-[#7D301A] p-2 font-bold text-white disabled:opacity-50">{busy ? "Saving…" : "Confirm extension"}</button>
         <button type="button" disabled={busy} onClick={() => {setKey(""); setError("");}} className="p-2 underline">Cancel</button>
       </div>)}
+    <p className="text-[11px]">Comparison timing does not determine when vendor submissions close.</p>
     {error && <p role="alert" className="text-[#7D301A]">{error}</p>}
   </section>;
 }

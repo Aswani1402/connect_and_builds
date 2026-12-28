@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { API_BASE_URL, fetchApi } from "@/lib/api";
+import { isRfqOpenStatus } from "@/lib/rfq-history";
 
 const formatPaise = (paise: number) =>
   `₹${((Number(paise) || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -128,6 +129,7 @@ function buildComparisonFallback(matrixData: any, rfqDetail: any) {
 
   return {
     ...matrixData,
+    status: matrixData?.status || rfqDetail?.status,
     requirement_items: Array.isArray(matrixData?.requirement_items) && matrixData.requirement_items.length > 0
       ? matrixData.requirement_items
       : requirementItems,
@@ -209,8 +211,10 @@ export default function CompareQuotesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rfqId]);
 
+  const historicalDecision = !isRfqOpenStatus(data?.status) ||
+    (Array.isArray(data?.purchase_orders) && data.purchase_orders.length > 0);
   const decisionAction = (quote: any): "issue" | "request" | "approve" | "wait" => {
-    if (role === "viewer") return "wait";
+    if (historicalDecision || role === "viewer") return "wait";
     if (Number(quote.required_approvals || 0) === 0) return "issue";
     const request = quote.approval_request;
     if (request?.approval_status === "ready") return "issue";
@@ -230,6 +234,7 @@ export default function CompareQuotesPage() {
   };
 
   const performAward = async (quote: any) => {
+    if (historicalDecision) return;
     if (!token) {
       setAuthRequired(true);
       return;
@@ -261,6 +266,7 @@ export default function CompareQuotesPage() {
   };
 
   const performReject = async (quote: any) => {
+    if (historicalDecision) return;
     if (!token) {
       setAuthRequired(true);
       return;
@@ -409,6 +415,8 @@ export default function CompareQuotesPage() {
       <div className="text-xs font-bold text-[#2C2624] bg-[#FEF7EC] border-2 border-[#2C2624] p-3">
         Comparison availability: {purchaseOrders.length > 0
           ? "Award completed. Review the awarded quotation and previous revisions below."
+          : historicalDecision
+          ? "This RFQ is closed. Recorded quotations and decisions remain available for review."
           : matrix.length === 0
           ? "No quotations have been received yet. Share the invitation links and check back after vendors respond."
           : `${comparableQuotes.length} of ${matrix.length} received quotation(s) are complete and comparable line by line.`}
@@ -437,10 +445,10 @@ export default function CompareQuotesPage() {
               Download PO PDF
             </button>
             <Link
-              href="/purchase-management"
+              href={`/portal/builder?open_po=${encodeURIComponent(po.po_id)}`}
               className="px-4 py-2 bg-white border-2 border-[#2C2624] text-[#2C2624] font-black uppercase text-xs hover:bg-[#FEF7EC]"
             >
-              Go to Purchase Management &rarr;
+              View Purchase Order &rarr;
             </Link>
           </div>
         </div>
@@ -456,7 +464,7 @@ export default function CompareQuotesPage() {
       )}
 
       {/* Lowest Comparable Quote Summary */}
-      {data?.recommendation ? (
+      {data?.recommendation && !historicalDecision ? (
         <div className="bg-[#FEF7EC] border-2 border-[#2C2624] p-4 flex flex-wrap justify-between items-center gap-3">
           <div>
             <div className="text-[10px] font-black uppercase tracking-wide text-[#2C2624]/70">
@@ -468,7 +476,7 @@ export default function CompareQuotesPage() {
             <p className="text-xs font-bold text-[#2C2624]/80 mt-0.5">{data.recommendation.reason}</p>
           </div>
         </div>
-      ) : matrix.length > 0 && purchaseOrders.length === 0 ? (
+      ) : !historicalDecision && matrix.length > 0 && purchaseOrders.length === 0 ? (
         <div className="bg-[#FEF7EC] border-2 border-[#2C2624] p-4 text-xs font-bold text-[#2C2624]">
           No complete like-for-like quotation is available yet. Missing, unpriced or mismatched line items are marked below and are not ranked as the lowest comparable quotation.
         </div>
@@ -478,7 +486,7 @@ export default function CompareQuotesPage() {
         <div className="bg-white border-4 border-[#2C2624] p-8 text-center space-y-3">
           <h2 className="text-lg font-black uppercase text-[#2C2624]">No quotations received yet</h2>
           <p className="text-xs font-bold text-[#2C2624]">
-            Invite suppliers to this RFQ and share their secure invitation links. Quotations will appear here automatically once submitted.
+            {historicalDecision ? "No quotations were recorded for this RFQ." : "Quotations will appear here when vendors submit while invitations are open."}
           </p>
           <Link
             href="/purchase-management"
@@ -813,7 +821,7 @@ export default function CompareQuotesPage() {
                 <td className="px-4 py-4 font-black text-[#2C2624] sticky left-0 bg-white">Builder Decision</td>
                 {displayedMatrix.map((q) => (
                   <td key={q.quote_id} className="px-4 py-4">
-                    <button
+                    {historicalDecision ? <p className="text-xs font-bold">Historical record · {statusOf(q)}</p> : <button
                       type="button"
                       disabled={
                         awardingId === q.quote_id ||
@@ -846,8 +854,8 @@ export default function CompareQuotesPage() {
                         : q.can_award === false
                         ? "Not awardable"
                         : decisionLabel(q)}
-                    </button>
-                    {Number(q.required_approvals || 0) > 0 && (
+                    </button>}
+                    {!historicalDecision && Number(q.required_approvals || 0) > 0 && (
                       <div className="mt-2 text-[10px] font-bold">
                         {q.approval_request
                           ? `${q.approval_request.approvals_recorded}/${q.required_approvals} approvals · ${q.approval_request.approval_status}`
@@ -855,7 +863,7 @@ export default function CompareQuotesPage() {
                         <Link href="/portal/builder/approvals" className="block underline mt-1">View approval queue →</Link>
                       </div>
                     )}
-                    {!q.is_superseded &&
+                    {!historicalDecision && !q.is_superseded &&
                       !q.is_expired &&
                       statusOf(q) !== "awarded" &&
                       statusOf(q) !== "rejected" &&

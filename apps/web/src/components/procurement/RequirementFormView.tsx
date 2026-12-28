@@ -7,6 +7,7 @@ import RequirementPicker, { goods } from "./RequirementPicker";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
 import VendorInviteLinksPanel from "@/components/procurement/VendorInviteLinksPanel";
+import { isRfqSubmissionOpen } from "@/lib/rfq-history";
 import {
   parseBulkTextRequirements,
   parseCsvRequirements,
@@ -1389,13 +1390,16 @@ export default function RequirementFormView({
 
         {/* Per-Vendor Signed Deep Links & Status Tracking (Mode === View) */}
         {isView && requirementData?.rfq_id && (
-          <VendorInviteLinksPanel
-            rfqId={requirementData.rfq_id}
-            rfqNumber={requirementData.rfq_number}
-            title={requirementData.title}
-            token={token || (typeof window !== "undefined" ? localStorage.getItem("nb_token") || "" : "")}
-            initialInvitations={requirementData.invited_vendors || []}
-          />
+          isRfqSubmissionOpen({ status: requirementData.rfq_status, submission_closes_at: requirementData.submission_closes_at, submission_deadline: requirementData.submission_deadline })
+          ? <VendorInviteLinksPanel
+              rfqId={requirementData.rfq_id}
+              rfqNumber={requirementData.rfq_number}
+              title={requirementData.title}
+              token={token || (typeof window !== "undefined" ? localStorage.getItem("nb_token") || "" : "")}
+              initialInvitations={requirementData.invited_vendors || []}
+            />
+          : <Link href={`/portal/builder/rfqs/${encodeURIComponent(requirementData.rfq_id)}`}
+              className="block text-sm font-black underline">View RFQ details and quotation history →</Link>
         )}
 
         {/* Bottom Notice */}
