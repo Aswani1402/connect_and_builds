@@ -988,6 +988,33 @@ describe("Next.js procurement concurrency, atomicity & numbering suite", () => {
     assert.equal(activeDb.state.active_rfq_line_item_claims.filter((c) => c.rfq_id === "rfq_1").length, 0);
   });
 
+  it("allows quotation after first comparison, but rechecks exact cutoff after acquiring the write lock", async () => {
+    activeDb = createConcurrentMockDb();
+    const rfq = activeDb.state.rfqs.find(r => r.id === "rfq_1");
+    rfq.created_at = new Date(Date.now() - 12 * 3600000).toISOString();
+    rfq.collection_deadline = new Date(Date.now() - 11 * 3600000).toISOString();
+    rfq.submission_closes_at = new Date(Date.now() + 12 * 3600000).toISOString();
+    const first = await callRoute("POST", "/api/v1/procurement/quotes", {
+      token: serverAuth.signToken({ sub: "usr_va" }), body: sampleQuoteBody("rfq_1", 38000),
+    });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    const count = activeDb.state.quotes.length;
+    const lineCount = activeDb.state.quote_line_items.length;
+    activeDb.state.beforeLockedQuoteCte = async () => {
+      // Simulate the exact closing moment passing between the handler's
+      // eligibility check and the database's locked write.
+      rfq.submission_closes_at = new Date(Date.now() - 1000).toISOString();
+    };
+    const second = await callRoute("POST", "/api/v1/procurement/quotes", {
+      token: serverAuth.signToken({ sub: "usr_vb" }), body: sampleQuoteBody("rfq_1", 39000),
+    });
+    assert.equal(second.status, 400, JSON.stringify(second.body));
+    assert.match(second.body.detail, /deadline has passed/i);
+    assert.equal(activeDb.state.quotes.length, count);
+    assert.equal(activeDb.state.quote_line_items.length, lineCount);
+    assert.match(activeDb.state.lastSubmitQuoteSql, /submission_closes_at[\s\S]*clock_timestamp\(\)/);
+  });
+
   it("prevents concurrent double-award on same quote and competing quotes, and stops award vs close race", async () => {
     activeDb = createConcurrentMockDb();
     const buyerTok = serverAuth.signToken({ sub: "usr_buyer" });
