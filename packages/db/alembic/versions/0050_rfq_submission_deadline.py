@@ -45,6 +45,20 @@ def upgrade():
         CREATE TRIGGER rfq_submission_on_issue BEFORE INSERT ON rfqs
           FOR EACH ROW EXECUTE FUNCTION cb_start_rfq_submission()
     """)
+    op.execute("""
+        CREATE FUNCTION cb_extend_new_default_invitation() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        DECLARE close_at timestamptz;
+        BEGIN
+          IF NEW.token_expires_at = now() + interval '30 days' THEN
+            SELECT submission_closes_at INTO close_at FROM rfqs WHERE id = NEW.rfq_id;
+            NEW.token_expires_at := greatest(NEW.token_expires_at, close_at);
+          END IF;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER rfq_invitation_default_cutoff BEFORE INSERT ON rfq_vendor_invitations
+          FOR EACH ROW EXECUTE FUNCTION cb_extend_new_default_invitation()
+    """)
     # Older inbound SQL functions consume JSON and only have a DATE deadline.
     # New wrapper persists the exact timestamp inside the same transaction,
     # without modifying immutable historical migrations or idempotent replays.
@@ -83,6 +97,8 @@ def downgrade():
         ]:
             op.execute(f"DROP FUNCTION {function}(jsonb)")
             op.execute(f"ALTER FUNCTION {old}(jsonb) RENAME TO {function}")
+        op.execute("DROP TRIGGER rfq_invitation_default_cutoff ON rfq_vendor_invitations")
+        op.execute("DROP FUNCTION cb_extend_new_default_invitation()")
         op.execute("DROP TRIGGER rfq_submission_on_issue ON rfqs")
         op.execute("DROP FUNCTION cb_start_rfq_submission()")
     op.drop_column("rfqs", "submission_closes_at")

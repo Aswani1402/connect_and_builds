@@ -15,7 +15,8 @@ from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from apps.api.src.core.rfq_collection import collection_fields, issue_collection, rfq_submission_closes_at
+from apps.api.src.core.rfq_collection import (collection_fields, issue_collection, rfq_submission_closes_at,
+    new_rfq_invitation_expires_at)
 from apps.api.src.core.security import log_audit_event, require_roles
 from apps.api.src.core.rfq_short_link import register_rfq_share_code, registered_rfq_share_url
 from apps.api.src.core.ssrf import OutboundUrlError, validate_outbound_webhook_url
@@ -1297,13 +1298,15 @@ def ingest_integration_requirement(
     for vid in req.nanjil_vendor_ids:
         v = db.query(Vendor).filter(Vendor.id == vid.strip(), Vendor.is_active == True, Vendor.is_public_directory == True).first()
         if v and v.id not in invited_v_ids:
-            db.add(RFQVendorInvitation(rfq_id=new_rfq.id, vendor_id=v.id, status="invited"))
+            db.add(RFQVendorInvitation(rfq_id=new_rfq.id, vendor_id=v.id, status="invited",
+                token_expires_at=new_rfq_invitation_expires_at(new_rfq)))
             invited_v_ids.add(v.id)
 
     for ext_in in req.external_vendors:
         shadow_v = _resolve_or_create_external_vendor(db, org_id, intg.id, ext_in)
         if shadow_v.id not in invited_v_ids:
-            db.add(RFQVendorInvitation(rfq_id=new_rfq.id, vendor_id=shadow_v.id, status="invited"))
+            db.add(RFQVendorInvitation(rfq_id=new_rfq.id, vendor_id=shadow_v.id, status="invited",
+                token_expires_at=new_rfq_invitation_expires_at(new_rfq)))
             invited_v_ids.add(shadow_v.id)
 
     db.flush()
@@ -1504,7 +1507,8 @@ def revise_integration_rfq(
         db.add(ActiveRFQLineItemClaim(requirement_line_item_id=rli.id, rfq_id=new_rfq.id))
     for old_inv in old_rfq.invitations:
         if old_inv.status != "declined":
-            db.add(RFQVendorInvitation(rfq_id=new_rfq.id, vendor_id=old_inv.vendor_id, status="invited"))
+            db.add(RFQVendorInvitation(rfq_id=new_rfq.id, vendor_id=old_inv.vendor_id, status="invited",
+                token_expires_at=new_rfq_invitation_expires_at(new_rfq)))
 
     register_rfq_share_code(new_rfq, req_obj)
     db.commit()

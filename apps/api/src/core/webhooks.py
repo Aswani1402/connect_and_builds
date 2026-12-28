@@ -446,7 +446,8 @@ def _build_rfq_created_payload(db: Session, rfq: RFQ, req_obj: Optional[Requirem
     base_url = _public_base_url()
     quote_links = []
     for inv in invs:
-        tok = create_vendor_invite_token(rfq.id, inv.vendor_id)
+        from apps.api.src.core.rfq_collection import invitation_ttl_seconds
+        tok = create_vendor_invite_token(rfq.id, inv.vendor_id, ttl_seconds=invitation_ttl_seconds(inv))
         signed_path = f"/quote/{rfq.id}?t={url_quote(tok, safe='')}"
         v = db.query(Vendor).filter(Vendor.id == inv.vendor_id).first()
         ext = ext_map.get(inv.vendor_id)

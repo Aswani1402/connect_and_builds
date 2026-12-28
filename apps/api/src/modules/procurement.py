@@ -18,7 +18,8 @@ from packages.db.models import (
     VendorProductListing, VendorAlias, Project, User, Material, Service, Subcategory, Category,
     ActiveRFQLineItemClaim, Integration, ExternalVendorReference,
 )
-from apps.api.src.core.rfq_collection import collection_fields, issue_collection, rfq_submission_closes_at
+from apps.api.src.core.rfq_collection import (collection_fields, issue_collection, rfq_submission_closes_at,
+    new_rfq_invitation_expires_at, invitation_ttl_seconds)
 from apps.api.src.core.webhooks import (
     _public_base_url,
     build_rfq_comparison_data,
@@ -896,8 +897,17 @@ def get_requirement_detail(requirement_id: str, user: User = Depends(get_current
             "is_in_active_rfq": bool(rfq_info.get("active_rfq_id"))
         })
 
+    latest_rfq = db.query(RFQ).filter(RFQ.requirement_id == r.id, RFQ.org_id == r.org_id).order_by(
+        RFQ.revision.desc(), RFQ.created_at.desc(), RFQ.id.desc()
+    ).first()
     return {
         "id": r.id,
+        "rfq_id": latest_rfq.id if latest_rfq else None,
+        "rfq_number": latest_rfq.rfq_number if latest_rfq else None,
+        "rfq_status": latest_rfq.status if latest_rfq else None,
+        **(collection_fields(latest_rfq) if latest_rfq else {}),
+        "quotes_count": db.query(Quote).filter(Quote.rfq_id == latest_rfq.id).count() if latest_rfq else 0,
+        "invited_vendors": _serialize_rfq_invitations(db, latest_rfq.id) if latest_rfq else [],
         "requirement_code": r.requirement_code or r.id,
         "title": r.title,
         "requirement_type": getattr(r, "requirement_type", "material"),
@@ -1236,7 +1246,8 @@ def create_rfq(
                 inv = RFQVendorInvitation(
                     rfq_id=new_rfq.id,
                     vendor_id=vid,
-                    status="invited"
+                    status="invited",
+                    token_expires_at=new_rfq_invitation_expires_at(new_rfq)
                 )
                 db.add(inv)
 
@@ -1889,7 +1900,7 @@ def _serialize_rfq_invitations(db: Session, rfq_id: str, vendor_id_filter: Optio
         v = inv.vendor
         if not v:
             continue
-        tok = create_vendor_invite_token(rfq_id, v.id)
+        tok = create_vendor_invite_token(rfq_id, v.id, ttl_seconds=invitation_ttl_seconds(inv))
         results.append({
             "invitation_id": inv.id,
             "vendor_id": v.id,
@@ -1971,10 +1982,10 @@ INVITE_TEMPLATE_NAME = "vendor_rfq_invite"
 INVITE_LINK_TTL_DAYS = 30
 
 
-def _invitation_quote_link(rfq: RFQ, vendor: Vendor) -> tuple[str, str]:
+def _invitation_quote_link(rfq: RFQ, vendor: Vendor, inv: RFQVendorInvitation) -> tuple[str, str]:
     from urllib.parse import quote as _url_quote
 
-    tok = create_vendor_invite_token(rfq.id, vendor.id)
+    tok = create_vendor_invite_token(rfq.id, vendor.id, ttl_seconds=invitation_ttl_seconds(inv))
     path = f"/quote/{rfq.id}?t={_url_quote(tok, safe='')}"
     base = (_public_base_url() or "").rstrip("/")
     return path, f"{base}{path}"
@@ -2179,7 +2190,8 @@ def invite_vendors_for_rfq(
             .first()
         )
         if not existing:
-            inv = RFQVendorInvitation(rfq_id=rfq.id, vendor_id=vid, status="invited")
+            inv = RFQVendorInvitation(rfq_id=rfq.id, vendor_id=vid, status="invited",
+                token_expires_at=new_rfq_invitation_expires_at(rfq))
             db.add(inv)
             db.flush()
             new_pairs.append((inv, vendor))
@@ -2189,7 +2201,7 @@ def invite_vendors_for_rfq(
     notify_results: List[dict] = []
     if req.send_notifications:
         for inv, vendor in new_pairs:
-            _path, link = _invitation_quote_link(rfq, vendor)
+            _path, link = _invitation_quote_link(rfq, vendor, inv)
             result = _dispatch_invitation_notification(
                 db,
                 rfq=rfq,
@@ -2262,7 +2274,7 @@ def resend_invitation(
 
     already_active = (inv.notify_status or "") in {"queued", "sent", "delivered"}
     if not req.force and not req.reissue and already_active:
-        path, link = _invitation_quote_link(rfq, vendor)
+        path, link = _invitation_quote_link(rfq, vendor, inv)
         return {
             "status": "idempotent",
             "resent": False,
@@ -2276,12 +2288,12 @@ def resend_invitation(
         }
 
     if req.reissue:
-        inv.token_expires_at = datetime.now(timezone.utc) + timedelta(days=INVITE_LINK_TTL_DAYS)
+        inv.token_expires_at = new_rfq_invitation_expires_at(rfq)
 
     org = db.query(Organization).filter(Organization.id == rfq.org_id).first()
     builder_name = org.name if org else "Connect and Build"
     rfq_title = rfq.title or f"RFQ {rfq.rfq_number}"
-    path, link = _invitation_quote_link(rfq, vendor)
+    path, link = _invitation_quote_link(rfq, vendor, inv)
     result = _dispatch_invitation_notification(
         db,
         rfq=rfq,

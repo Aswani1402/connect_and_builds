@@ -1,5 +1,6 @@
 """Persist issue / comparison timestamps separately from submission cutoff."""
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
+from math import ceil
 
 from fastapi import HTTPException
 from apps.api.src.core.webhooks import resolve_comparison_window_minutes
@@ -27,6 +28,19 @@ def rfq_submission_closes_at(rfq):
         return datetime.combine(legacy + timedelta(days=1), time.min, tzinfo=timezone.utc)
     issued = utc_dt(getattr(rfq, "created_at", None))
     return issued + timedelta(days=1) if issued else None
+
+
+def new_rfq_invitation_expires_at(rfq):
+    # Preserve the existing 30-day default on new independent invitations, but
+    # a legitimate longer quotation window must not be cut short by that default.
+    default = datetime.now(timezone.utc) + timedelta(days=30)
+    cutoff = rfq_submission_closes_at(rfq) if rfq else None
+    return max(default, cutoff) if cutoff is not None else default
+
+
+def invitation_ttl_seconds(inv):
+    expiry = utc_dt(getattr(inv, "token_expires_at", None))
+    return max(0, ceil((expiry - datetime.now(timezone.utc)).total_seconds())) if expiry else 30 * 86400
 
 
 def resolve_submission_closes_at(

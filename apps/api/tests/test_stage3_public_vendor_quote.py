@@ -470,3 +470,30 @@ def test_stage3_10_public_form_privacy_and_token_scope():
     rival_h = {"Authorization": f"Bearer {reg.json()['access_token']}"}
     assert client.get(f"{API}/procurement/rfqs/{ctx['rfq_id']}", headers=rival_h).status_code == 404
     assert client.get(f"{API}/procurement/quotes/compare/{ctx['rfq_id']}", headers=rival_h).status_code == 404
+
+
+def test_public_vendor_submission_remains_open_after_first_hour_but_stops_at_exact_cutoff():
+    from packages.db.models import RFQ
+    ctx = _setup_external_rfq()
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        rfq = db.get(RFQ, ctx["rfq_id"])
+        rfq.created_at = (now - timedelta(hours=12)).replace(tzinfo=None)
+        rfq.collection_deadline = now - timedelta(hours=11)
+        rfq.collection_original_deadline = now - timedelta(hours=11)
+        rfq.submission_closes_at = now + timedelta(hours=12)
+        db.commit()
+    form = client.get(f"{API}/procurement/public-form/{ctx['rfq_id']}?t={ctx['token']}")
+    assert form.status_code == 200 and form.json()["can_submit"] is True
+    good = _submit(ctx)
+    assert good.status_code == 200, good.text
+    with SessionLocal() as db:
+        rfq = db.get(RFQ, ctx["rfq_id"])
+        rfq.submission_closes_at = now - timedelta(seconds=1)
+        db.commit()
+    closed = client.get(f"{API}/procurement/public-form/{ctx['rfq_id']}?t={ctx['token']}")
+    assert closed.status_code == 200 and closed.json()["can_submit"] is False
+    denied = _submit(ctx, notes="Late new revision")
+    assert denied.status_code == 400, denied.text
+    with SessionLocal() as db:
+        assert db.query(Quote).filter(Quote.rfq_id == ctx["rfq_id"]).count() == 1
