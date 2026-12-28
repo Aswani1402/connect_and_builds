@@ -563,9 +563,9 @@ export default function PublicVendorQuoteFormPage() {
             </span>
             <span className="font-black uppercase text-[#2C2624] block mt-2">Quotation Closing Date</span>
             <span className="font-bold text-[#2C2624] mt-0.5 block">
-              {formInfo.collection_deadline && Date.parse(formInfo.collection_deadline) > Date.parse(formInfo.collection_started_at)
-                ? new Date(formInfo.collection_deadline).toLocaleString() : "Open"}
-              {formInfo.submission_deadline && " · Submit by " + String(formInfo.submission_deadline).slice(0,10)}
+              {formInfo.submission_closes_at
+                ? new Date(formInfo.submission_closes_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", timeZoneName: "short" })
+                : formInfo.submission_deadline ? String(formInfo.submission_deadline).slice(0,10) : "Not specified"}
             </span>
             <span className="text-[11px] text-[#2C2624] block mt-1">{formInfo.instructions}</span>
           </div>

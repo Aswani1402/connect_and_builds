@@ -1,4 +1,4 @@
-import { collectionFields } from "./rfq-collection";
+import { collectionFields, rfqSubmissionClosesAt, resolveRfqSubmissionClosesAt } from "./rfq-collection";
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -342,7 +342,7 @@ export async function buildRfqComparisonData(rfq: any, submittedThrough?: string
     invited_vendors: invitedVendorIds.size,
     quotes_received: quotes.length,
     pending_responses: Math.max(0, invitedVendorIds.size - quotedInvitedCount),
-    closing_time: iso(rfq.submission_deadline),
+    closing_time: rfqSubmissionClosesAt(rfq),
   };
 
   if (quotes.length === 0) {
@@ -988,10 +988,8 @@ export function integrationShareLink(rfq: any, requirement?: any): string | null
   if (!rfq?.id || !rfq?.org_id || !["open", "issued", "active", "submitted"].includes(String(rfq.status || "").toLowerCase())) return null;
   const state = String(requirement?.status || "").toLowerCase();
   if (state && !["submitted", "rfq_created", "quoted"].includes(state)) return null;
-  const deadline = Date.parse(rfq.collection_deadline);
-  if (Number.isFinite(deadline) && deadline <= Date.now() && deadline > Date.parse(rfq.created_at)) return null;
-  const submission = iso(rfq.submission_deadline)?.slice(0, 10);
-  if (submission && submission < new Date().toISOString().slice(0, 10)) return null;
+  const cutoff = rfqSubmissionClosesAt(rfq);
+  if (!cutoff || Date.parse(cutoff) <= Date.now()) return null;
   const base = publicBaseUrl();
   if (!base) return null;
   return base + "/quote/" + encodeURIComponent(rfq.id) + "?s=" + encodeURIComponent(signRfqShareToken(rfq.id, rfq.org_id));
@@ -2293,7 +2291,7 @@ async function peekNextSeqCode(prefix: string, table: string, column: string, wi
 // Replays return the original issue window even after a subsequent extension.
 async function replayRequirement(orgId: string, stored: any) {
   const rfq = await sqlOne<any>(
-    `select created_at, collection_original_deadline, collection_deadline, id, org_id, status, submission_deadline, requirement_id
+    `select created_at, collection_original_deadline, collection_deadline, id, org_id, status, submission_deadline, requirement_id, submission_closes_at
      from rfqs where id = $1 and org_id = $2`, [stored.rfq_id, orgId]
   );
   const fields = collectionFields(rfq);
@@ -2361,7 +2359,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
   const KNOWN_TOP_LEVEL = new Set([
     "builder_reference", "external_po_id", "external_project_id", "po_number", "source_system",
     "builder", "builder_identity", "project", "project_code", "project_name", "delivery_location",
-    "delivery_date", "required_by", "submission_deadline", "instructions", "title", "items",
+    "delivery_date", "required_by", "submission_deadline", "submission_hours", "submission_closes_at", "instructions", "title", "items",
     "nanjil_vendor_ids", "external_vendors", "comparison_window_minutes", "notes", "currency",
   ]);
   const KNOWN_ITEM_KEYS = new Set([
@@ -2444,6 +2442,11 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
       409
     );
   }
+
+  let submissionClosesAt: string;
+  try {
+    submissionClosesAt = resolveRfqSubmissionClosesAt(body || {}, body?.required_by || body?.delivery_date);
+  } catch (err: any) { return errResp(422, err.message || "Invalid RFQ submission deadline."); }
 
   const externalProjectId = String(body?.external_project_id || body?.project?.external_id || "").trim() || undefined;
   const projectInput = body?.project || (body?.project_name ? { name: body.project_name } : undefined);
@@ -2556,7 +2559,9 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
       rfq_id: rfqId,
       rfq_number: rfqNum,
       rfq_title: `RFQ: ${reqTitle}`.slice(0, 255),
-      submission_deadline: body?.submission_deadline || body?.required_by || "",
+      submission_deadline: body?.submission_deadline || "",
+      submission_hours: body?.submission_hours ?? null,
+      submission_closes_at: body?.submission_closes_at ? submissionClosesAt : "",
       instructions: String(body?.instructions || "Please submit unit rates, GST %, and delivery timeline.").trim(),
       comparison_window_minutes: rfqWindow === null ? null : rfqWindow,
       items: resolvedItems.map((it) => ({
@@ -2723,7 +2728,16 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
       ? Math.min(Math.max(0, Math.trunc(num(windowRaw))), MAX_COMPARISON_WINDOW_MINUTES)
       : null;
   const title = String(body?.title || oldRfq.title || "").slice(0, 255);
-  const submissionDeadline = body?.submission_deadline || oldRfq.submission_deadline || "";
+  // A revision preserves the existing explicit closing date/time unless the
+  // caller chooses a new duration. A new revision never changes the old RFQ.
+  const newTiming = body?.submission_deadline || body?.submission_closes_at || body?.submission_hours !== undefined
+    ? body : oldRfq.submission_deadline ? { submission_deadline: iso(oldRfq.submission_deadline)?.slice(0,10) }
+    : oldRfq.submission_closes_at ? { submission_closes_at: rfqSubmissionClosesAt(oldRfq) } : {};
+  let revisedClosesAt: string;
+  try {
+    revisedClosesAt = resolveRfqSubmissionClosesAt(newTiming, reqRow.delivery_date);
+  } catch (err: any) { return errResp(422, err.message || "Invalid RFQ submission deadline."); }
+  const submissionDeadline = newTiming.submission_deadline || "";
   const deliveryAddress = body?.delivery_location || oldRfq.delivery_address || "";
   const instructions = body?.instructions || oldRfq.instructions || "";
   const rfqLineItemIds = revisedItems.map(() => newId("rfl"));
@@ -2741,6 +2755,8 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
       revision: newRevision,
       title,
       submission_deadline: submissionDeadline ? String(submissionDeadline) : "",
+      submission_hours: newTiming.submission_hours ?? null,
+      submission_closes_at: newTiming.submission_closes_at ? revisedClosesAt : "",
       delivery_address: deliveryAddress ? String(deliveryAddress) : "",
       instructions: instructions ? String(instructions) : "",
       comparison_window_minutes: rfqWindow === null ? null : rfqWindow,

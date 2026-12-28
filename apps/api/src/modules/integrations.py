@@ -15,7 +15,7 @@ from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from apps.api.src.core.rfq_collection import collection_fields, issue_collection
+from apps.api.src.core.rfq_collection import collection_fields, issue_collection, rfq_submission_closes_at
 from apps.api.src.core.security import log_audit_event, require_roles
 from apps.api.src.core.ssrf import OutboundUrlError, validate_outbound_webhook_url
 from apps.api.src.core.webhooks import (
@@ -829,6 +829,8 @@ class CreateIntegrationRequirementRequest(BaseModel):
     delivery_location: str
     required_by: Optional[date] = None
     submission_deadline: Optional[date] = None
+    submission_hours: Optional[int] = None
+    submission_closes_at: Optional[datetime] = None
     instructions: Optional[str] = None
     items: List[IntegrationItemInput]
     nanjil_vendor_ids: List[str] = Field(default_factory=list)
@@ -840,6 +842,8 @@ class ReviseRfqRequest(BaseModel):
     title: Optional[str] = None
     delivery_location: Optional[str] = None
     submission_deadline: Optional[date] = None
+    submission_hours: Optional[int] = None
+    submission_closes_at: Optional[datetime] = None
     instructions: Optional[str] = None
     items: Optional[List[IntegrationItemInput]] = None
     comparison_window_minutes: Optional[int] = None
@@ -1121,6 +1125,9 @@ def ingest_integration_requirement(
             raise HTTPException(status_code=422, detail="comparison_window_minutes must be between 0 and 1440.")
 
     canonical_data = req.model_dump(mode="json")
+    for timing_key in ("submission_hours", "submission_closes_at"):
+        if canonical_data.get(timing_key) is None:
+            canonical_data.pop(timing_key, None)
     # Preserve hashes of pre-0048 requests that omitted the optional field.
     for item_data in canonical_data["items"]:
         if item_data.get("external_item_id") is None:
@@ -1255,14 +1262,15 @@ def ingest_integration_requirement(
             with db.begin_nested():
                 rfq_num = generate_rfq_number(db)
                 new_rfq = RFQ(
-                    **issue_collection(db, new_req, rfq_window),
+                    **issue_collection(db, new_req, rfq_window, submission_deadline=req.submission_deadline,
+                        submission_hours=req.submission_hours, submission_closes_at=req.submission_closes_at),
                     org_id=org_id,
                     requirement_id=new_req.id,
                     rfq_number=rfq_num,
                     revision=1,
                     title=rfq_title,
                     status="open",
-                    submission_deadline=req.submission_deadline or req.required_by,
+                    submission_deadline=req.submission_deadline,
                     delivery_address=deliv_loc,
                     instructions=(req.instructions or "Please submit unit rates, GST %, and delivery timeline.").strip(),
                     comparison_window_minutes=rfq_window,
@@ -1460,8 +1468,17 @@ def revise_integration_rfq(
             if ri.requirement_line_item:
                 new_items.append(ri.requirement_line_item)
 
+    revision_submission = dict(
+        submission_deadline=req.submission_deadline, submission_hours=req.submission_hours,
+        submission_closes_at=req.submission_closes_at
+    )
+    if not any(v is not None for v in revision_submission.values()):
+        if old_rfq.submission_deadline is not None:
+            revision_submission["submission_deadline"] = old_rfq.submission_deadline
+        else:
+            revision_submission["submission_closes_at"] = rfq_submission_closes_at(old_rfq)
     new_rfq = RFQ(
-        **issue_collection(db, req_obj, rev_window),
+        **issue_collection(db, req_obj, rev_window, **revision_submission),
         org_id=org_id,
         requirement_id=req_obj.id,
         rfq_number=generate_rfq_number(db),
@@ -1469,7 +1486,7 @@ def revise_integration_rfq(
         parent_rfq_id=old_rfq.id,
         title=(req.title or old_rfq.title or "")[:255],
         status="open",
-        submission_deadline=req.submission_deadline or old_rfq.submission_deadline,
+        submission_deadline=revision_submission["submission_deadline"],
         delivery_address=(req.delivery_location or old_rfq.delivery_address),
         instructions=(req.instructions or old_rfq.instructions),
         comparison_window_minutes=rev_window,

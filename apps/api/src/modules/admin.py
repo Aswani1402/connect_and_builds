@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import json
 from typing import Optional
 from pydantic import BaseModel, StrictBool
@@ -15,6 +15,7 @@ from packages.db.models import (
     Integration, IntegrationCredential, WebhookEndpoint, WebhookDelivery,
     WebhookScheduledJob, NotificationLog,
 )
+from apps.api.src.core.rfq_collection import rfq_submission_closes_at
 from apps.api.src.core.security import require_roles, log_audit_event, role_allowed_for_org
 
 router = APIRouter(prefix="/admin", tags=["Platform Administration & Metrics"])
@@ -90,8 +91,11 @@ def _admin_open_rfqs():
 
 
 def _admin_overdue_rfqs():
-    return or_(RFQ.collection_deadline < func.now(),
-               and_(RFQ.collection_deadline.is_(None), RFQ.submission_deadline < func.current_date()))
+    now = datetime.now(timezone.utc)
+    return or_(RFQ.submission_closes_at <= now,
+               and_(RFQ.submission_closes_at.is_(None), RFQ.submission_deadline < now.date()),
+               and_(RFQ.submission_closes_at.is_(None), RFQ.submission_deadline.is_(None),
+                    RFQ.created_at <= (now - timedelta(days=1)).replace(tzinfo=None)))
 
 
 @router.get("/rfqs")
@@ -111,10 +115,9 @@ def admin_list_rfqs(status: str = Query("all"), q: str = Query(""), limit: int =
     now = datetime.now(timezone.utc)
     records = []
     for rfq, name, code, title in rows.order_by(RFQ.created_at.desc(), RFQ.id.desc()).offset(offset).limit(limit):
-        deadline = rfq.collection_deadline
-        if deadline and deadline.tzinfo is None: deadline = deadline.replace(tzinfo=timezone.utc)
-        overdue = rfq.status.lower() in ("open", "issued", "active", "submitted") and (deadline < now if deadline else bool(rfq.submission_deadline and rfq.submission_deadline < now.date()))
-        records.append({"id": rfq.id, "rfq_number": rfq.rfq_number, "title": rfq.title or title, "status": rfq.status, "org_id": rfq.org_id, "builder_name": name, "requirement_code": code, "created_at": rfq.created_at, "submission_deadline": rfq.submission_deadline, "collection_deadline": deadline, "overdue": overdue, "quotes_count": db.query(Quote).filter(Quote.rfq_id == rfq.id).count(), "purchase_orders_count": db.query(PurchaseOrder).filter(PurchaseOrder.rfq_id == rfq.id).count()})
+        deadline = rfq_submission_closes_at(rfq)
+        overdue = rfq.status.lower() in ("open", "issued", "active", "submitted") and bool(deadline and deadline <= now)
+        records.append({"id": rfq.id, "rfq_number": rfq.rfq_number, "title": rfq.title or title, "status": rfq.status, "org_id": rfq.org_id, "builder_name": name, "requirement_code": code, "created_at": rfq.created_at, "submission_deadline": rfq.submission_deadline, "collection_deadline": rfq.collection_deadline, "submission_closes_at": deadline, "overdue": overdue, "quotes_count": db.query(Quote).filter(Quote.rfq_id == rfq.id).count(), "purchase_orders_count": db.query(PurchaseOrder).filter(PurchaseOrder.rfq_id == rfq.id).count()})
     return {"rfqs": records, "total": total, "limit": limit, "offset": offset}
 
 

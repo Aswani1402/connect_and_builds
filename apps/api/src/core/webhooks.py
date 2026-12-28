@@ -249,11 +249,13 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ, submitted_through: Optional
     }
     quoted_vendor_ids = {q.vendor_id for q in quotes}
     quoted_invited_count = len([v for v in invited_ids if v in quoted_vendor_ids])
+    from apps.api.src.core.rfq_collection import rfq_submission_closes_at
+    close = rfq_submission_closes_at(rfq)
     summary = {
         "invited_vendors": len(invited_ids),
         "quotes_received": len(quotes),
         "pending_responses": max(0, len(invited_ids) - quoted_invited_count),
-        "closing_time": rfq.submission_deadline.isoformat() if getattr(rfq, "submission_deadline", None) else None,
+        "closing_time": close.isoformat() if close is not None else None,
     }
 
     base = {

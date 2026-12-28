@@ -117,8 +117,8 @@ function createConcurrentMockDb({
       { id: "prj_1", org_id: "org_builder", name: "Site Alpha", project_code: "NB-2026-0001", site_address: "Nagercoil", town: "Nagercoil", status: "active" },
     ],
     requirements: [
-      { id: "req_1", requirement_code: "REQ-20261202-001", org_id: "org_builder", project_id: "prj_1", title: "Indent 1", status: "rfq_created", delivery_address: "Nagercoil", delivery_date: "2026-12-20" },
-      { id: "req_2", requirement_code: "REQ-20261202-002", org_id: "org_builder", project_id: "prj_1", title: "Indent 2", status: "rfq_created", delivery_address: "Thuckalay", delivery_date: "2026-12-22" },
+      { id: "req_1", requirement_code: "REQ-20261202-001", org_id: "org_builder", project_id: "prj_1", title: "Indent 1", status: "rfq_created", delivery_address: "Nagercoil", delivery_date: "2027-12-20" },
+      { id: "req_2", requirement_code: "REQ-20261202-002", org_id: "org_builder", project_id: "prj_1", title: "Indent 2", status: "rfq_created", delivery_address: "Thuckalay", delivery_date: "2027-12-22" },
     ],
     requirement_line_items: [
       { id: "rli_1", requirement_id: "req_1", material_id: "mat_1", material_name: "OPC 53 Cement", subcategory_name: "Cement, lime and binders", quantity: 100, unit: "Bags" },
@@ -536,7 +536,7 @@ function createConcurrentMockDb({
       });
     }
 
-    if (q.startsWith("with locked_rfq as ( select r.id, r.requirement_id, r.status, r.submission_deadline, r.collection_deadline, r.created_at from rfqs")) {
+    if (q.startsWith("with locked_rfq as ( select r.id, r.requirement_id, r.status, r.submission_deadline, r.collection_deadline, r.created_at, r.submission_closes_at from rfqs")) {
       state.lastSubmitQuoteSql = rawQuery;
       const rfqId = params[0];
       if (state.beforeLockedQuoteCte) {
@@ -565,13 +565,13 @@ function createConcurrentMockDb({
         const matchedInv = invRow && (!expectedInvId || (invRow.id === expectedInvId && (!expectedNonce || invRow.token_nonce === expectedNonce)));
         const todayUtc = new Date().toISOString().slice(0, 10);
         const rfqOpen = ["open", "issued", "active", "submitted"].includes(String(rfqRow.status).toLowerCase());
-        const deadlineOk = !rfqRow.submission_deadline || String(rfqRow.submission_deadline).slice(0, 10) >= todayUtc;
+        const deadlineOk = rfqRow.submission_closes_at ? Date.parse(rfqRow.submission_closes_at) > Date.now() : (!rfqRow.submission_deadline || String(rfqRow.submission_deadline).slice(0, 10) >= todayUtc);
         const reqOk = !reqRow || ["submitted", "rfq_created", "quoted"].includes(String(reqRow.status).toLowerCase());
         const invActiveOk = matchedInv && !["declined", "revoked"].includes(String(invRow.status || "invited").toLowerCase()) && !invRow.revoked_at && (!invRow.token_expires_at || new Date(invRow.token_expires_at).getTime() > Date.now());
         const invOk = invRow ? invActiveOk : allowUninvited;
         if (!rfqOpen || !deadlineOk || !reqOk || !invOk) {
           return [{
-            rfq_status: rfqRow.status, rfq_deadline: rfqRow.submission_deadline,
+            rfq_status: rfqRow.status, rfq_deadline: rfqRow.submission_deadline, rfq_closes_at: rfqRow.submission_closes_at, rfq_created_at: rfqRow.created_at,
             req_status: reqRow?.status || null, inv_status: invRow?.status || null,
             inv_revoked_at: invRow?.revoked_at || null, inv_token_expires_at: invRow?.token_expires_at || null,
             quote_id: null, quote_number: null, payment_terms: null, inserted_lines_count: 0,
@@ -685,7 +685,7 @@ function createConcurrentMockDb({
           throw e;
         }
         return [{
-          rfq_status: rfqRow.status, rfq_deadline: rfqRow.submission_deadline,
+          rfq_status: rfqRow.status, rfq_deadline: rfqRow.submission_deadline, rfq_closes_at: rfqRow.submission_closes_at, rfq_created_at: rfqRow.created_at,
           req_status: reqRow?.status || null, inv_status: updatedInv?.status || null,
           inv_revoked_at: updatedInv?.revoked_at || null, inv_token_expires_at: updatedInv?.token_expires_at || null,
           quote_id: qRow.id, quote_number: qRow.quote_number,
@@ -1096,9 +1096,9 @@ describe("Next.js procurement concurrency, atomicity & numbering suite", () => {
 
     // Create two unclaimed requirements/line items for atomic createRfq 9999 -> 10000 -> 125000
     activeDb.state.requirements.push(
-      { id: "req_hi_1", requirement_code: "REQ-20261203-001", org_id: "org_builder", project_id: "prj_1", title: "Hi 1", status: "submitted", delivery_address: "Nagercoil", delivery_date: "2026-12-28" },
-      { id: "req_hi_2", requirement_code: "REQ-20261203-002", org_id: "org_builder", project_id: "prj_1", title: "Hi 2", status: "submitted", delivery_address: "Nagercoil", delivery_date: "2026-12-28" },
-      { id: "req_hi_3", requirement_code: "REQ-20261203-003", org_id: "org_builder", project_id: "prj_1", title: "Hi 3", status: "submitted", delivery_address: "Nagercoil", delivery_date: "2026-12-28" }
+      { id: "req_hi_1", requirement_code: "REQ-20261203-001", org_id: "org_builder", project_id: "prj_1", title: "Hi 1", status: "submitted", delivery_address: "Nagercoil", delivery_date: "2027-12-28" },
+      { id: "req_hi_2", requirement_code: "REQ-20261203-002", org_id: "org_builder", project_id: "prj_1", title: "Hi 2", status: "submitted", delivery_address: "Nagercoil", delivery_date: "2027-12-28" },
+      { id: "req_hi_3", requirement_code: "REQ-20261203-003", org_id: "org_builder", project_id: "prj_1", title: "Hi 3", status: "submitted", delivery_address: "Nagercoil", delivery_date: "2027-12-28" }
     );
     activeDb.state.requirement_line_items.push(
       { id: "rli_hi_1", requirement_id: "req_hi_1", material_id: "mat_1", material_name: "Steel", subcategory_name: "Steel", quantity: 10, unit: "Tonnes" },
@@ -1124,7 +1124,7 @@ describe("Next.js procurement concurrency, atomicity & numbering suite", () => {
     const buyerTok = serverAuth.signToken({ sub: "usr_buyer" });
     activeDb.state.requirements.push({
       id: "req_3", requirement_code: "REQ-20261203-004", org_id: "org_builder", project_id: "prj_1",
-      title: "Indent 3", status: "submitted", delivery_address: "Nagercoil", delivery_date: "2026-12-28",
+      title: "Indent 3", status: "submitted", delivery_address: "Nagercoil", delivery_date: "2027-12-28",
     });
     activeDb.state.requirement_line_items.push({
       id: "rli_3", requirement_id: "req_3", material_id: "mat_1", material_name: "M-Sand", subcategory_name: "Sand", quantity: 100, unit: "CFT",

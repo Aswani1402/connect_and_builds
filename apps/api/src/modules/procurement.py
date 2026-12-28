@@ -18,7 +18,7 @@ from packages.db.models import (
     VendorProductListing, VendorAlias, Project, User, Material, Service, Subcategory, Category,
     ActiveRFQLineItemClaim, Integration, ExternalVendorReference,
 )
-from apps.api.src.core.rfq_collection import collection_fields, issue_collection
+from apps.api.src.core.rfq_collection import collection_fields, issue_collection, rfq_submission_closes_at
 from apps.api.src.core.webhooks import (
     _public_base_url,
     build_rfq_comparison_data,
@@ -59,21 +59,9 @@ def _get_rfq_submission_rejection_reason(rfq: RFQ, req_obj: Optional[Requirement
     if rfq_status not in _OPEN_RFQ_STATUSES:
         return f"This RFQ ({rfq_status or 'inactive'}) is not open for quotations."
 
-    if rfq.collection_deadline and rfq.created_at:
-        deadline = rfq.collection_deadline
-        if deadline.tzinfo is None:
-            deadline = deadline.replace(tzinfo=timezone.utc)
-        issued = rfq.created_at.replace(tzinfo=timezone.utc)
-        # Zero minutes means immediate comparison, not an unusable RFQ.
-        if issued < deadline <= datetime.now(timezone.utc):
-            return "Quotation collection has ended. Ask the builder to extend the deadline."
-    if rfq.submission_deadline is not None:
-        deadline_date = rfq.submission_deadline
-        if isinstance(deadline_date, datetime):
-            deadline_date = deadline_date.date()
-        today_utc = datetime.now(timezone.utc).date()
-        if deadline_date < today_utc:
-            return f"This RFQ submission deadline ({deadline_date.isoformat()}) has passed."
+    deadline = rfq_submission_closes_at(rfq)
+    if deadline is not None and deadline <= datetime.now(timezone.utc):
+        return "This RFQ submission deadline has passed. Quotations are no longer accepted."
 
     if req_obj is not None:
         req_status = (req_obj.status or "").strip().lower()
@@ -322,6 +310,8 @@ class CreateRFQRequest(BaseModel):
     line_item_ids: Optional[List[str]] = None
     title: Optional[str] = None
     submission_deadline: Optional[date] = None
+    submission_hours: Optional[int] = None
+    submission_closes_at: Optional[datetime] = None
     delivery_address: Optional[str] = None
     instructions: Optional[str] = None
     vendor_ids: Optional[List[str]] = None # If empty or None, no invites or caller selects
@@ -1197,7 +1187,8 @@ def create_rfq(
                     elig_mode = "all_eligible" if (req.eligibility_mode or "").strip().lower() == "all_eligible" else "invite_only"
                     elig_loc = req.eligibility_location.strip() if req.eligibility_location and req.eligibility_location.strip() else None
                     new_rfq = RFQ(
-                        **issue_collection(db, requirement),
+                        **issue_collection(db, requirement, submission_deadline=req.submission_deadline,
+                            submission_hours=req.submission_hours, submission_closes_at=req.submission_closes_at),
                         org_id=user.org_id,
                         requirement_id=requirement.id,
                         rfq_number=rfq_number,
@@ -2075,6 +2066,10 @@ def invite_vendors_for_rfq(
         raise HTTPException(status_code=404, detail="RFQ not found")
     if user.role not in {"platform_admin", "admin"} and rfq.org_id != user.org_id:
         raise HTTPException(status_code=403, detail="Access denied to invite vendors for this RFQ")
+    rejection = _get_rfq_submission_rejection_reason(rfq, rfq.requirement)
+    if rejection:
+        raise HTTPException(status_code=409, detail=rejection)
+
 
     org = db.query(Organization).filter(Organization.id == rfq.org_id).first()
     builder_name = org.name if org else "Connect and Build"
@@ -2246,6 +2241,10 @@ def resend_invitation(
         raise HTTPException(status_code=404, detail="RFQ not found")
     if user.role not in {"platform_admin", "admin"} and rfq.org_id != user.org_id:
         raise HTTPException(status_code=403, detail="Access denied to invitations for this RFQ")
+    rejection = _get_rfq_submission_rejection_reason(rfq, rfq.requirement)
+    if rejection:
+        raise HTTPException(status_code=409, detail=rejection)
+
 
     inv = (
         db.query(RFQVendorInvitation)

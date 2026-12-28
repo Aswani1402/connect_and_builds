@@ -1,4 +1,4 @@
-import { collectionFields } from "../../../../lib/rfq-collection";
+import { collectionFields, rfqSubmissionClosesAt, resolveRfqSubmissionClosesAt } from "../../../../lib/rfq-collection";
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -2545,7 +2545,7 @@ async function resolveProject(user: SessionUser, projectId: string | undefined, 
 async function ensureRfqForRequirement(
   requirement: any,
   lineItems: any[],
-  opts?: { eligibilityMode?: string; eligibilityLocation?: string | null }
+  opts?: { eligibilityMode?: string; eligibilityLocation?: string | null; submissionDeadline?: string | null; submissionTiming?: string }
 ) {
   const existingRfq = await sqlOne<any>(
     `select * from rfqs where requirement_id = $1 order by created_at desc limit 1`,
@@ -2567,8 +2567,9 @@ async function ensureRfqForRequirement(
     const rfqNumber = await nextSequential(yearPrefix("RFQ-NGL"), "rfqs", "rfq_number");
     try {
       rfq = await sqlOne<any>(
-        `insert into rfqs (id, org_id, requirement_id, rfq_number, title, status, submission_deadline, delivery_address, instructions, eligibility_mode, eligibility_location, created_at, updated_at)
-         values ($1, $2, $3, $4, $5, 'open', $6, $7, $8, $9, $10, now(), now())
+        `insert into rfqs (id, org_id, requirement_id, rfq_number, title, status, submission_deadline, delivery_address, instructions, eligibility_mode, eligibility_location, created_at, updated_at, submission_closes_at)
+         values ($1, $2, $3, $4, $5, 'open', $6, $7, $8, $9, $10, now(), now(),
+           case when $11::text = '48' then now() + interval '48 hours' else nullif($11::text, '')::timestamptz end)
          returning *`,
         [
           newId("rfq"),
@@ -2576,11 +2577,12 @@ async function ensureRfqForRequirement(
           requirement.id,
           rfqNumber,
           title,
-          requirement.delivery_date || null,
+          opts?.submissionDeadline || null,
           requirement.delivery_address || null,
           requirement.instructions || "Please submit your unit rate, GST %, delivery charges, and expected delivery timeline.",
           eligibilityMode,
           eligibilityLocation,
+          opts?.submissionTiming || "",
         ]
       );
       break;
@@ -2611,6 +2613,15 @@ async function ensureRfqForRequirement(
   return rfq;
 }
 
+function validatedSubmissionTiming(body: any, deliveryDate: unknown): string {
+  try {
+    const exact = resolveRfqSubmissionClosesAt(body, deliveryDate);
+    return body?.submission_closes_at ? exact : body?.submission_hours === 48 ? "48" : "";
+  } catch (err: any) {
+    return fail(400, err.message || "Invalid RFQ submission deadline.");
+  }
+}
+
 async function createRequirement(user: SessionUser, body: any) {
   const title = String(body.title || "").trim();
   const deliveryAddress = String(body.delivery_address || "").trim();
@@ -2619,8 +2630,9 @@ async function createRequirement(user: SessionUser, body: any) {
   if (!deliveryAddress) fail(400, "Delivery address is required");
   if (items.length === 0) fail(400, "Requirement must contain at least one material line item");
 
-  const projectId = await resolveProject(user, body.project_id, deliveryAddress);
   const deliveryDate = body.delivery_date ? String(body.delivery_date) : null;
+  const submissionTiming = validatedSubmissionTiming(body, deliveryDate);
+  const projectId = await resolveProject(user, body.project_id, deliveryAddress);
 
   const eligibilityMode = body.eligibility_mode === "all_eligible" ? "all_eligible" : "invite_only";
   const eligibilityLocation = body.eligibility_location ? String(body.eligibility_location).trim() : null;
@@ -2794,7 +2806,9 @@ async function createRequirement(user: SessionUser, body: any) {
   }
 
   // Automatically create RFQ & shareable vendor form link right on requirement submission
-  const rfq = await ensureRfqForRequirement(requirement, insertedItems, { eligibilityMode, eligibilityLocation });
+  const rfq = await ensureRfqForRequirement(requirement, insertedItems, {
+    eligibilityMode, eligibilityLocation, submissionDeadline: body.submission_deadline || null, submissionTiming
+  });
 
   await audit("REQUIREMENT_CREATED", "requirement", requirement.id, {
     orgId: user.org_id,
@@ -2919,7 +2933,7 @@ async function requirementDetail(user: SessionUser, id: string) {
   );
 
   const rfq = await sqlOne<any>(
-    `select id, rfq_number, status, created_at, collection_deadline, collection_original_deadline
+    `select id, rfq_number, status, created_at, collection_deadline, collection_original_deadline, submission_deadline, submission_closes_at
      from rfqs where requirement_id = $1 order by created_at desc limit 1`,
     [r.id]
   );
@@ -3567,6 +3581,7 @@ async function createRfq(user: SessionUser, body: any) {
       ? String(body.delivery_address).trim()
       : requirement.delivery_address;
   const deadline = body.submission_deadline ? String(body.submission_deadline).trim() || null : null;
+  const submissionTiming = validatedSubmissionTiming(body, requirement.delivery_date);
   const instructions = body.instructions ? String(body.instructions).trim() : null;
   const eligibilityMode = String(body.eligibility_mode || "").trim().toLowerCase() === "all_eligible" ? "all_eligible" : "invite_only";
   const eligibilityLocation = body.eligibility_location ? String(body.eligibility_location).trim() || null : null;
@@ -3621,14 +3636,15 @@ async function createRfq(user: SessionUser, body: any) {
          ins_rfq as (
            insert into rfqs (
              id, org_id, requirement_id, rfq_number, title, status,
-             submission_deadline, delivery_address, instructions, eligibility_mode, eligibility_location, created_at, updated_at
+             submission_deadline, delivery_address, instructions, eligibility_mode, eligibility_location, created_at, updated_at, submission_closes_at
            )
            select $3, e.org_id, e.requirement_id,
                   $12 || case
                     when length(s.last_value::text) >= 4 then s.last_value::text
                     else lpad(s.last_value::text, 4, '0')
                   end,
-                  $5, 'open', nullif($6, '')::date, $7, $8, $13, $14, now(), now()
+                  $5, 'open', nullif($6, '')::date, $7, $8, $13, $14, now(), now(),
+                  case when $15::text = '48' then now() + interval '48 hours' else nullif($15::text, '')::timestamptz end
            from eligible e
            cross join seq_next s
            returning *
@@ -3636,10 +3652,11 @@ async function createRfq(user: SessionUser, body: any) {
       : `ins_rfq as (
            insert into rfqs (
              id, org_id, requirement_id, rfq_number, title, status,
-             submission_deadline, delivery_address, instructions, eligibility_mode, eligibility_location, created_at, updated_at
+             submission_deadline, delivery_address, instructions, eligibility_mode, eligibility_location, created_at, updated_at, submission_closes_at
            )
            select $3, e.org_id, e.requirement_id, $4,
-                  $5, 'open', nullif($6, '')::date, $7, $8, $12, $13, now(), now()
+                  $5, 'open', nullif($6, '')::date, $7, $8, $12, $13, now(), now(),
+                  case when $14::text = '48' then now() + interval '48 hours' else nullif($14::text, '')::timestamptz end
            from eligible e
            returning *
          )`;
@@ -3658,9 +3675,9 @@ async function createRfq(user: SessionUser, body: any) {
       linePayload.length, // $11
     ];
     if (useCounters) {
-      params.push(rfqPrefix, eligibilityMode, eligibilityLocation); // $12, $13, $14
+      params.push(rfqPrefix, eligibilityMode, eligibilityLocation, submissionTiming); // $12–$15
     } else {
-      params.push(eligibilityMode, eligibilityLocation); // $12, $13
+      params.push(eligibilityMode, eligibilityLocation, submissionTiming); // $12–$14
     }
 
     return sqlOne<any>(
@@ -3849,6 +3866,8 @@ async function inviteVendorsForRfq(user: SessionUser, rfqId: string, body: any) 
   if (user.role !== "admin" && rfq.org_id !== user.org_id) {
     fail(403, "Access denied to invite vendors for this RFQ");
   }
+  const inviteReason = getRfqSubmissionRejectionReason(rfq);
+  if (inviteReason) fail(409, inviteReason);
 
   let vendorIds: string[] = Array.isArray(body.vendor_ids)
     ? Array.from(new Set(body.vendor_ids.map((x: any) => String(x).trim()).filter(Boolean)))
@@ -4269,7 +4288,7 @@ async function expireRfq(user: SessionUser, rfqId: string) {
   requireRole(user, ["buyer", "admin"]);
   const isAdmin = user.role === "admin";
   const existing = await sqlOne<any>(
-    `select id, org_id, rfq_number, status, submission_deadline, requirement_id from rfqs where id = $1 or rfq_number = $1`,
+    `select id, org_id, rfq_number, status, submission_deadline, requirement_id, created_at, submission_closes_at from rfqs where id = $1 or rfq_number = $1`,
     [rfqId]
   );
   if (!existing) fail(404, "RFQ not found");
@@ -4286,15 +4305,14 @@ async function expireRfq(user: SessionUser, rfqId: string) {
     fail(400, `Cannot expire RFQ in status '${existing.status}'.`);
   }
 
-  const deadline = iso(existing.submission_deadline)?.slice(0, 10) || null;
-  const today = new Date().toISOString().slice(0, 10);
-  if (!deadline || deadline >= today) {
+  const cutoff = rfqSubmissionClosesAt(existing);
+  if (!cutoff || Date.parse(cutoff) > Date.now()) {
     fail(400, "RFQ is not past its submission deadline.");
   }
 
   const result = await sqlOne<any>(
     `with target_rfq as (
-       select id, org_id, rfq_number, status, requirement_id, submission_deadline
+       select id, org_id, rfq_number, status, requirement_id, submission_deadline, created_at, submission_closes_at
        from rfqs
        where id = $1 or rfq_number = $1
        for update
@@ -4306,8 +4324,7 @@ async function expireRfq(user: SessionUser, rfqId: string) {
        where r.id = t.id
          and ($2::boolean = true or t.org_id = $3)
          and lower(t.status) in ('open', 'issued', 'active', 'submitted')
-         and t.submission_deadline is not null
-         and t.submission_deadline < current_date
+         and ${RFQ_SUBMISSION_CUTOFF_SQL("t")} <= clock_timestamp()
        returning r.id, r.rfq_number, r.org_id, r.requirement_id, t.status as prior_status
      ),
      deleted_claims as (
@@ -4378,14 +4395,13 @@ async function expireDueRfqs() {
       `select id
        from rfqs
        where lower(coalesce(status, '')) in ('open', 'issued', 'active', 'submitted')
-         and submission_deadline is not null
-         and submission_deadline < current_date
+         and ${RFQ_SUBMISSION_CUTOFF_SQL("rfqs")} <= clock_timestamp()
          and not exists (
            select 1 from quotes q
-           where q.rfq_id = rfqs.id and lower(q.status) = 'awarded'
+           where q.rfq_id = rfqs.id
          )
          ${exclusionSql}
-       order by submission_deadline asc
+       order by ${RFQ_SUBMISSION_CUTOFF_SQL("rfqs")} asc
        limit ${limitPlaceholder}`,
       queryParams
     );
@@ -4405,9 +4421,11 @@ async function expireDueRfqs() {
       attemptedIds.add(rfqId);
 
       try {
-        const result = await sqlOne<any>(
+        const result = await withSqlTransaction(async () => {
+          await sqlOne<any>("select id from rfqs where id = $1 for update", [rfqId], { readOnly: false });
+          return sqlOne<any>(
           `with target_rfq as (
-             select id, org_id, rfq_number, status, requirement_id, submission_deadline
+             select id, org_id, rfq_number, status, requirement_id, submission_deadline, created_at, submission_closes_at
              from rfqs
              where id = $1
              for update
@@ -4419,11 +4437,10 @@ async function expireDueRfqs() {
              where r.id = t.id
                and $2::boolean = true
                and lower(t.status) in ('open', 'issued', 'active', 'submitted')
-               and t.submission_deadline is not null
-               and t.submission_deadline < current_date
+               and ${RFQ_SUBMISSION_CUTOFF_SQL("t")} <= clock_timestamp()
                and not exists (
                  select 1 from quotes q
-                 where q.rfq_id = r.id and lower(q.status) = 'awarded'
+                 where q.rfq_id = r.id
                )
              returning r.id, r.rfq_number, r.org_id, r.requirement_id, t.status as prior_status
            ),
@@ -4442,7 +4459,8 @@ async function expireDueRfqs() {
            left join expired_rfq er on er.id = t.id`,
           [rfqId, true, null],
           { readOnly: false }
-        );
+          );
+        });
 
         if (result?.expired_id) {
           summary.expired += 1;
@@ -4564,6 +4582,12 @@ async function declineVendorInvitation(req: NextRequest, rfqId: string, body: an
   });
 }
 
+// Legacy DATE is an inclusive UTC day; exact submission cutoff is independent
+// from the comparison checkpoint. Keep the same fallback in app and SQL.
+const RFQ_SUBMISSION_CUTOFF_SQL = (alias: string) => `coalesce(${alias}.submission_closes_at,
+  (${alias}.submission_deadline + 1)::timestamp at time zone 'UTC',
+  (${alias}.created_at at time zone 'UTC') + interval '24 hours')`;
+
 function getRfqSubmissionRejectionReason(rfq: any, reqRow?: any): string | null {
   const rfqStatus = String(rfq?.status || "").trim().toLowerCase();
   if (rfqStatus === "awarded") {
@@ -4582,14 +4606,9 @@ function getRfqSubmissionRejectionReason(rfq: any, reqRow?: any): string | null 
     return `This RFQ (${rfqStatus || "inactive"}) is not open for quotations.`;
   }
 
-  if (rfq.collection_deadline && Date.parse(rfq.collection_deadline) <= Date.now()
-      && Date.parse(rfq.collection_deadline) > Date.parse(rfq.created_at)) {
-    return "Quotation collection has ended. Ask the builder to extend the deadline.";
-  }
-  const deadlineStr = iso(rfq?.submission_deadline)?.slice(0, 10) || null;
-  const todayUtc = new Date().toISOString().slice(0, 10);
-  if (deadlineStr && deadlineStr < todayUtc) {
-    return `This RFQ submission deadline (${deadlineStr}) has passed.`;
+  const cutoff = rfqSubmissionClosesAt(rfq);
+  if (cutoff && Date.parse(cutoff) <= Date.now()) {
+    return "This RFQ submission deadline has passed. Quotations are no longer accepted.";
   }
 
   if (reqRow) {
@@ -4715,9 +4734,13 @@ async function claimRfqShareLink(rfqId: string, body: any) {
     ), allowed as (
       select id from rfqs where id=$1 and org_id=$2
         and status in ('open','issued','active','submitted')
+        and ${RFQ_SUBMISSION_CUTOFF_SQL("rfqs")} > clock_timestamp()
+        and exists (select 1 from requirements req where req.id=rfqs.requirement_id
+          and req.org_id=rfqs.org_id and req.status in ('submitted','rfq_created','quoted'))
         and (exists (select 1 from existing) or
           (select count(*) from external_vendor_references where org_id=$2
             and left(external_vendor_ref,length($4::text))=$4::text) < 100)
+      for update
     ), v as (
       insert into vendors (id, name, phone, town, pincode, district, state, verification_status,
         is_verified, whatsapp_opt_in, is_active, is_public_directory, lead_origin, created_at, updated_at)
@@ -5713,7 +5736,7 @@ async function submitQuote(req: NextRequest, body: any) {
 
     return sqlOne<any>(
       `with locked_rfq as (
-         select r.id, r.requirement_id, r.status, r.submission_deadline, r.collection_deadline, r.created_at
+         select r.id, r.requirement_id, r.status, r.submission_deadline, r.collection_deadline, r.created_at, r.submission_closes_at
          from rfqs r
          where r.id = $1
          for update
@@ -5738,9 +5761,7 @@ async function submitQuote(req: NextRequest, body: any) {
          left join locked_req req on req.id = r.requirement_id
          left join locked_inv i on true
          where lower(r.status) in ('open', 'issued', 'active', 'submitted')
-           and (r.submission_deadline is null or r.submission_deadline >= current_date)
-           and (r.collection_deadline is null or r.collection_deadline > clock_timestamp()
-                or r.collection_deadline = r.created_at at time zone 'UTC')
+           and ${RFQ_SUBMISSION_CUTOFF_SQL("r")} > clock_timestamp()
            and (req.id is null or lower(req.status) in ('submitted', 'rfq_created', 'quoted'))
            and (i.id is not null or $18::boolean)
            and (
@@ -5808,6 +5829,7 @@ async function submitQuote(req: NextRequest, body: any) {
        )
        select r.status as rfq_status,
               r.submission_deadline as rfq_deadline,
+              r.submission_closes_at as rfq_closes_at, r.created_at as rfq_created_at,
               req.status as req_status,
               i.status as inv_status,
               i.revoked_at as inv_revoked_at,
@@ -5899,7 +5921,8 @@ async function submitQuote(req: NextRequest, body: any) {
       fail(403, "Your vendor invitation for this RFQ has expired.");
     }
     const lockedErr = getRfqSubmissionRejectionReason(
-      { status: quoteResult.rfq_status, submission_deadline: quoteResult.rfq_deadline },
+      { status: quoteResult.rfq_status, submission_deadline: quoteResult.rfq_deadline,
+        submission_closes_at: quoteResult.rfq_closes_at, created_at: quoteResult.rfq_created_at },
       quoteResult.req_status ? { status: quoteResult.req_status } : undefined
     );
     fail(400, lockedErr || "This RFQ is closed, awarded, cancelled, or expired and cannot accept quotations.");
@@ -8942,7 +8965,7 @@ async function amalIndent(user: SessionUser, body: any) {
 /* ------------------------------- Admin ----------------------------- */
 
 const ADMIN_OPEN_RFQ_SQL = "('open', 'issued', 'active', 'submitted')";
-const ADMIN_OVERDUE_RFQ_SQL = "(r.collection_deadline < now() or (r.collection_deadline is null and r.submission_deadline < current_date))";
+const ADMIN_OVERDUE_RFQ_SQL = `(${RFQ_SUBMISSION_CUTOFF_SQL("r")} <= now())`;
 
 async function adminRfqs(req: NextRequest) {
   const sp = new URL(req.url).searchParams;
@@ -8967,14 +8990,14 @@ async function adminRfqs(req: NextRequest) {
   const total = await sqlOne<any>("select count(*)::int c " + from, params);
   const rows = await sql<any>(
     "select r.id, r.rfq_number, coalesce(r.title, req.title) as title, r.status, r.org_id, " +
-    "o.name as builder_name, req.requirement_code, r.created_at, r.submission_deadline, r.collection_deadline, " +
+    "o.name as builder_name, req.requirement_code, r.created_at, r.submission_deadline, r.collection_deadline, r.submission_closes_at, " +
     "coalesce(lower(r.status) in " + ADMIN_OPEN_RFQ_SQL + " and " + ADMIN_OVERDUE_RFQ_SQL + ", false) as overdue, " +
     "(select count(*)::int from quotes q where q.rfq_id = r.id) as quotes_count, " +
     "(select count(*)::int from purchase_orders po where po.rfq_id = r.id) as purchase_orders_count " +
     from + " order by r.created_at desc, r.id desc limit $" + (params.length + 1) + " offset $" + (params.length + 2),
     [...params, limit, offset]
   );
-  return json({ rfqs: rows.map((r: any) => ({ ...r, quotes_count: num(r.quotes_count), purchase_orders_count: num(r.purchase_orders_count) })),
+  return json({ rfqs: rows.map((r: any) => ({ ...r, submission_closes_at: rfqSubmissionClosesAt(r), quotes_count: num(r.quotes_count), purchase_orders_count: num(r.purchase_orders_count) })),
     total: num(total?.c), limit, offset });
 }
 

@@ -49,13 +49,12 @@ describe("automatic RFQ expiry cron", () => {
     assert.match(manualExpire, /requireRole\(user, \["buyer", "admin"\]\)/);
   });
 
-  it("selects only past-deadline open RFQs and excludes awarded quotes", () => {
+  it("selects only past-deadline open RFQs and retains RFQs with quotations for award", () => {
     assert.match(batch, /from rfqs/);
     assert.match(batch, /lower\(coalesce\(status, ''\)\) in \('open', 'issued', 'active', 'submitted'\)/);
-    assert.match(batch, /submission_deadline is not null/);
-    assert.match(batch, /submission_deadline < current_date/);
-    assert.match(batch, /not exists \(\s*select 1 from quotes q\s+where q\.rfq_id = rfqs\.id and lower\(q\.status\) = 'awarded'\s*\)/);
-    assert.match(batch, /order by submission_deadline asc/);
+    assert.match(batch, /RFQ_SUBMISSION_CUTOFF_SQL\("rfqs"\)\} <= clock_timestamp\(\)/);
+    assert.match(batch, /not exists \(\s*select 1 from quotes q\s+where q\.rfq_id = rfqs\.id\s*\)/);
+    assert.match(batch, /order by \$\{RFQ_SUBMISSION_CUTOFF_SQL\("rfqs"\)\} asc/);
     assert.match(batch, /const RFQ_EXPIRY_BATCH_SIZE = 100/);
     assert.match(batch, /limit \$\{limitPlaceholder\}/);
     for (const terminal of ["awarded", "cancelled", "closed", "expired"]) {
@@ -69,7 +68,7 @@ describe("automatic RFQ expiry cron", () => {
     assert.match(batch, /update rfqs r/);
     assert.match(batch, /set status = 'expired', updated_at = now\(\)/);
     assert.match(batch, /lower\(t\.status\) in \('open', 'issued', 'active', 'submitted'\)/);
-    assert.match(batch, /t\.submission_deadline < current_date/);
+    assert.match(batch, /RFQ_SUBMISSION_CUTOFF_SQL\("t"\)\} <= clock_timestamp\(\)/);
     assert.match(batch, /delete from active_rfq_line_item_claims/);
     assert.match(batch, /on conflict|where c\.rfq_id = er\.id/);
     assert.match(batch, /\[rfqId, true, null\]/);

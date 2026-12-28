@@ -1,5 +1,7 @@
 "use client";
 
+import RfqSubmissionTimingControl, { submissionTimingPayload, submissionTimingLabel, validateSubmissionTiming, type RfqSubmissionTiming } from "./RfqSubmissionTimingControl";
+
 import React, { useEffect, useRef, useState } from "react";
 import RequirementPicker, { goods } from "./RequirementPicker";
 import Link from "next/link";
@@ -154,6 +156,8 @@ export default function RequirementFormView({
       ? String(requirementData.delivery_date).split("T")[0]
       : ""
   );
+  const [rfqSubmissionMode, setRfqSubmissionMode] = useState<RfqSubmissionTiming>("24");
+  const [rfqCustomClosing, setRfqCustomClosing] = useState("");
   const [reqInstructions, setReqInstructions] = useState<string>(
     isView ? requirementData?.instructions || "" : ""
   );
@@ -320,7 +324,7 @@ export default function RequirementFormView({
       setRecipientNotice("Line items changed. Find matching vendors again.");
     }
   }, [mappingKey, directVendorFlow, recipientMode]);
-  useEffect(() => { setAllVendorsConfirmed(false); }, [reqTitle, reqDeliveryAddress, reqDeliveryDate, reqInstructions]);
+  useEffect(() => { setAllVendorsConfirmed(false); }, [reqTitle, reqDeliveryAddress, reqDeliveryDate, reqInstructions, rfqSubmissionMode, rfqCustomClosing]);
 
   const [createReqError, setCreateReqError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -565,6 +569,11 @@ export default function RequirementFormView({
     } else if (reqDeliveryDate < todayInputValue()) {
       errors.delivery_date = "Delivery date cannot be in the past.";
     }
+    try {
+      validateSubmissionTiming(rfqSubmissionMode, rfqCustomClosing, reqDeliveryDate);
+    } catch (err) {
+      errors.submission_timing = err instanceof Error ? err.message : "Choose a valid quotation closing time.";
+    }
     if (reqItems.length === 0) {
       setCreateReqError("Add at least one material or service line item.");
       return;
@@ -612,6 +621,7 @@ export default function RequirementFormView({
         title: reqTitle.trim(),
         delivery_address: reqDeliveryAddress.trim(),
         delivery_date: reqDeliveryDate || null,
+        ...submissionTimingPayload(rfqSubmissionMode, rfqCustomClosing),
         instructions: reqInstructions.trim() || null,
         contact_name: builderContactName.trim() || undefined,
         contact_phone: builderContactPhone.trim() || undefined,
@@ -772,6 +782,7 @@ export default function RequirementFormView({
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Project</span><span className="font-bold">{selectedProjectObj ? `[${selectedProjectObj.project_code}] ${selectedProjectObj.name}` : "No project (direct requirement)"}</span></div>
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Delivery Address</span><span className="font-bold">{reqDeliveryAddress}</span></div>
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Required Delivery Date</span><span className="font-bold">{reqDeliveryDate}</span></div>
+                <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Quotation submission window</span><span className="font-bold">{submissionTimingLabel(rfqSubmissionMode, rfqCustomClosing)}</span></div>
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Supplier Distribution</span><span className="font-bold">{linkOnly && !directVendorFlow ? "Shareable link only (no invitations)" : directVendorFlow ? "Direct supplier invitation" : recipientMode === "all" ? "All active public directory vendors" : recipientMode === "matching" ? "Matching vendors" : "Favourite vendors"}</span></div>
                 <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Builder contact (internal)</span><span className="font-bold">{builderContactName.trim() || "Account default"}{builderContactPhone.trim() ? ` · ${builderContactPhone.trim()}` : ""}</span></div>
                 {eligibilityMode === "all_eligible" && eligibilityLocation.trim() && <div><span className="block text-[10px] font-black uppercase text-[#2C2624]/70">Supplier town filter</span><span className="font-bold">{eligibilityLocation.trim()}</span></div>}
@@ -1034,6 +1045,10 @@ export default function RequirementFormView({
             {fieldErrors.delivery_date && <p className="mt-1 text-[11px] font-bold text-[#7D301A]">{fieldErrors.delivery_date}</p>}
           </div>
         </div>
+
+        {!isView && <RfqSubmissionTimingControl id="requirement-rfq-window"
+          mode={rfqSubmissionMode} onMode={setRfqSubmissionMode} customIst={rfqCustomClosing}
+          onCustomIst={setRfqCustomClosing} deliveryDate={reqDeliveryDate} error={fieldErrors.submission_timing} />}
 
         {/* Material Line Items Container (Exact Screenshot 2 Boxed Style) */}
         <div className="border-3 border-[#2C2624] p-4 bg-white space-y-4">

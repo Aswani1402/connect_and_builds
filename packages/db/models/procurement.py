@@ -98,6 +98,7 @@ class RFQ(Base, TimestampMixin):
     title = Column(String(255), nullable=True)
     status = Column(String(50), default="open", nullable=False) # open, closed, awarded, cancelled
     submission_deadline = Column(Date, nullable=True)
+    submission_closes_at = Column(DateTime(timezone=True), nullable=True)
     delivery_address = Column(Text, nullable=True)
     instructions = Column(Text, nullable=True)
     eligibility_mode = Column(String(32), default="invite_only", server_default="invite_only", nullable=False) # invite_only | all_eligible

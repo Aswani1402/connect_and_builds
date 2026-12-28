@@ -107,7 +107,7 @@ describe("RFQ and invitation lifecycle", () => {
   it("handles RFQ expiry from the existing deadline and keeps expiry idempotent", () => {
     assert.match(expireHandler, /async function expireRfq/);
     assert.match(expireHandler, /requireRole\(user, \["buyer", "admin"\]\)/);
-    assert.match(expireHandler, /submission_deadline < current_date/);
+    assert.match(expireHandler, /RFQ_SUBMISSION_CUTOFF_SQL\("t"\)\} <= clock_timestamp\(\)/);
     assert.match(expireHandler, /set status = 'expired'/);
     assert.match(expireHandler, /OPEN_RFQ_STATUSES\.has\(status\)/);
     assert.match(expireHandler, /status === "expired"[\s\S]*idempotent: true/);
@@ -127,4 +127,24 @@ describe("RFQ and invitation lifecycle", () => {
     assert.match(award, /Cannot award a cancelled RFQ/);
     assert.match(award, /Cannot award an expired RFQ/);
   });
+});
+
+const { rfqSubmissionClosesAt, resolveRfqSubmissionClosesAt } = require("../src/lib/rfq-collection.ts");
+const { test } = require("node:test");
+
+test("one-hour comparison never shortens a 24-hour submission window, and 48/custom/legacy times are exact", () => {
+  const now = Date.parse("2026-12-27T16:30:00Z"); // 10pm IST
+  const old = { created_at: "2026-12-27 16:30:00", collection_deadline: "2026-12-27T17:30:00Z" };
+  assert.equal(rfqSubmissionClosesAt(old), "2026-12-28T16:30:00.000Z");
+  assert.equal(resolveRfqSubmissionClosesAt({}, "2026-12-30", now), "2026-12-28T16:30:00.000Z");
+  assert.equal(resolveRfqSubmissionClosesAt({ submission_hours: 48 }, "2026-12-30", now), "2026-12-29T16:30:00.000Z");
+  assert.equal(resolveRfqSubmissionClosesAt({ submission_closes_at: "2026-12-30T10:30+05:30" }, "2026-12-30", now), "2026-12-30T05:00:00.000Z");
+  assert.equal(rfqSubmissionClosesAt({ ...old, submission_deadline: "2026-12-31" }), "2027-01-01T00:00:00.000Z");
+  assert.equal(rfqSubmissionClosesAt({ ...old, submission_closes_at: "2026-12-29T16:30:00Z" }), "2026-12-29T16:30:00Z");
+  assert.equal(resolveRfqSubmissionClosesAt({}, "2026-12-27", now), "2026-12-27T18:30:00.000Z");
+  assert.throws(() => resolveRfqSubmissionClosesAt({ submission_hours: 48 }, "2026-12-28", now), /exceeds/);
+  assert.throws(() => resolveRfqSubmissionClosesAt({ submission_closes_at: "2026-12-29T10:30" }, null, now), /timezone/);
+  assert.throws(() => resolveRfqSubmissionClosesAt({ submission_closes_at: "2026-12-30T10:30+05:30" }, "2026-12-28", now), /delivery date/);
+  assert.throws(() => resolveRfqSubmissionClosesAt({ submission_hours: 48, submission_deadline: "2026-12-30" }, null, now), /only one/);
+  assert.throws(() => resolveRfqSubmissionClosesAt({ submission_closes_at: "2026-12-27T14:00Z" }, null, now), /future/);
 });

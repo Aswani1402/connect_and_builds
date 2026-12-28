@@ -19,6 +19,7 @@ interface RFQItem {
   eligibility_mode?: string;
   eligibility_location?: string | null;
   access_type?: string;
+  submission_closes_at?: string | null;
   collection_deadline?: string | null;
   collection_started_at?: string | null;
   line_items_count: number;
@@ -950,8 +951,8 @@ export default function VendorPortalPage() {
 
                         <div className="text-[11px] font-bold text-[#2C2624] mt-2 space-y-0.5">
                           <div>{latest ? `Submitted · Revision #${latest.revision_number || 1}` : "Awaiting quotation"}</div>
-                          {rfq.collection_deadline && Date.parse(rfq.collection_deadline) > Date.parse(rfq.collection_started_at || "") &&
-                            <div>Closes {new Date(rfq.collection_deadline).toLocaleString()}</div>}
+                          {rfq.submission_closes_at &&
+                            <div>Submission closes {new Date(rfq.submission_closes_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", timeZoneName: "short" })}</div>}
                           <div>📍 {rfq.delivery_address || "Delivery location in RFQ"}</div>
                           {rfq.project_name && <div>🏗️ Project: {rfq.project_name}</div>}
                           {rfq.requirement_code && (

@@ -125,8 +125,8 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       { id: "prj_1", org_id: "org_builder", name: "Vadasery Complex", project_code: "PRJ-001", site_address: "Vadasery, Nagercoil", town: "Nagercoil", status: "active" },
     ],
     requirements: [
-      { id: "req_1", requirement_code: "REQ-20261201-001", org_id: "org_builder", project_id: "prj_1", title: "Cement Indent", source: "portal", status: "submitted", delivery_address: "Vadasery, Nagercoil", delivery_date: "2026-12-20", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" },
-      { id: "req_2", requirement_code: "REQ-20261201-002", org_id: "org_builder", project_id: "prj_1", title: "Steel Indent", source: "portal", status: "submitted", delivery_address: "Thuckalay", delivery_date: "2026-12-22", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" },
+      { id: "req_1", requirement_code: "REQ-20261201-001", org_id: "org_builder", project_id: "prj_1", title: "Cement Indent", source: "portal", status: "submitted", delivery_address: "Vadasery, Nagercoil", delivery_date: "2027-12-20", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" },
+      { id: "req_2", requirement_code: "REQ-20261201-002", org_id: "org_builder", project_id: "prj_1", title: "Steel Indent", source: "portal", status: "submitted", delivery_address: "Thuckalay", delivery_date: "2027-12-22", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" },
     ],
     requirement_line_items: [
       { id: "rli_1", requirement_id: "req_1", material_id: "mat_1", material_name: "OPC 53 Cement", subcategory_name: "Cement, lime and binders", quantity: 100, unit: "Bags", spec_notes: "Fresh stock" },
@@ -664,11 +664,11 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         const req = state.requirements.find((x) => x.id === r.requirement_id);
         const org = state.organizations.find((x) => x.id === r.org_id);
         const open = ["open", "issued", "active", "submitted"].includes(r.status);
-        const overdue = open && (r.collection_deadline ? Date.parse(r.collection_deadline) < Date.now() : Boolean(r.submission_deadline && r.submission_deadline < new Date().toISOString().slice(0, 10)));
+        const overdue = open && (r.submission_closes_at ? Date.parse(r.submission_closes_at) <= Date.now() : Boolean(r.submission_deadline && r.submission_deadline < new Date().toISOString().slice(0, 10)));
         return { ...r, title: r.title || req?.title, requirement_code: req?.requirement_code, builder_name: org?.name, overdue, quotes_count: state.quotes.filter((x) => x.rfq_id === r.id).length, purchase_orders_count: state.purchase_orders.filter((x) => x.rfq_id === r.id).length };
       });
       let i = 0;
-      if (q.includes("where lower(r.status) in")) { rows = rows.filter((r) => ["open", "issued", "active", "submitted"].includes(r.status)); if (q.split("where lower(r.status) in")[1]?.includes("and (r.collection_deadline < now()")) rows = rows.filter((r) => r.overdue); }
+      if (q.includes("where lower(r.status) in")) { rows = rows.filter((r) => ["open", "issued", "active", "submitted"].includes(r.status)); if (q.split("where lower(r.status) in")[1]?.includes("and (coalesce(r.submission_closes_at")) rows = rows.filter((r) => r.overdue); }
       else if (q.includes("where lower(r.status) =")) rows = rows.filter((r) => r.status === params[i]).map((r) => r), i++;
       if (q.includes("strpos(lower(concat_ws")) { const term = params[i++]; rows = rows.filter((r) => [r.rfq_number, r.title, r.requirement_code, r.builder_name].join(" ").toLowerCase().includes(term)); }
       if (q.startsWith("select count")) return [{ c: rows.length }];
@@ -697,7 +697,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q === "select nanjil_revise_rfq($1::jsonb) as result") {
       return [{ result: runReviseRfqMock(JSON.parse(params[0])) }];
     }
-    if (q === "select created_at, collection_original_deadline, collection_deadline, id, org_id, status, submission_deadline, requirement_id from rfqs where id = $1 and org_id = $2") {
+    if (q === "select created_at, collection_original_deadline, collection_deadline, id, org_id, status, submission_deadline, requirement_id, submission_closes_at from rfqs where id = $1 and org_id = $2") {
       return state.rfqs.filter((r) => r.id === params[0] && r.org_id === params[1]);
     }
     if (q === "select * from rfqs where id = $1 and org_id = $2") return state.rfqs.filter(r=>r.id===params[0] && r.org_id===params[1]);
@@ -1326,7 +1326,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       }
       return [{ last_value: row.last_value }];
     }
-    if (q.startsWith("with locked_rfq as ( select r.id, r.requirement_id, r.status, r.submission_deadline, r.collection_deadline, r.created_at from rfqs")) {
+    if (q.startsWith("with locked_rfq as ( select r.id, r.requirement_id, r.status, r.submission_deadline, r.collection_deadline, r.created_at, r.submission_closes_at from rfqs")) {
       const useCounters = q.includes("insert into document_counters");
       if (useCounters && !state.documentCountersPresent) {
         throw new Error('relation "document_counters" does not exist');
@@ -1350,7 +1350,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       const invRow = invCandidates[0] || null;
       const todayUtc = new Date().toISOString().slice(0, 10);
       const rfqOpen = ["open", "issued", "active", "submitted"].includes(String(rfqRow.status).toLowerCase());
-      const deadlineOk = !rfqRow.submission_deadline || String(rfqRow.submission_deadline).slice(0, 10) >= todayUtc;
+      const deadlineOk = rfqRow.submission_closes_at ? Date.parse(rfqRow.submission_closes_at) > Date.now() : (!rfqRow.submission_deadline || String(rfqRow.submission_deadline).slice(0, 10) >= todayUtc);
       const reqOk = !reqRow || ["submitted", "rfq_created", "quoted"].includes(String(reqRow.status).toLowerCase());
       const invActiveOk =
         invRow &&
@@ -1362,6 +1362,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         return [{
           rfq_status: rfqRow.status,
           rfq_deadline: rfqRow.submission_deadline,
+          rfq_closes_at: rfqRow.submission_closes_at, rfq_created_at: rfqRow.created_at,
           req_status: reqRow?.status || null,
           inv_status: invRow?.status || null,
           inv_revoked_at: invRow?.revoked_at || null,
@@ -1476,6 +1477,7 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
       return [{
         rfq_status: rfqRow.status,
         rfq_deadline: rfqRow.submission_deadline,
+          rfq_closes_at: rfqRow.submission_closes_at, rfq_created_at: rfqRow.created_at,
         req_status: reqRow?.status || null,
         inv_status: updatedInv?.status || null,
         inv_revoked_at: updatedInv?.revoked_at || null,
@@ -4374,7 +4376,7 @@ describe("Next.js signing secrets & security regression suite", () => {
     // Vendor acknowledges & sets schedule
     const ack = await callRoute("POST", `/api/v1/procurement/purchase-orders/${poId}/acknowledge`, {
       token: vaTok,
-      body: { expected_delivery_date: "2026-12-22", delivery_schedule_notes: "Lot 1 tomorrow" },
+      body: { expected_delivery_date: "2027-12-22", delivery_schedule_notes: "Lot 1 tomorrow" },
     });
     assert.equal(ack.status, 200);
     assert.equal(ack.body.po_status, "acknowledged");
@@ -4987,8 +4989,8 @@ describe("Next.js signing secrets & security regression suite", () => {
   it("Admin RFQ monitor shows unawarded overdue records, searches and paginates read-only", async () => {
     activeMockDb = createMockDb({ lifecycleColumnsPresent: true });
     const state = activeMockDb.state;
-    state.rfqs[0].collection_deadline = "2000-01-01T00:00:00Z";
-    state.rfqs[1].collection_deadline = "2099-01-01T00:00:00Z";
+    state.rfqs[0].submission_closes_at = "2000-01-01T00:00:00Z";
+    state.rfqs[1].submission_closes_at = "2099-01-01T00:00:00Z";
     const tok = serverAuth.signToken({ sub: "usr_admin" });
     const open = await callRoute("GET", "/api/v1/admin/rfqs?status=active&limit=1&offset=1", { token: tok });
     assert.equal(open.status, 200, JSON.stringify(open.body));

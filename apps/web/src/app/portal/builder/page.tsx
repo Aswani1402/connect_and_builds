@@ -1,5 +1,7 @@
 "use client";
 
+import RfqSubmissionTimingControl, { submissionTimingPayload, submissionTimingLabel, validateSubmissionTiming, type RfqSubmissionTiming } from "@/components/procurement/RfqSubmissionTimingControl";
+
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import RfqCollectionWindow from "@/components/procurement/RfqCollectionWindow";
@@ -156,7 +158,8 @@ export default function BuilderPortalPage() {
   const [rfqStep, setRfqStep] = useState<number>(1); // 1: Select Items, 2: Details & Vendors, 3: Review & Submit
   const [selectedLineItemIds, setSelectedLineItemIds] = useState<string[]>([]);
   const [rfqTitle, setRfqTitle] = useState<string>("");
-  const [rfqDeadline, setRfqDeadline] = useState<string>("");
+  const [rfqSubmissionMode, setRfqSubmissionMode] = useState<RfqSubmissionTiming>("24");
+  const [rfqCustomClosing, setRfqCustomClosing] = useState("");
   const [rfqDeliveryAddress, setRfqDeliveryAddress] = useState<string>("");
   const [rfqInstructions, setRfqInstructions] = useState<string>("");
   const [matchedVendors, setMatchedVendors] = useState<any[]>([]);
@@ -447,9 +450,8 @@ export default function BuilderPortalPage() {
     setRfqError(null);
     setRfqTitle(`RFQ for ${req.title || "Materials"}`);
     setRfqDeliveryAddress(req.delivery_address || "");
-    const today = new Date();
-    today.setDate(today.getDate() + 7);
-    setRfqDeadline(today.toISOString().split("T")[0]);
+    setRfqSubmissionMode("24");
+    setRfqCustomClosing("");
     setRfqInstructions("Please provide all-inclusive pricing (material + standard GST + delivery to site). Specify valid period.");
 
     // Default select line items that are NOT in an active RFQ
@@ -497,11 +499,12 @@ export default function BuilderPortalPage() {
     setRfqError(null);
     setIsSubmittingRfq(true);
     try {
+      validateSubmissionTiming(rfqSubmissionMode, rfqCustomClosing, rfqRequirement.delivery_date);
       const payload = {
         requirement_id: rfqRequirement.id,
         line_item_ids: selectedLineItemIds,
         title: rfqTitle.trim() || undefined,
-        submission_deadline: rfqDeadline || undefined,
+        ...submissionTimingPayload(rfqSubmissionMode, rfqCustomClosing),
         delivery_address: rfqDeliveryAddress.trim() || undefined,
         instructions: rfqInstructions.trim() || undefined,
         vendor_ids: selectedVendorIds,
@@ -2460,17 +2463,9 @@ export default function BuilderPortalPage() {
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-black uppercase tracking-wider mb-1">
-                      Quotation Submission Deadline <span className="text-[#B94D24]">*</span>
-                    </label>
-                    <input
-                      type="date"
-                      value={rfqDeadline}
-                      onChange={(e) => setRfqDeadline(e.target.value)}
-                      className="w-full bg-white border-3 border-[#2C2624] p-2 font-bold text-xs text-[#2C2624] focus:outline-none focus:border-[#B94D24]"
-                    />
-                  </div>
+                  <RfqSubmissionTimingControl id="builder-rfq-window" mode={rfqSubmissionMode}
+                    onMode={setRfqSubmissionMode} customIst={rfqCustomClosing} onCustomIst={setRfqCustomClosing}
+                    deliveryDate={rfqRequirement?.delivery_date} />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2635,7 +2630,7 @@ export default function BuilderPortalPage() {
                     </div>
                     <div>
                       <span className="font-bold text-[#2C2624]/60 block uppercase">Submission Deadline:</span>
-                      <span className="font-black font-mono uppercase">{rfqDeadline || "Open"}</span>
+                      <span className="font-black font-mono uppercase">{submissionTimingLabel(rfqSubmissionMode, rfqCustomClosing)}</span>
                     </div>
                     <div>
                       <span className="font-bold text-[#2C2624]/60 block uppercase">Delivery Location:</span>
