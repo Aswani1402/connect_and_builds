@@ -97,8 +97,8 @@ def downgrade():
         ]:
             op.execute(f"DROP FUNCTION {function}(jsonb)")
             op.execute(f"ALTER FUNCTION {old}(jsonb) RENAME TO {function}")
-        op.execute("DROP TRIGGER rfq_invitation_default_cutoff ON rfq_vendor_invitations")
-        op.execute("DROP FUNCTION cb_extend_new_default_invitation()")
+        op.execute("DROP TRIGGER IF EXISTS rfq_invitation_default_cutoff ON rfq_vendor_invitations")
+        op.execute("DROP FUNCTION IF EXISTS cb_extend_new_default_invitation()")
         op.execute("DROP TRIGGER rfq_submission_on_issue ON rfqs")
         op.execute("DROP FUNCTION cb_start_rfq_submission()")
     op.drop_column("rfqs", "submission_closes_at")
