@@ -58,6 +58,7 @@ def test_pg_inbound_wrappers_persist_exact_cutoff_and_preserve_replay():
     from urllib.parse import urlparse
     parsed = urlparse(url)
     assert parsed.hostname in ("127.0.0.1", "localhost", "::1") and "test" in parsed.path
+    url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
     engine = create_engine(url)
     try:
         with Session(engine) as db:
