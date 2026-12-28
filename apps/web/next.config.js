@@ -5,6 +5,13 @@ const path = require("path");
 const nextConfig = {
   reactStrictMode: true,
   outputFileTracingRoot: path.join(__dirname),
+  async headers() {
+    return [{ source: "/q/:path*", headers: [
+      { key: "Referrer-Policy", value: "no-referrer" },
+      { key: "X-Robots-Tag", value: "noindex, nofollow" },
+      { key: "Cache-Control", value: "private, no-store, max-age=0" },
+    ] }];
+  },
 };
 
 function listConcreteV1Routes(dir = path.join(__dirname, "src", "app", "api", "v1"), segments = []) {

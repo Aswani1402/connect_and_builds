@@ -108,6 +108,8 @@ class RFQ(Base, TimestampMixin):
     collection_deadline = Column(DateTime(timezone=True), nullable=True)
     collection_original_deadline = Column(DateTime(timezone=True), nullable=True)
     collection_extended_count = Column(Integer, default=0, server_default="0", nullable=False)
+    # The share capability itself is never persisted; this indexed digest resolves it.
+    share_code_hash = Column(String(64), nullable=True, unique=True, index=True)
 
     requirement = relationship("Requirement", back_populates="rfqs")
     line_items = relationship("RFQLineItem", back_populates="rfq", cascade="all, delete-orphan",

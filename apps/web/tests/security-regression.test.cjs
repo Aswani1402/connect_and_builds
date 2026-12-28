@@ -700,6 +700,18 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q === "select created_at, collection_original_deadline, collection_deadline, id, org_id, status, submission_deadline, requirement_id, submission_closes_at from rfqs where id = $1 and org_id = $2") {
       return state.rfqs.filter((r) => r.id === params[0] && r.org_id === params[1]);
     }
+    if (q.startsWith("update rfqs set share_code_hash=$3 where id=$1 and org_id=$2")) {
+      const row = state.rfqs.find(r=>r.id===params[0] && r.org_id===params[1] &&
+        ["open","issued","active","submitted"].includes(r.status));
+      if (!row) return [];
+      if (state.rfqs.some(r=>r.id!==row.id && r.share_code_hash===params[2])) throw new Error("unique digest");
+      row.share_code_hash = params[2];
+      return [{id:row.id}];
+    }
+    if (q === "select * from rfqs where share_code_hash=$1") return state.rfqs.filter(r=>r.share_code_hash===params[0]);
+    if (q === "select * from rfqs where id=$1 and org_id=$2") return state.rfqs.filter(r=>r.id===params[0] && r.org_id===params[1]);
+    if (q === "select * from rfqs where id=$1") return state.rfqs.filter(r=>r.id===params[0]);
+    if (q === "select * from requirements where id=$1 and org_id=$2") return state.requirements.filter(r=>r.id===params[0] && r.org_id===params[1]);
     if (q === "select * from rfqs where id = $1 and org_id = $2") return state.rfqs.filter(r=>r.id===params[0] && r.org_id===params[1]);
     if (q === "select * from requirements where id = $1 and org_id = $2 and (integration_id is not null or external_id is not null)") return state.requirements.filter(r=>r.id===params[0] && r.org_id===params[1] && (r.integration_id || r.external_id));
     if (q.startsWith("select q.id, q.quote_number, q.revision_number, q.previous_quote_id, q.status, q.total_paise,")) return state.quotes.filter(r=>r.rfq_id===params[0]).map(r=>({...r,vendor_name:state.vendors.find(v=>v.id===r.vendor_id)?.name}));
@@ -2626,6 +2638,7 @@ Module._load = function (request, parent, isMain) {
 
 const serverAuth = require(path.join(TMP_COMPILED_DIR, "lib", "server-auth.js"));
 const integrationsLib = require(path.join(TMP_COMPILED_DIR, "lib", "integrations.js"));
+const shortLinkLib = require(path.join(TMP_COMPILED_DIR, "lib", "rfq-short-link.js"));
 const siteUrlLib = require(path.join(TMP_COMPILED_DIR, "lib", "site-url.js"));
 const routeMod = require(path.join(TMP_COMPILED_DIR, "app", "api", "v1", "[...path]", "route.js"));
 
@@ -3152,9 +3165,27 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
       const first = await create(body, "mapped-items");
       assert.equal(first.status, 200, JSON.stringify(first.body));
       const share = new URL(first.body.rfq_share_url);
-      assert.ok(share.searchParams.get("s"));
+      assert.match(share.pathname, /^\/q\/[A-Za-z0-9_-]{21}[AQgw]$/);
+      assert.equal(share.search, "");
       assert.equal(events.find(x=>x.event==="rfq.created").rfq_share_url, first.body.rfq_share_url);
-      assert.ok(serverAuth.verifyRfqShareToken(share.searchParams.get("s"),first.body.rfq_id,activeMockDb.state.rfqs.find(x=>x.id===first.body.rfq_id).org_id));
+      const shortCode = share.pathname.slice(3);
+      const shareRfq = activeMockDb.state.rfqs.find(x=>x.id===first.body.rfq_id);
+      assert.ok(shortLinkLib.matchesRfqShareCode(shortCode, shareRfq));
+      assert.equal(shareRfq.share_code_hash, sha256Hex(shortCode));
+      assert.notEqual(shareRfq.share_code_hash, shortCode);
+      assert.equal((await shortLinkLib.lookupRfqShortShare(shortCode)).id, first.body.rfq_id);
+      assert.equal((await create(body,"mapped-items")).body.rfq_share_url, first.body.rfq_share_url);
+      assert.equal((await callRoute("GET",`/api/v1/integrations/rfqs/${first.body.rfq_id}`,{apiKey})).body.rfq_share_url, first.body.rfq_share_url);
+      assert.equal(await shortLinkLib.lookupRfqShortShare("malformed"), null);
+      assert.equal(await shortLinkLib.lookupRfqShortShare(crypto.randomBytes(16).toString("base64url")), null);
+      const originalKey = process.env.RFQ_INVITE_SECRET;
+      try {
+        process.env.RFQ_INVITE_SECRET = "isolated-test-rotated-signing-key-32-chars";
+        assert.equal(await shortLinkLib.lookupRfqShortShare(shortCode), null, "Key rotation invalidates stored digest");
+      } finally { process.env.RFQ_INVITE_SECRET = originalKey; }
+      const oldToken = serverAuth.signRfqShareToken(shareRfq.id, shareRfq.org_id);
+      assert.ok(serverAuth.verifyRfqShareToken(oldToken, shareRfq.id, shareRfq.org_id), "Legacy signed links remain valid");
+
       const ids = rows => Object.fromEntries(rows.map(x => [x.external_item_id, x]));
       assert.deepEqual(Object.keys(ids(first.body.items)), ["AMAL-01","AMAL-02"]);
       const original = ids(first.body.items);
@@ -3209,7 +3240,7 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
       assert.ok(activity.body.deliveries.some(d=>d.event_type==="quote.received" && d.status==="delivered"));
       assert.equal((await callRoute("GET","/api/v1/integrations/activity/"+revised.body.rfq_id,{apiKey})).status,401);
       assert.equal((await callRoute("GET","/api/v1/integrations/activity/no-such-rfq",{token})).status,404);
-      assert.equal(integrationsLib.integrationShareLink({id:"x",org_id:"org",status:"cancelled"}),null);
+      assert.equal(await integrationsLib.integrationShareLink({id:"x",org_id:"org",status:"cancelled"}),null);
 
     } finally { integrationsLib.setWebhookPostTransport(null); }
   });

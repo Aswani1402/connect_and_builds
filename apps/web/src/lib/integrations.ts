@@ -13,7 +13,8 @@ import {
   todayCode,
   yearPrefix,
 } from "@/lib/neon";
-import { signVendorInviteToken, signRfqShareToken, type SessionUser } from "@/lib/server-auth";
+import { signVendorInviteToken, type SessionUser } from "@/lib/server-auth";
+import { ensureRfqShortSharePath } from "@/lib/rfq-short-link";
 import { getApiBaseUrlDisplay, getPublicBaseUrl } from "@/lib/site-url";
 import { awardQuoteCore, PurchaseAwardError } from "@/lib/purchase-award";
 import { buildPurchaseOrderPdf } from "@/lib/po-pdf";
@@ -984,7 +985,7 @@ function buildBoundQuoteLinks(rfqId: string, invs: any[]) {
 }
 
 // A reusable guest link is distinct from a private, vendor-bound invitation.
-export function integrationShareLink(rfq: any, requirement?: any): string | null {
+export async function integrationShareLink(rfq: any, requirement?: any): Promise<string | null> {
   if (!rfq?.id || !rfq?.org_id || !["open", "issued", "active", "submitted"].includes(String(rfq.status || "").toLowerCase())) return null;
   const state = String(requirement?.status || "").toLowerCase();
   if (state && !["submitted", "rfq_created", "quoted"].includes(state)) return null;
@@ -992,7 +993,8 @@ export function integrationShareLink(rfq: any, requirement?: any): string | null
   if (!cutoff || Date.parse(cutoff) <= Date.now()) return null;
   const base = publicBaseUrl();
   if (!base) return null;
-  return base + "/quote/" + encodeURIComponent(rfq.id) + "?s=" + encodeURIComponent(signRfqShareToken(rfq.id, rfq.org_id));
+  const sharePath = await ensureRfqShortSharePath(rfq);
+  return sharePath ? base + sharePath : null;
 }
 
 export async function emitIntegrationEvent(opts: {
@@ -1067,7 +1069,7 @@ export async function emitIntegrationEvent(opts: {
           body.revision = num(opts.rfq.revision) || 1;
           body.quote_links = buildBoundQuoteLinks(opts.rfq.id, invs);
           // Inbound RFQs can also be shared with suppliers outside the directory.
-          if (opts.reqRow?.integration_id || opts.reqRow?.external_id) body.rfq_share_url = integrationShareLink(opts.rfq, opts.reqRow);
+          if (opts.reqRow?.integration_id || opts.reqRow?.external_id) body.rfq_share_url = await integrationShareLink(opts.rfq, opts.reqRow);
           body.items = await inboundLines(opts.rfq.id);
         } else if (opts.eventType === "quote.received" && opts.rfq && opts.quote) {
           const v = await sqlOne<any>(`select name, contact_person from vendors where id = $1`, [opts.quote.vendor_id]);
@@ -1748,7 +1750,7 @@ export async function getIntegrationActivity(user: SessionUser, rfqId: string) {
     requirement_id: requirement.id, requirement_code:requirement.requirement_code, builder_reference:requirement.external_id,
     title:requirement.title, received_at:iso(requirement.created_at), delivery_location:requirement.delivery_address,
     rfq_id:rfq.id, rfq_number:rfq.rfq_number, revision:num(rfq.revision)||1,status:rfq.status,
-    rfq_share_url:integrationShareLink(rfq,requirement), items,
+    rfq_share_url:await integrationShareLink(rfq,requirement), items,
     quotes:quotes.map(q=>({id:q.id,quote_number:q.quote_number,revision_number:num(q.revision_number)||1,
       previous_quote_id:q.previous_quote_id ?? null,status:q.status,total_paise:num(q.total_paise),
       vendor_name:q.vendor_name || "Supplier",created_at:iso(q.created_at)})),
@@ -2298,7 +2300,7 @@ async function replayRequirement(orgId: string, stored: any) {
   return j({
     detail: "Duplicate idempotency key; returning existing requirement.", duplicate: true, ...stored,
     ...fields, collection_deadline: fields.collection_original_deadline ?? fields.collection_deadline,
-    rfq_share_url: rfq ? integrationShareLink(rfq) : null,
+    rfq_share_url: rfq ? await integrationShareLink(rfq) : null,
     items: rfq ? await inboundLines(stored.rfq_id) : [],
   }, 200);
 }
@@ -2656,7 +2658,7 @@ export async function handleInboundRequirement(req: NextRequest, body: any) {
   const newReq = created.requirement;
   const newRfq = created.rfq;
   const respPayload = created.response;
-  const shareUrl = integrationShareLink(newRfq, newReq);
+  const shareUrl = await integrationShareLink(newRfq, newReq);
 
   await emitIntegrationEventBestEffort({
     orgId,
@@ -2793,7 +2795,7 @@ export async function handleReviseRfq(req: NextRequest, rfqRef: string, body: an
 
   const newRfq = revised.rfq;
   const newReq = revised.requirement || reqRow;
-  const shareUrl = integrationShareLink(newRfq, newReq);
+  const shareUrl = await integrationShareLink(newRfq, newReq);
 
   await emitIntegrationEventBestEffort({
     orgId,
@@ -2903,7 +2905,7 @@ export async function handleIntegrationGetRfq(req: NextRequest, rfqRef: string) 
       `select id as po_id, po_number, status, quote_id from purchase_orders where org_id = $1 and rfq_id = $2 order by created_at`,
       [orgId, rfq.id]),
     quote_links: buildBoundQuoteLinks(rfq.id, invs),
-    rfq_share_url: integrationShareLink(rfq),
+    rfq_share_url: await integrationShareLink(rfq),
   });
 }
 

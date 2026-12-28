@@ -1,4 +1,5 @@
 import { collectionFields, rfqSubmissionClosesAt, resolveRfqSubmissionClosesAt } from "../../../../lib/rfq-collection";
+import { ensureRfqShortSharePath, isRfqShareCode, matchesRfqShareCode } from "@/lib/rfq-short-link";
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import {
@@ -16,7 +17,7 @@ import {
   todayCode,
   yearPrefix,
 } from "@/lib/neon";
-import { getAuthUser, isBuilder, isVendor, SigningConfigError, signVendorInviteToken, verifyVendorInviteToken, signRfqShareToken, verifyRfqShareToken, type SessionUser, isPlatformAdmin, roleMatchesOrgType } from "@/lib/server-auth";
+import { getAuthUser, isBuilder, isVendor, SigningConfigError, signVendorInviteToken, verifyVendorInviteToken, verifyRfqShareToken, type SessionUser, isPlatformAdmin, roleMatchesOrgType } from "@/lib/server-auth";
 import { buildPurchaseOrderPdf } from "@/lib/po-pdf";
 import {
   allocateSequential,
@@ -4700,9 +4701,10 @@ async function createRfqShareLink(user: SessionUser, rfqId: string) {
   if (!requirement) fail(404,"RFQ not found");
   const reason = getRfqSubmissionRejectionReason(rfq,requirement);
   if (reason) fail(400,reason);
-  const token = signRfqShareToken(rfq.id,user.org_id);
+  const sharePath = await ensureRfqShortSharePath(rfq);
+  if (!sharePath) fail(409,"This RFQ is no longer open for sharing.");
   await audit("RFQ_SHARE_LINK_CREATED","rfq",rfq.id,{orgId:user.org_id,userId:user.id});
-  return json({share_path:`/quote/${encodeURIComponent(rfq.id)}?s=${encodeURIComponent(token)}`});
+  return json({share_path:sharePath});
 }
 
 // Each browser creates its own private guest invitation using a random secret.
@@ -4712,7 +4714,12 @@ async function claimRfqShareLink(rfqId: string, body: any) {
   if (!/^[a-f0-9]{64}$/.test(key)) fail(400,"Invalid private quotation session.");
   const rfq = await sqlOne<any>("select * from rfqs where id=$1", [rfqId]);
   if (!rfq) fail(404,"RFQ not found");
-  const share = verifyRfqShareToken(String(body?.share_token || ""),rfq.id,rfq.org_id);
+  const suppliedShareCode = String(body?.share_token || "");
+  const compactExpiry = Date.parse(rfqSubmissionClosesAt(rfq) || "");
+  const share = isRfqShareCode(suppliedShareCode)
+    ? matchesRfqShareCode(suppliedShareCode, rfq) && Number.isFinite(compactExpiry) && compactExpiry > Date.now()
+      ? {exp: Math.ceil(compactExpiry / 1000)} : null
+    : verifyRfqShareToken(String(body?.share_token || ""),rfq.id,rfq.org_id);
   if (!share) fail(403,"This shared RFQ link is invalid or expired.");
   const requirement = await sqlOne<any>("select * from requirements where id=$1 and org_id=$2",[rfq.requirement_id,rfq.org_id]);
   if (!requirement) fail(404,"RFQ not found");

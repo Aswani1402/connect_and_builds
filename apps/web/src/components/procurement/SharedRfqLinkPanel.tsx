@@ -18,7 +18,7 @@ export default function SharedRfqLinkPanel({rfqId,token}:{rfqId:string;token:str
         const r:any = await fetchApi(`/procurement/rfqs/${encodeURIComponent(rfqId)}/share-link`,{
           method:"POST",headers:{Authorization:`Bearer ${token || localStorage.getItem("nb_token") || ""}`}
         });
-        if (!String(r.share_path || "").startsWith("/quote/")) throw new Error("Share link unavailable.");
+        if (!/^\/q\/[A-Za-z0-9_-]{21}[AQgw]$/.test(String(r.share_path || "")) && !String(r.share_path || "").startsWith("/quote/")) throw new Error("Share link unavailable.");
         link = window.location.origin + r.share_path;
         setUrl(link);
       }

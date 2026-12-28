@@ -14,6 +14,7 @@ Covers, against the disposable alembic-migrated SQLite DB from conftest:
 Outbound webhook HTTP is stubbed so these tests never make a real network call.
 """
 import hashlib
+import re
 import uuid
 from urllib.parse import parse_qs, urlparse
 
@@ -311,6 +312,9 @@ def test_stage2_05_valid_inbound_creates_rfq_with_link_and_persists():
     assert d["external_request_id"] == builder_ref
     assert d["nanjil_rfq_id"]
     assert d["public_link"], d
+    short_path = urlparse(d["rfq_share_url"]).path
+    assert re.fullmatch(r"/q/[A-Za-z0-9_-]{21}[AQgw]", short_path)
+    assert urlparse(d["rfq_share_url"]).query == ""
     assert rfq_id in d["public_link"]
     assert len(d["quote_links"]) == 1
     ql = d["quote_links"][0]
@@ -330,6 +334,8 @@ def test_stage2_05_valid_inbound_creates_rfq_with_link_and_persists():
         rfq = db.query(RFQ).filter_by(id=rfq_id).first()
         assert rfq is not None and rfq.org_id and rfq.status == "open"
         assert rfq.rfq_number == d["nanjil_rfq_id"]
+        assert rfq.share_code_hash == hashlib.sha256(short_path[3:].encode("ascii")).hexdigest()
+        assert rfq.share_code_hash != short_path[3:]
 
         req = db.query(Requirement).filter_by(id=req_id).first()
         assert req is not None and req.external_id == builder_ref

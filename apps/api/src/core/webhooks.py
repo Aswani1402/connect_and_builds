@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from apps.api.src.core.security import create_vendor_invite_token, get_jwt_signing_secret
+from apps.api.src.core.rfq_short_link import registered_rfq_share_url
 from apps.api.src.core.ssrf import OutboundUrlError, post_webhook_safely, validate_outbound_webhook_url
 from packages.db.models import (
     ExternalVendorReference,
@@ -464,6 +465,7 @@ def _build_rfq_created_payload(db: Session, rfq: RFQ, req_obj: Optional[Requirem
         "nanjil_rfq_id": rfq.rfq_number,
         "rfq_id": rfq.id,
         "revision": getattr(rfq, "revision", 1) or 1,
+        "rfq_share_url": registered_rfq_share_url(rfq, req_obj, base_url),
         "quote_links": quote_links,
         "items": [{"requirement_line_item_id": ri.requirement_line_item.id, "rfq_line_item_id": ri.id, "external_item_id": getattr(ri.requirement_line_item, "external_item_id", None), "material": ri.requirement_line_item.material_name, "quantity": int(ri.requirement_line_item.quantity), "unit": ri.requirement_line_item.unit} for ri in rfq.line_items if ri.requirement_line_item],
     }

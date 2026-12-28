@@ -500,6 +500,14 @@ function runReviseRfqMock(p) {
 
 async function mockSql(rawQuery, params = []) {
   const q = rawQuery.replace(/\s+/g, " ").trim().toLowerCase();
+  if (q.startsWith("update rfqs set share_code_hash=$3 where id=$1 and org_id=$2")) {
+    const row = mockState.rfqs.find(r=>r.id===params[0] && r.org_id===params[1] &&
+      ["open","issued","active","submitted"].includes(r.status));
+    if (!row) return [];
+    if (mockState.rfqs.some(r=>r.id!==row.id && r.share_code_hash===params[2])) throw new Error("unique digest");
+    row.share_code_hash = params[2];
+    return [{id:row.id}];
+  }
   if (q === "select nanjil_inbound_create_requirement($1::jsonb) as result") {
     return [{ result: runInboundCreateMock(JSON.parse(params[0])) }];
   }

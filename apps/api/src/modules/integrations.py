@@ -17,10 +17,12 @@ from sqlalchemy.orm import Session
 
 from apps.api.src.core.rfq_collection import collection_fields, issue_collection, rfq_submission_closes_at
 from apps.api.src.core.security import log_audit_event, require_roles
+from apps.api.src.core.rfq_short_link import register_rfq_share_code, registered_rfq_share_url
 from apps.api.src.core.ssrf import OutboundUrlError, validate_outbound_webhook_url
 from apps.api.src.core.webhooks import (
     _attempt_delivery,
     _build_rfq_created_payload,
+    _public_base_url,
     build_rfq_comparison_data,
     dispatch_due_comparison_jobs,
     emit_integration_event_best_effort,
@@ -1306,6 +1308,8 @@ def ingest_integration_requirement(
 
     db.flush()
 
+    register_rfq_share_code(new_rfq, new_req)
+
     # Reuse the canonical rfq.created payload builder so the synchronous response carries
     # the same signed public quote links as the outbound webhook event. Link generation is
     # derived/read-only: never let it roll back the committed RFQ (the webhook retries after).
@@ -1335,6 +1339,7 @@ def ingest_integration_requirement(
         "invited_vendors_count": len(invited_v_ids),
         "builder_reference": builder_ref,
         "external_request_id": builder_ref,
+        "rfq_share_url": registered_rfq_share_url(new_rfq, new_req, _public_base_url()),
         "public_link": public_link,
         "quote_links": quote_links,
         "warnings": warnings,
@@ -1501,6 +1506,7 @@ def revise_integration_rfq(
         if old_inv.status != "declined":
             db.add(RFQVendorInvitation(rfq_id=new_rfq.id, vendor_id=old_inv.vendor_id, status="invited"))
 
+    register_rfq_share_code(new_rfq, req_obj)
     db.commit()
     emit_integration_event_best_effort(
         db,
@@ -1513,6 +1519,7 @@ def revise_integration_rfq(
     )
     schedule_comparison_window_if_configured(db, org_id=org_id, rfq=new_rfq)
     return {
+        "rfq_share_url": registered_rfq_share_url(new_rfq, req_obj, _public_base_url()),
         "status": "revised",
         "previous_rfq_id": old_rfq.id,
         "rfq_id": new_rfq.id,
@@ -2389,9 +2396,11 @@ def get_integration_rfq(
     )
     if not rfq:
         raise HTTPException(status_code=404, detail="RFQ not found")
+    req_obj = db.query(Requirement).filter(Requirement.id == rfq.requirement_id, Requirement.org_id == org_id).first()
     items = _integration_rfq_items(rfq)
     invs = db.query(RFQVendorInvitation).filter(RFQVendorInvitation.rfq_id == rfq.id).all()
     return {
+        "rfq_share_url": registered_rfq_share_url(rfq, req_obj, _public_base_url()),
         "id": rfq.id,
         "nanjil_rfq_id": rfq.rfq_number,
         "revision": getattr(rfq, "revision", 1),

@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useContext, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
+import { ShortRfqQuoteContext } from "@/components/procurement/ShortRfqQuoteContext";
 
 interface LineQuoteInput {
   rfq_line_item_id: string;
@@ -37,7 +38,8 @@ function gst(base: number, bps: number) {
 
 export default function PublicVendorQuoteFormPage() {
   const params = useParams();
-  const formId = params.id as string;
+  const compactShare = useContext(ShortRfqQuoteContext);
+  const formId = compactShare?.rfqId || (params.id as string);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -102,7 +104,7 @@ export default function PublicVendorQuoteFormPage() {
       try {
         const searchParams =
           typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-        const shared = searchParams?.get("s") || "";
+        const shared = compactShare?.code || searchParams?.get("s") || "";
         setShareToken(shared);
         let t = shared ? shareInvite : (searchParams?.get("t") || "");
         if (shared && !t) {
@@ -209,7 +211,7 @@ export default function PublicVendorQuoteFormPage() {
     }
     loadForm();
     return () => { cancelled = true; };
-  }, [formId, shareInvite]);
+  }, [formId, shareInvite, compactShare?.code]);
 
   const subtotalPaise = lineItems.reduce(
     (sum, it) => sum + paise(it.unit_price_inr) * it.quantity,
