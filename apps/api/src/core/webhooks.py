@@ -438,6 +438,7 @@ def build_rfq_comparison_data(db: Session, rfq: RFQ, submitted_through: Optional
 
 
 def _build_rfq_created_payload(db: Session, rfq: RFQ, req_obj: Optional[Requirement]) -> dict:
+    from apps.api.src.core.rfq_collection import collection_fields
     invs = db.query(RFQVendorInvitation).filter(RFQVendorInvitation.rfq_id == rfq.id).all()
     ext_map = {
         r.shadow_vendor_id: r
@@ -466,6 +467,7 @@ def _build_rfq_created_payload(db: Session, rfq: RFQ, req_obj: Optional[Requirem
         "nanjil_rfq_id": rfq.rfq_number,
         "rfq_id": rfq.id,
         "revision": getattr(rfq, "revision", 1) or 1,
+        **collection_fields(rfq),
         "rfq_share_url": registered_rfq_share_url(rfq, req_obj, base_url),
         "quote_links": quote_links,
         "items": [{"requirement_line_item_id": ri.requirement_line_item.id, "rfq_line_item_id": ri.id, "external_item_id": getattr(ri.requirement_line_item, "external_item_id", None), "material": ri.requirement_line_item.material_name, "quantity": int(ri.requirement_line_item.quantity), "unit": ri.requirement_line_item.unit} for ri in rfq.line_items if ri.requirement_line_item],

@@ -3168,6 +3168,7 @@ describe("Builder integration exchange (domain config, keys, inbound RFQs, webho
       assert.match(share.pathname, /^\/q\/[A-Za-z0-9_-]{21}[AQgw]$/);
       assert.equal(share.search, "");
       assert.equal(events.find(x=>x.event==="rfq.created").rfq_share_url, first.body.rfq_share_url);
+      assert.equal(events.find(x=>x.event==="rfq.created").submission_closes_at, first.body.submission_closes_at);
       const shortCode = share.pathname.slice(3);
       const shareRfq = activeMockDb.state.rfqs.find(x=>x.id===first.body.rfq_id);
       assert.ok(shortLinkLib.matchesRfqShareCode(shortCode, shareRfq));

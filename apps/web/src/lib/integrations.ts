@@ -1067,6 +1067,7 @@ export async function emitIntegrationEvent(opts: {
           body.nanjil_rfq_id = opts.rfq.rfq_number;
           body.rfq_id = opts.rfq.id;
           body.revision = num(opts.rfq.revision) || 1;
+          Object.assign(body, collectionFields(opts.rfq));
           body.quote_links = buildBoundQuoteLinks(opts.rfq.id, invs);
           // Inbound RFQs can also be shared with suppliers outside the directory.
           if (opts.reqRow?.integration_id || opts.reqRow?.external_id) body.rfq_share_url = await integrationShareLink(opts.rfq, opts.reqRow);
