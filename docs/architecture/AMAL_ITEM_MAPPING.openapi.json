@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Connect and Build – AMAL item-reference integration",
-    "version": "1.3",
+    "version": "1.4",
     "description": "Focused partner contract for item mapping and quotations. Additional response fields may be present. Synthetic examples. Unmapped legacy external_item_id values are null. All IDs are organisation scoped. All money is integer INR paise."
   },
   "servers": [
@@ -1112,6 +1112,24 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 1440
+          },
+          "submission_hours": {
+            "type": "integer",
+            "enum": [
+              24,
+              48
+            ],
+            "description": "Optional submission duration after RFQ creation. Default 24 hours. Mutually exclusive with submission_closes_at and legacy submission_deadline; delivery date must allow the specified duration."
+          },
+          "submission_closes_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Optional explicit future closing timestamp with timezone, limited by required delivery date. Do not send with submission_hours or legacy submission_deadline."
+          },
+          "submission_deadline": {
+            "type": "string",
+            "format": "date",
+            "description": "Legacy date-only submission deadline, inclusive; prefer submission_closes_at."
           }
         },
         "required": [
@@ -1149,12 +1167,27 @@
             "type": "string"
           },
           "submission_deadline": {
-            "type": "string"
+            "type": "string",
+            "format": "date",
+            "description": "Legacy date-only submission deadline, inclusive; prefer submission_closes_at."
           },
           "comparison_window_minutes": {
             "type": "integer",
             "minimum": 0,
             "maximum": 1440
+          },
+          "submission_hours": {
+            "type": "integer",
+            "enum": [
+              24,
+              48
+            ],
+            "description": "Optional submission duration after RFQ creation. Default 24 hours. Mutually exclusive with submission_closes_at and legacy submission_deadline; delivery date must allow the specified duration."
+          },
+          "submission_closes_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Optional explicit future closing timestamp with timezone, limited by required delivery date. Do not send with submission_hours or legacy submission_deadline."
           }
         },
         "required": [],
@@ -1310,7 +1343,15 @@
               "string",
               "null"
             ],
-            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
+            "description": "Reusable secure short URL /q/<code>, available while the RFQ accepts submissions. Null when closed or unavailable. Existing long signed links remain supported subject to their validity. Not a public directory URL; keep confidential."
+          },
+          "submission_closes_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Actual closing timestamp for vendor submissions, independent of the comparison checkpoint. Terminal RFQ states can close submission earlier."
           }
         },
         "required": [
@@ -1350,7 +1391,15 @@
               "string",
               "null"
             ],
-            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
+            "description": "Reusable secure short URL /q/<code>, available while the RFQ accepts submissions. Null when closed or unavailable. Existing long signed links remain supported subject to their validity. Not a public directory URL; keep confidential."
+          },
+          "submission_closes_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Actual closing timestamp for vendor submissions, independent of the comparison checkpoint. Terminal RFQ states can close submission earlier."
           }
         },
         "required": [
@@ -1412,7 +1461,15 @@
               "string",
               "null"
             ],
-            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
+            "description": "Reusable secure short URL /q/<code>, available while the RFQ accepts submissions. Null when closed or unavailable. Existing long signed links remain supported subject to their validity. Not a public directory URL; keep confidential."
+          },
+          "submission_closes_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Actual closing timestamp for vendor submissions, independent of the comparison checkpoint. Terminal RFQ states can close submission earlier."
           }
         },
         "required": [
@@ -1676,7 +1733,15 @@
               "string",
               "null"
             ],
-            "description": "Reusable signed vendor quotation form URL, valid for up to 24 hours and only while the RFQ is open. Null when no active URL is available. Private vendor invitations are unchanged."
+            "description": "Reusable secure short URL /q/<code>, available while the RFQ accepts submissions. Null when closed or unavailable. Existing long signed links remain supported subject to their validity. Not a public directory URL; keep confidential."
+          },
+          "submission_closes_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Actual closing timestamp for vendor submissions, independent of the comparison checkpoint. Terminal RFQ states can close submission earlier."
           }
         },
         "required": [

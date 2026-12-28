@@ -221,7 +221,7 @@ export default function RfqDigestStatusPanel({
           <p className="text-xs font-black uppercase text-[#2C2624]">Digest status unavailable</p>
           <p className="text-[11px] font-bold leading-relaxed text-[#2C2624]/80">
             No digest status is available for this RFQ right now. Digest checkpoints are created when
-            the quotation collection window is scheduled; if this RFQ predates digest tracking, the
+            the comparison window is scheduled; if this RFQ predates digest tracking, the
             status service is not yet deployed, or the RFQ belongs to another organisation, nothing is
             shown. An empty status does not mean a digest was delivered.
           </p>
@@ -257,7 +257,7 @@ export default function RfqDigestStatusPanel({
             <Meta label="RFQ" value={view.rfqNumber || rfqNumber || rfqId} mono />
             <Meta label="Collection generation" value={view.generation ?? "—"} />
             <Meta
-              label="Collection deadline"
+              label="Comparison checkpoint"
               value={view.collectionDeadline || "Not set"}
               sub={view.extensionCount > 0 ? `Extended ${view.extensionCount} time(s)` : null}
             />
@@ -267,7 +267,7 @@ export default function RfqDigestStatusPanel({
               value={view.lastSuccessfulDigest || "No successful delivery yet"}
               highlight={Boolean(view.lastSuccessfulDigest)}
             />
-            <Meta label="Final collection status" value={view.finalCollectionStatus} />
+            <Meta label="Final comparison delivery" value={view.finalCollectionStatus} />
             <Meta label="Previous updates" value={`${view.previousUpdates.length} delivered`} />
             <Meta label="Extension history" value={view.extensionHistory.length > 0 ? `${view.extensionHistory.length} extension(s)` : "No extensions"} />
           </div>
@@ -290,7 +290,7 @@ export default function RfqDigestStatusPanel({
               <p className="text-xs font-black uppercase text-[#2C2624]">No digest scheduled yet</p>
               <p className="mx-auto max-w-xl text-[11px] font-bold leading-relaxed text-[#2C2624]/70">
                 No quotation digest checkpoints exist for this RFQ. Stage status, quote counts and
-                delivery history appear once the collection window schedules digest deliveries. No
+                delivery history appear once the comparison window schedules digest deliveries. No
                 digest has been delivered for this RFQ.
               </p>
             </div>

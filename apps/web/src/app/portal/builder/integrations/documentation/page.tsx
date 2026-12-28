@@ -7,7 +7,7 @@ export default function BuilderIntegrationDocumentationPage() {
   return <main className="max-w-6xl mx-auto px-4 sm:px-8 py-8 space-y-6">
     <Link href="/portal/builder/integrations" className="text-sm font-bold underline">← Back to integrations</Link>
     <header className="border-b-4 border-[#2C2624] pb-5">
-      <p className="text-xs tracking-widest font-bold uppercase text-[#7D301A]">Developer resources · API v1.3</p>
+      <p className="text-xs tracking-widest font-bold uppercase text-[#7D301A]">Developer resources · API v1.4</p>
       <h1 className="text-3xl sm:text-4xl font-black mt-2">External Procurement API Guide</h1>
       <p className="mt-3 text-base">Everything your builder organisation and external application need to connect, exchange RFQs and quotations, and verify delivery.</p>
       <div className="flex flex-wrap gap-3 mt-5">

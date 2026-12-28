@@ -1,6 +1,6 @@
 # Connect and Build — External Procurement Integration Guide
 
-API contract version 1.3 · 25 December 2026
+API contract version 1.4 · 28 December 2026
 
 ## 1. Connect your procurement application
 
@@ -32,7 +32,9 @@ Only use a test requirement after both directions have been checked. Connect and
 
 POST /integrations/requirements with a unique Idempotency-Key (maximum 128 characters). The same key and same payload replay the saved requirement rather than creating a duplicate. Use a unique builder_reference per requirement. On successful creation, save both the external reference and returned requirement_id and rfq_id. The RFQ is created automatically and the response and rfq.created webhook include rfq_share_url for outside suppliers while the RFQ is open.
 
-Each supplier opens the shared URL, starts a private quotation without logging in, enters business/contact details, unit rates, GST, delivery and terms, then submits. Requirements and requested material identity are locked. Each supplier gets a separate private response; keep the link secure and share only with intended suppliers. The reusable URL expires within 24 hours or when the RFQ stops accepting quotations. GET /integrations/rfqs/{ref} can return a refreshed link; vendor-specific quote_links remain supported.
+Each supplier opens the shared URL, starts a private quotation without logging in, enters business/contact details, unit rates, GST, delivery and terms, then submits. Requirements and requested material identity are locked. Each supplier gets a separate private response; keep the link secure and share only with intended suppliers. The reusable short URL is a limited capability, not a public directory link. It accepts quotations until the RFQ submission closing time, unless the RFQ is awarded, cancelled or otherwise closed earlier. Previously issued long signed links remain supported subject to their original validity. GET /integrations/rfqs/{ref} returns the currently available share link; vendor-specific quote_links remain supported.
+
+The submission window defaults to 24 hours after creation. Use submission_hours: 48 to allow two days, or submission_closes_at (an explicit timezone-aware ISO 8601 date and time) for a custom closing time. Do not send both. A supplied delivery date limits the latest closing time; impossible explicit choices are rejected. Existing date-only submission_deadline remains supported for compatibility. Use the returned submission_closes_at to display the actual deadline.
 
 Supply the quantity as a positive whole integer and unit explicitly (up to 50 characters). Common units: Kg, Tonnes, Bags, Nos, Piece, Metre, Sqft, Cum, Litre, Day, Hour, Job. Decimal quantities must be converted only with an agreed unit conversion, not silently rounded. Use the public catalogue material ID/code when known, or material name; service ID/code is supported too.
 
@@ -46,6 +48,7 @@ Content-Type: application/json
   "builder_reference": "ERP-ORDER-0001",
   "source_system": "ERP",
   "title": "Example site materials",
+  "submission_hours": 48,
   "delivery_location": "Example project site",
   "items": [{"external_item_id":"ITEM-001",
              "material":"OPC 53 Cement", "quantity":10,
@@ -55,7 +58,8 @@ Content-Type: application/json
 HTTP 200 (abbreviated response)
 {"status":"rfq_created","requirement_id":"req_example",
  "rfq_id":"rfq_example","nanjil_rfq_id":"RFQ-NGL-2027-0001",
- "rfq_share_url":"https://connectandbuilds.vercel.app/quote/rfq_example?s=<SIGNED_TOKEN>",
+ "submission_closes_at":"2027-02-03T09:02:00Z",
+ "rfq_share_url":"https://connectandbuilds.vercel.app/q/<SHORT_CODE>",
  "items":[{"external_item_id":"ITEM-001","quantity":10,"unit":"Bags"}]}
 ```
 
@@ -75,7 +79,7 @@ All monetary API fields use INR paise (100 paise = ₹1), tax rates in basis poi
 
 POST /integrations/rfqs/{ref}/selection with quotation_reference and a separate Idempotency-Key selects a quotation. Builder approval rules may create a pending-approval PO; no automatic cheapest-quote selection or payment. GET /integrations/purchase-orders lists the organisation's POs; GET /integrations/purchase-orders/{po_ref} gives detail and integration pdf_url; GET /integrations/purchase-orders/{po_ref}/pdf returns the authenticated PDF.
 
-Default quotation collection is 60 minutes unless configured otherwise. The system prepares incremental comparison checkpoints and the final comparison. Actual scheduled delivery timing depends on the configured dispatcher; do not assume a guaranteed 15-minute SLA.
+The default comparison window is 60 minutes unless configured otherwise. This is independent of the quotation submission deadline. The system prepares incremental comparison checkpoints and the final comparison. Actual scheduled delivery timing depends on the configured dispatcher; do not assume a guaranteed 15-minute SLA.
 
 ## 6. Receive and verify outbound webhooks
 
@@ -89,7 +93,7 @@ Failed deliveries are recorded and retried after configured backoffs (1m, 5m, 30
 Example rfq.created (abbreviated)
 {"event":"rfq.created","event_id":"evt_example_1",
  "builder_reference":"ERP-ORDER-0001","rfq_id":"rfq_example",
- "rfq_share_url":"https://connectandbuilds.vercel.app/quote/rfq_example?s=<SIGNED_TOKEN>",
+ "rfq_share_url":"https://connectandbuilds.vercel.app/q/<SHORT_CODE>",
  "items":[{"external_item_id":"ITEM-001","material":"OPC 53 Cement","quantity":10,"unit":"Bags"}]}
 
 Example quote.received (abbreviated)
@@ -109,10 +113,11 @@ Example quote.received (abbreviated)
 
 Error handling: 401 missing/invalid/revoked key; 403 forbidden or inactive integration; 404 not found; 409 duplicate reference/state conflict; 422 invalid inputs; 429 rate limit; 5xx retry conservatively. Never create duplicate requirements after a network timeout; reuse the original Idempotency-Key. API keys and signature secrets must never be included in emails, screenshots, URLs, frontend code or logs.
 
-
 ## 8. Scheduled RFQ comparison updates
 
-Subscribe to rfq.comparison_ready (or its supported alias rfq.comparison.ready). For a default 60-minute RFQ, the scheduled checkpoints are +15, +30, +45 and final +60 minutes. They are due times; dispatch and receipt may be delayed by scheduler availability or retries. Actual signed delivery and receiver processing must be verified separately.
+Subscribe to rfq.comparison_ready (or its supported alias rfq.comparison.ready). For a default 60-minute comparison window, the scheduled checkpoints are +15, +30, +45 and final +60 minutes. They are due times; dispatch and receipt may be delayed by scheduler availability or retries. Actual signed delivery and receiver processing must be verified separately.
+
+The final comparison snapshot at +60 minutes is not the final submission deadline and does not close the share link. New or revised quotations received after that checkpoint are still saved and can be retrieved from the live quotes endpoint; subscribe to the quotation events for updates. The builder can view RFQ details after the submission window closes or the purchase order is issued.
 
 At intermediate checkpoints, comparison_scope is delta and comparison.comparison_matrix contains the new or revised quotations since the previous delivered checkpoint. A final checkpoint has comparison_scope final_snapshot: replace the active quotation comparison for this RFQ revision and generation with its full latest eligible rows, even if digest.quote_ids is empty. A previous quote revision is not another active offer. Expired rows remain labelled and are not recommended for award. comparison_cutoff is the checkpoint's fixed UTC time; later submissions are excluded, even if delivery is delayed. The current status of each included quote is reflected.
 
