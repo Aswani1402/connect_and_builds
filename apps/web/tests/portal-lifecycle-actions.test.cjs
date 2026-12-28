@@ -137,7 +137,7 @@ describe("portal RFQ lifecycle actions", () => {
     assert.match(loadForm, /share_token: shared, claim_key: key/);
     assert.match(loadForm, /res\.can_submit && res\.submission_mode === "signed_link" && latest\?\.quote_number/);
     assert.match(loadForm, /submission_outcome: "recorded"/);
-    const receipt = between(quotePage, "if (submittedQuote)", "  return (\n    <div className=\"max-w-4xl");
+    const receipt = between(quotePage, "if (submittedQuote)", "className=\"max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-6\">");
     assert.match(receipt, /You can now close this window/);
     assert.match(receipt, /No further submission is required/);
     assert.match(receipt, /Revise this quotation \(optional\)/);
