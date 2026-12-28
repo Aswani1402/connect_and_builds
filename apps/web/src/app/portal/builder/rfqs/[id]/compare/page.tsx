@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { API_BASE_URL, fetchApi } from "@/lib/api";
-import { isRfqOpenStatus } from "@/lib/rfq-history";
+import { formatRfqTime, isRfqOpenStatus } from "@/lib/rfq-history";
 
 const formatPaise = (paise: number) =>
   `₹${((Number(paise) || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -108,7 +108,7 @@ function buildComparisonFallback(matrixData: any, rfqDetail: any) {
         invited_vendors: invitedVendors,
         quotes_received: quotesReceived,
         pending_responses: Math.max(0, invitedVendors - quotesReceived),
-        closing_time: rfqDetail?.submission_deadline || rfqDetail?.closing_date || null,
+        closing_time: rfqDetail?.submission_closes_at || rfqDetail?.submission_deadline || rfqDetail?.closing_date || null,
       };
 
   const completeQuotes = matrix
@@ -377,7 +377,7 @@ export default function CompareQuotesPage() {
     { label: "Vendors Invited", value: String(summary.invited_vendors ?? 0) },
     { label: "Quotations Received", value: String(summary.quotes_received ?? data?.quotes_count ?? 0) },
     { label: "Pending Responses", value: String(summary.pending_responses ?? 0) },
-    { label: "Quotation Closing Time", value: formatDate(summary.closing_time) },
+    { label: "Quotation Closing Time", value: formatRfqTime(summary.closing_time) },
     { label: "RFQ Status", value: String(data?.status || "—").toUpperCase() },
   ];
 
