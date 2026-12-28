@@ -8,9 +8,14 @@ branch_labels = depends_on = None
 
 
 def upgrade():
-    op.add_column("rfqs", sa.Column("share_code_hash", sa.String(64), nullable=True))
+    bind = op.get_bind()
+    # Older bootstraps may have used the current ORM metadata on a fresh DB.
+    # A populated pre-0051 deployment receives only the new nullable column/index.
+    if not any(c["name"] == "share_code_hash" for c in sa.inspect(bind).get_columns("rfqs")):
+        op.add_column("rfqs", sa.Column("share_code_hash", sa.String(64), nullable=True))
     # Existing RFQs remain unchanged until their owner issues a share link.
-    op.create_index("ix_rfqs_share_code_hash", "rfqs", ["share_code_hash"], unique=True)
+    if not any(i["name"] == "ix_rfqs_share_code_hash" for i in sa.inspect(bind).get_indexes("rfqs")):
+        op.create_index("ix_rfqs_share_code_hash", "rfqs", ["share_code_hash"], unique=True)
 
 
 def downgrade():
