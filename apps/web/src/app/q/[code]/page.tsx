@@ -34,5 +34,5 @@ export default async function CompactQuotationPage({ params }: { params: Promise
       <Link href="/" className="inline-block bg-[#B94D24] text-white border-2 border-[#2C2624] px-4 py-2 font-black">Go to home</Link>
     </section>
   </div>;
-  return <ShortRfqQuoteForm rfqId={rfq.id} code={code}/>;
+  return <ShortRfqQuoteForm key={code} rfqId={rfq.id} code={code}/>;
 }

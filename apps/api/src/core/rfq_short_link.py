@@ -13,7 +13,6 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-from apps.api.src.core.rfq_collection import rfq_submission_closes_at
 from apps.api.src.core.security import get_vendor_invite_signing_key
 
 
@@ -30,6 +29,9 @@ def _eligible_code(rfq, requirement) -> Optional[str]:
             or str(rfq.status or "").lower() not in {"open", "issued", "active", "submitted"}
             or str(requirement.status or "").lower() not in {"submitted", "rfq_created", "quoted"}):
         return None
+    # rfq_collection imports the webhook window resolver; defer this import
+    # to avoid an initialization cycle through the rfq.created payload builder.
+    from apps.api.src.core.rfq_collection import rfq_submission_closes_at
     closes = rfq_submission_closes_at(rfq)
     if closes is None or closes <= datetime.now(timezone.utc):
         return None
