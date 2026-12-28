@@ -140,7 +140,8 @@ test("one-hour comparison never shortens a 24-hour submission window, and 48/cus
   assert.equal(resolveRfqSubmissionClosesAt({ submission_hours: 48 }, "2026-12-30", now), "2026-12-29T16:30:00.000Z");
   assert.equal(resolveRfqSubmissionClosesAt({ submission_closes_at: "2026-12-30T10:30+05:30" }, "2026-12-30", now), "2026-12-30T05:00:00.000Z");
   assert.equal(rfqSubmissionClosesAt({ ...old, submission_deadline: "2026-12-31" }), "2027-01-01T00:00:00.000Z");
-  assert.equal(rfqSubmissionClosesAt({ ...old, submission_closes_at: "2026-12-29T16:30:00Z" }), "2026-12-29T16:30:00Z");
+  assert.equal(rfqSubmissionClosesAt({ ...old, submission_closes_at: "2026-12-29T16:30:00Z" }), "2026-12-29T16:30:00.000Z");
+  assert.equal(rfqSubmissionClosesAt({ ...old, submission_closes_at: "2026-12-29T16:30:00.965085+00:00" }), rfqSubmissionClosesAt({ ...old, submission_closes_at: new Date("2026-12-29T16:30:00.965Z") }));
   assert.equal(resolveRfqSubmissionClosesAt({}, "2026-12-27", now), "2026-12-27T18:30:00.000Z");
   assert.throws(() => resolveRfqSubmissionClosesAt({ submission_hours: 48 }, "2026-12-28", now), /exceeds/);
   assert.throws(() => resolveRfqSubmissionClosesAt({ submission_closes_at: "2026-12-29T10:30" }, null, now), /timezone/);

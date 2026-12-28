@@ -32,7 +32,12 @@ type RfqTiming = {
 export function rfqSubmissionClosesAt(rfq: RfqTiming | null): string | null {
   if (!rfq) return null;
   const exact = timestamp(rfq.submission_closes_at);
-  if (exact) return exact;
+  // Canonical UTC millisecond precision makes PG JSON create payloads and
+  // pg Date reads/replays byte-identical. Database guards retain exact precision.
+  if (exact) {
+    const ms = Date.parse(exact);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  }
   if (rfq.submission_deadline) {
     try {
       const d = dateOnly(rfq.submission_deadline);
