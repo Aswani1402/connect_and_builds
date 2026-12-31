@@ -23,7 +23,8 @@ describe("Direct RFQ invitation failure and retry", () => {
     assert.ok(form.includes("const directVendorIds = selectedVendors.map((v) => v.id);"));
     assert.ok(form.includes("vendor_ids: vendorIds"));
     assert.ok(!form.includes("vendor_names:"));
-    assert.ok(route.includes("for (const vid of vendorIds)"));
+    assert.ok(route.includes("vendorIds.slice(offset, offset + 500)"));
+    assert.ok(route.includes("eligibleIds.slice(offset, offset + 500).map(vid"));
     assert.ok(route.includes("const explicitVendorIds = new Set(vendorIds);"));
   });
 

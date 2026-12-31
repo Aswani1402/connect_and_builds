@@ -53,16 +53,27 @@ interface SelectedVendorPrefill {
 async function fetchRecipientPages(fetcher: typeof fetchApi, filter = ""): Promise<SelectedVendorPrefill[]> {
   const byId = new Map<string, SelectedVendorPrefill>();
   let pages = 1;
-  for (let page = 1; page <= pages; page++) {
+  const getPage = async (page: number) => {
     const result: any = await fetcher(`/vendors?limit=100&page=${page}${filter ? "&" + filter : ""}`);
     if (!Array.isArray(result?.items) || !Number.isInteger(result.pages) || result.pages < 0 ||
         (result.page !== undefined && result.page !== page)) {
       throw new Error("Vendor directory returned an incomplete page. Try again.");
     }
+    return result;
+  };
+  const collect = (result: any) => {
     pages = Math.max(pages, result.pages);
     for (const item of result.items) {
       if (item?.id && !byId.has(item.id)) byId.set(item.id, { id: item.id, name: item.name || "Vendor" });
     }
+  };
+  collect(await getPage(1));
+  // Bounded concurrency: preserve page order and fail the entire selection on any missing page.
+  for (let page = 2; page <= pages;) {
+    const length = Math.min(4, pages - page + 1);
+    const batch = Array.from({ length }, (_, i) => getPage(page + i));
+    for (const result of await Promise.all(batch)) collect(result);
+    page += length;
   }
   return Array.from(byId.values());
 }
@@ -76,8 +87,10 @@ async function fetchMatchingRecipients(fetcher: typeof fetchApi, lines: Requirem
     else unmapped++;
   }
   const byId = new Map<string, SelectedVendorPrefill>();
-  for (const filter of filters) {
-    for (const vendor of await fetchRecipientPages(fetcher, filter)) byId.set(vendor.id, vendor);
+  const uniqueFilters = Array.from(filters);
+  for (let i = 0; i < uniqueFilters.length; i += 2) {
+    const batches = await Promise.all(uniqueFilters.slice(i, i + 2).map(filter => fetchRecipientPages(fetcher, filter)));
+    for (const batch of batches) for (const vendor of batch) byId.set(vendor.id, vendor);
   }
   return { vendors: Array.from(byId.values()), unmapped };
 }
@@ -331,6 +344,8 @@ export default function RequirementFormView({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [reviewStep, setReviewStep] = useState<boolean>(false);
   const [isCreatingReq, setIsCreatingReq] = useState<boolean>(false);
+  const creationLock = useRef(false);
+  const [submissionStage, setSubmissionStage] = useState("Saving requirement and RFQ…");
   const [retryingInvite, setRetryingInvite] = useState<boolean>(false);
   const [directInviteRetry, setDirectInviteRetry] = useState<{
     res: any;
@@ -555,7 +570,7 @@ export default function RequirementFormView({
 
   const handleCreateRequirement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isView) return;
+    if (isView || creationLock.current) return;
     if (directInviteRetry) {
       setCreateReqError("Use Retry Vendor Invitation to preserve the created RFQ, or start a new requirement after leaving this screen.");
       return;
@@ -615,6 +630,8 @@ export default function RequirementFormView({
       setReviewStep(true);
       return;
     }
+    creationLock.current = true;
+    setSubmissionStage("Saving requirement and RFQ…");
     setIsCreatingReq(true);
     try {
       const payload = {
@@ -671,6 +688,7 @@ export default function RequirementFormView({
         }
 
         try {
+          setSubmissionStage("RFQ saved. Creating supplier invitations…");
           await inviteSelectedVendors(res.rfq_id, directVendorIds);
         } catch (inviteErr: any) {
           const message = inviteErr?.message || "Vendor invitation failed.";
@@ -690,6 +708,7 @@ export default function RequirementFormView({
     } catch (err: any) {
       setCreateReqError(err.message || "Failed to create requirement.");
     } finally {
+      creationLock.current = false;
       setIsCreatingReq(false);
     }
   };
@@ -1470,7 +1489,7 @@ export default function RequirementFormView({
                 className="px-6 py-2.5 bg-[#B94D24] text-white font-black uppercase text-xs border-3 border-[#2C2624] shadow-[3px_3px_0px_#2C2624] hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none disabled:opacity-50"
               >
                 {isCreatingReq
-                  ? "Submitting..."
+                  ? submissionStage
                   : reviewStep
                   ? "Confirm & Submit Requirement"
                   : "Review Requirement"}

@@ -947,6 +947,7 @@ const realNeon = require(path.join(TMP_DIR, "lib", "neon.js"));
 const patchedNeon = {
   ...realNeon,
   dbConfigured: () => mockDbConfigured,
+  withSqlTransaction: async (work) => work(),
   sql: async (q, p) => mockSql(q, p),
   sqlOne: async (q, p) => {
     const rows = await mockSql(q, p);

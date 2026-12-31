@@ -787,6 +787,10 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
     if (q.startsWith("select name from organizations where id = $1") || q.startsWith("select * from organizations where id = $1")) {
       return state.organizations.filter((o) => o.id === params[0]);
     }
+    if (q.startsWith("select id from vendors where id in (") && q.includes("is_active = true")) {
+      return state.vendors.filter(v => params.slice(1).includes(v.id) && v.is_active !== false &&
+        (v.is_public_directory !== false || state.external_vendor_references.some(e => e.shadow_vendor_id === v.id && e.org_id === params[0]))).map(v => ({ id: v.id }));
+    }
     if (q.startsWith("select * from vendors where id = $1") || q.startsWith("select id from vendors where id = $1") || q.startsWith("select id, org_id from vendors where id = $1") || q.startsWith("select id, is_verified from vendors where id = $1") || q.startsWith("select id, is_verified, verification_status, trust_level from vendors where id = $1")) {
       return state.vendors.filter((v) => v.id === params[0]);
     }
@@ -1188,21 +1192,25 @@ function createMockDb({ lifecycleColumnsPresent = true, documentCountersPresent 
         .map((li) => ({ ...li, quote_number: state.quotes.find((x) => x.id === li.quote_id).quote_number }));
     }
     if (q.startsWith("insert into rfq_vendor_invitations") && q.includes("on conflict (rfq_id, vendor_id) do nothing")) {
-      const exists = state.rfq_vendor_invitations.find((x) => x.rfq_id === params[1] && x.vendor_id === params[2]);
-      if (!exists) {
-        const ts = nextIso();
-        const rec = {
-          id: params[0], rfq_id: params[1], vendor_id: params[2], status: "invited",
-          token_nonce: q.includes("token_nonce") ? params[3] : crypto.randomBytes(24).toString("hex"),
-          revoked_at: null,
-          token_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-          created_at: ts, updated_at: ts,
-        };
-        if (state.lifecycleColumnsPresent) {
-          rec.first_opened_at = null;
-          rec.first_responded_at = null;
+      const rowWidth = q.includes("token_nonce") ? 4 : 3;
+      for (let offset = 0; offset < params.length; offset += rowWidth) {
+        const row = params.slice(offset, offset + rowWidth);
+        const exists = state.rfq_vendor_invitations.find((x) => x.rfq_id === row[1] && x.vendor_id === row[2]);
+        if (!exists) {
+          const ts = nextIso();
+          const rec = {
+            id: row[0], rfq_id: row[1], vendor_id: row[2], status: "invited",
+            token_nonce: q.includes("token_nonce") ? row[3] : crypto.randomBytes(24).toString("hex"),
+            revoked_at: null,
+            token_expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+            created_at: ts, updated_at: ts,
+          };
+          if (state.lifecycleColumnsPresent) {
+            rec.first_opened_at = null;
+            rec.first_responded_at = null;
+          }
+          state.rfq_vendor_invitations.push(rec);
         }
-        state.rfq_vendor_invitations.push(rec);
       }
       return [];
     }

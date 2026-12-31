@@ -139,6 +139,8 @@ export default function VendorsDirectoryPage() {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
     setLoading(true);
     const params = new URLSearchParams({ limit: String(LIMIT), page: String(page) });
     if (search) params.append("q", search);
@@ -146,33 +148,28 @@ export default function VendorsDirectoryPage() {
     if (verifiedOnly) params.append("verified_only", "true");
     if (materialFilter) params.append("material_id", materialFilter);
     if (serviceFilter) params.append("service_id", serviceFilter);
-
-    fetchApi<{ items: Vendor[]; total: number; pages?: number }>(`/vendors?${params.toString()}`)
-      .then(async (res) => {
-        // A saved hyper-local area can match no vendor town exactly; fall back to
-        // the full directory instead of silently showing an empty list.
+    const options = { signal: controller.signal };
+    const timer = window.setTimeout(async () => {
+      try {
+        let res = await fetchApi<{ items: Vendor[]; total: number; pages?: number }>(`/vendors?${params.toString()}`, options);
+        let fallback = false;
         if (res.total === 0 && town && !search && !materialFilter && !serviceFilter && !verifiedOnly) {
           const fallbackParams = new URLSearchParams({ limit: String(LIMIT), page: String(page) });
-          const fallback = await fetchApi<{ items: Vendor[]; total: number; pages?: number }>(
-            `/vendors?${fallbackParams.toString()}`
-          );
-          setVendors(fallback.items);
-          setTotal(fallback.total);
-          setPageCount(Math.max(1, fallback.pages || Math.ceil(fallback.total / LIMIT)));
-          setLocationFallback(true);
-          setLoading(false);
-          return;
+          res = await fetchApi<{ items: Vendor[]; total: number; pages?: number }>(`/vendors?${fallbackParams.toString()}`, options);
+          fallback = true;
         }
-        setLocationFallback(false);
+        if (!active) return;
+        setLocationFallback(fallback);
         setVendors(res.items);
         setTotal(res.total);
         setPageCount(Math.max(1, res.pages || Math.ceil(res.total / LIMIT)));
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error("Error loading vendors:", err);
-        setLoading(false);
-      });
+      } catch (err) {
+        if (active) console.error("Error loading vendors:", err);
+      } finally {
+        if (active) setLoading(false);
+      }
+    }, search ? 250 : 0);
+    return () => { active = false; window.clearTimeout(timer); controller.abort(); };
   }, [search, town, verifiedOnly, materialFilter, serviceFilter, page]);
 
   // Click-outside handlers for pickers

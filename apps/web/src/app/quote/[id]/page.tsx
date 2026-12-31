@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
@@ -86,6 +86,7 @@ export default function PublicVendorQuoteFormPage() {
   const [notes, setNotes] = useState<string>("");
 
   const [submitting, setSubmitting] = useState(false);
+  const submissionLock = useRef(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [reviewStep, setReviewStep] = useState(false);
@@ -285,6 +286,7 @@ export default function PublicVendorQuoteFormPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submissionLock.current) return;
     setSubmitError(null);
 
     if (!canSubmit || !invitedVendor?.id) {
@@ -308,6 +310,7 @@ export default function PublicVendorQuoteFormPage() {
 
     const isExternalSupplier = invitedVendor.vendor_source === "external";
 
+    submissionLock.current = true;
     setSubmitting(true);
     try {
       const payload: any = {
@@ -358,6 +361,7 @@ export default function PublicVendorQuoteFormPage() {
     } catch (err: any) {
       setSubmitError(err.message || "Failed to submit quotation.");
     } finally {
+      submissionLock.current = false;
       setSubmitting(false);
     }
   };

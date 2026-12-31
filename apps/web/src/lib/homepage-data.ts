@@ -1,3 +1,4 @@
+import { unstable_cache } from "next/cache";
 import fs from "fs";
 import path from "path";
 import catalogueJson from "@/data/catalogue.json";
@@ -73,50 +74,44 @@ function getSeedFallbackData(): HomepageStatsData {
   };
 }
 
+async function loadHomepageStatsFromDatabase(): Promise<HomepageStatsData> {
+  const [vRow, mRow, sRow, cRow, catRows, svcRow] = await Promise.all([
+    sqlOne<any>(
+      `select count(*)::int as c from vendors where coalesce(is_active, true) = true and coalesce(is_public_directory, true) = true`
+    ),
+    sqlOne<any>(`select count(*)::int as c from materials where coalesce(is_active, true) = true`),
+    sqlOne<any>(`select count(*)::int as c from material_subcategories`),
+    sqlOne<any>(`select count(*)::int as c from material_categories`),
+    sql<any>(
+      `select c.id, c.name, count(m.id)::int as materials_count
+       from material_categories c
+       left join materials m on m.category_id = c.id and coalesce(m.is_active, true) = true
+       group by c.id, c.name
+       order by materials_count desc, c.name asc`
+    ),
+    sqlOne<any>(`select count(*)::int as c from services where coalesce(is_active, true) = true`),
+  ]);
+  const servicesCount = num(svcRow?.c);
+
+  return {
+    vendorsCount: num(vRow?.c),
+    materialsCount: num(mRow?.c),
+    subcategoriesCount: num(sRow?.c),
+    categoriesCount: num(cRow?.c),
+    servicesCount,
+    categories: catRows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      materials_count: num(r.materials_count),
+    })),
+    source: "database",
+  };
+}
+
+// Global counts only: no user, organization, authentication or private records.
+const getCachedHomepageStats = unstable_cache(loadHomepageStatsFromDatabase, ["public-homepage-stats-v1"], { revalidate: 30 });
 export async function getHomepageStatsData(): Promise<HomepageStatsData> {
-  if (!dbConfigured()) {
-    return getSeedFallbackData();
-  }
-
-  try {
-    const [vRow, mRow, sRow, cRow, catRows] = await Promise.all([
-      sqlOne<any>(
-        `select count(*)::int as c from vendors where coalesce(is_active, true) = true and coalesce(is_public_directory, true) = true`
-      ),
-      sqlOne<any>(`select count(*)::int as c from materials where coalesce(is_active, true) = true`),
-      sqlOne<any>(`select count(*)::int as c from material_subcategories`),
-      sqlOne<any>(`select count(*)::int as c from material_categories`),
-      sql<any>(
-        `select c.id, c.name, count(m.id)::int as materials_count
-         from material_categories c
-         left join materials m on m.category_id = c.id and coalesce(m.is_active, true) = true
-         group by c.id, c.name
-         order by materials_count desc, c.name asc`
-      ),
-    ]);
-
-    let servicesCount = 0;
-    try {
-      const svcRow = await sqlOne<any>(`select count(*)::int as c from services where coalesce(is_active, true) = true`);
-      servicesCount = num(svcRow?.c);
-    } catch {
-      servicesCount = 0;
-    }
-
-    return {
-      vendorsCount: num(vRow?.c),
-      materialsCount: num(mRow?.c),
-      subcategoriesCount: num(sRow?.c),
-      categoriesCount: num(cRow?.c),
-      servicesCount,
-      categories: catRows.map((r) => ({
-        id: String(r.id),
-        name: String(r.name),
-        materials_count: num(r.materials_count),
-      })),
-      source: "database",
-    };
-  } catch {
-    return getSeedFallbackData();
-  }
+  if (!dbConfigured()) return getSeedFallbackData();
+  try { return await getCachedHomepageStats(); }
+  catch { return getSeedFallbackData(); }
 }

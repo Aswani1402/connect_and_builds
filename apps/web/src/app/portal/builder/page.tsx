@@ -2,7 +2,7 @@
 
 import RfqSubmissionTimingControl, { submissionTimingPayload, submissionTimingLabel, validateSubmissionTiming, type RfqSubmissionTiming } from "@/components/procurement/RfqSubmissionTimingControl";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import RfqCollectionWindow from "@/components/procurement/RfqCollectionWindow";
 import { filterRfqHistory, formatRfqTime, isRfqSubmissionOpen, rfqDisplayStatus, rfqSubmissionTimestamp, type RfqHistoryFilter } from "@/lib/rfq-history";
@@ -332,46 +332,46 @@ export default function BuilderPortalPage() {
     }
   };
 
-  const loadDashboardData = async (jwtToken: string) => {
+  const dashboardLoadGeneration = useRef(0);
+  const loadDashboardData = async (jwtToken: string, scope: "all" | "rfq" = "all") => {
+    const generation = ++dashboardLoadGeneration.current;
+    const current = () => generation === dashboardLoadGeneration.current;
     setLoading(true);
     const authHeaders = { Authorization: `Bearer ${jwtToken}` };
-    // History is independent of project, metrics, and purchase-order availability.
     setRfqLoadError(null);
-    const rfqRequest = fetchApi<any[]>("/procurement/rfqs", { headers: authHeaders, cache: "no-store" })
-      .then((rows) => {
+    const load = (endpoint: string, apply: (data: any) => void, rfq = false) =>
+      fetchApi<any>(endpoint, { headers: authHeaders, cache: "no-store" })
+        .then(data => { if (current()) apply(data); })
+        .catch(err => {
+          if (!current()) return;
+          if (rfq) setRfqLoadError(err?.message || "Could not load RFQs.");
+          else console.error("Error loading builder dashboard section:", endpoint, err);
+        });
+    const requests = [
+      load("/procurement/rfqs", rows => {
         if (!Array.isArray(rows)) throw new Error("Invalid RFQ history response.");
         setRfqs(rows);
-      })
-      .catch((err) => setRfqLoadError(err?.message || "Could not load RFQs."));
-
-    try {
-      // 1. Load 8 metrics & recent activity
-      const metricsData: any = await fetchApi("/procurement/builder/metrics", { headers: authHeaders });
-      setMetrics(metricsData.metrics);
-      setRecentActivity(metricsData.recent_activity || []);
-
-      // 2. Load Projects
-      const projData: any = await fetchApi("/projects", { headers: authHeaders });
-      setProjects(projData);
-      if (projData.length > 0 && !reqProjectId) {
-        setReqProjectId(projData[0].id);
-        setReqDeliveryAddress(projData[0].site_address);
-        setAmalProjectCode(projData[0].project_code);
-        setAmalSiteAddress(projData[0].site_address);
-      }
-
-      // 3. Load Requirements
-      const reqData: any = await fetchApi("/procurement/requirements", { headers: authHeaders });
-      setRequirements(reqData);
-
-      // 4. Load POs
-      const poData: any = await fetchApi("/procurement/purchase-orders", { headers: authHeaders });
-      setPos(poData);
-
-    } catch (err) {
-      console.error("Error loading builder dashboard:", err);
-    } finally {
-      await rfqRequest;
+      }, true),
+      load("/procurement/builder/metrics", data => {
+        setMetrics(data.metrics);
+        setRecentActivity(data.recent_activity || []);
+      }),
+      load("/procurement/requirements", setRequirements),
+    ];
+    if (scope === "all") {
+      requests.push(load("/projects", projData => {
+        setProjects(projData);
+        if (projData.length > 0 && !reqProjectId) {
+          setReqProjectId(prev => prev || projData[0].id);
+          setReqDeliveryAddress(prev => prev || projData[0].site_address);
+          setAmalProjectCode(projData[0].project_code);
+          setAmalSiteAddress(projData[0].site_address);
+        }
+      }));
+      requests.push(load("/procurement/purchase-orders", setPos));
+    }
+    await Promise.all(requests);
+    if (current()) {
       setRfqNow(Date.now());
       setLoading(false);
     }
@@ -2227,7 +2227,7 @@ export default function BuilderPortalPage() {
                 setActionNotice(
                   `Requirement "${res.title}" (${res.requirement_code}) & Vendor Form (${res.rfq_number}) created!`
                 );
-                loadDashboardData(token);
+                loadDashboardData(token, loading ? "all" : "rfq");
                 setActiveTab("requests");
                 setTimeout(() => setActionNotice(null), 6000);
               }}

@@ -997,6 +997,23 @@ export async function integrationShareLink(rfq: any, requirement?: any): Promise
   return sharePath ? base + sharePath : null;
 }
 
+// The outbox row is persisted before the HTTP attempt can be deferred. Claim it
+// atomically so an overlapping cron/manual retry cannot send the same initial attempt.
+async function deliverPendingWebhook(id: string) {
+  const delivery = await sqlOne<any>(`update webhook_deliveries set status = 'sending', updated_at = now()
+    where id = $1 and status = 'pending' and attempt_count = 0 returning *`, [id], { readOnly: false });
+  if (!delivery) return;
+  const endpoint = await sqlOne<any>(`select ep.* from webhook_endpoints ep join integrations i on i.id = ep.integration_id
+    where ep.id = $1 and i.id = $2 and i.org_id = $3 and ep.is_enabled = true and i.is_enabled = true`,
+    [delivery.webhook_endpoint_id, delivery.integration_id, delivery.org_id]);
+  if (!endpoint) {
+    await sql(`update webhook_deliveries set status = 'failed_permanent', last_error = 'Webhook endpoint or integration disabled', updated_at = now()
+      where id = $1 and status = 'sending'`, [id]);
+    return;
+  }
+  await attemptDelivery(delivery, endpoint);
+}
+
 export async function emitIntegrationEvent(opts: {
   orgId: string;
   eventType: string;
@@ -1009,6 +1026,8 @@ export async function emitIntegrationEvent(opts: {
   quote?: any;
   po?: any;
   extraData?: Record<string, any>;
+  /** Optional request-lifetime scheduler; default callers retain synchronous delivery. */
+  deferDelivery?: (task: () => Promise<void>) => void;
 }): Promise<string[]> {
   const deliveryIds: string[] = [];
   if (!dbConfigured()) return deliveryIds;
@@ -1266,7 +1285,19 @@ export async function emitIntegrationEvent(opts: {
           ]
         );
         if (deliv) {
-          await attemptDelivery(deliv, ep);
+          if (opts.deferDelivery) {
+            try {
+              opts.deferDelivery(async () => {
+                try { await deliverPendingWebhook(deliv.id); }
+                catch { /* Durable pending/sending row is recoverable by retry cron. */ }
+              });
+            } catch {
+              // A non-request context may not support deferral. Never drop the delivery.
+              await deliverPendingWebhook(deliv.id);
+            }
+          } else {
+            await attemptDelivery(deliv, ep);
+          }
           deliveryIds.push(deliv.id);
         }
     }

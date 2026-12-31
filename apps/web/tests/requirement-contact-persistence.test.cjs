@@ -178,23 +178,26 @@ const store = {
     }
 
     if (q.includes("insert into requirement_line_items")) {
-      const item = {
-        id: params[0],
-        requirement_id: params[1],
-        material_id: params[2],
-        service_id: params[3],
-        service_category_id: params[4],
-        requirement_kind: params[5],
-        material_name: params[6],
-        subcategory_name: params[7],
-        quantity: params[8],
-        unit: params[9],
-        duration_text: params[10],
-        capacity_or_workers: params[11],
-        target_price_paise: params[12],
-        spec_notes: params[13],
-      };
-      lineItems.push(item);
+      for (let offset = 0; offset < params.length; offset += 22) {
+        const row = params.slice(offset, offset + 22);
+        const item = {
+          id: row[0],
+          requirement_id: row[1],
+          material_id: row[2],
+          service_id: row[3],
+          service_category_id: row[4],
+          requirement_kind: row[5],
+          material_name: row[6],
+          subcategory_name: row[7],
+          quantity: row[8],
+          unit: row[9],
+          duration_text: row[10],
+          capacity_or_workers: row[11],
+          target_price_paise: row[12],
+          spec_notes: row[13],
+        };
+        lineItems.push(item);
+      }
       return [];
     }
 
@@ -227,12 +230,12 @@ const store = {
     }
 
     if (q.includes("insert into rfq_line_items")) {
-      rfqItems.push(params);
+      for (let i = 0; i < params.length; i += 3) rfqItems.push(params.slice(i, i + 3));
       return [];
     }
 
     if (q.includes("insert into active_rfq_line_item_claims")) {
-      claims.push(params);
+      for (let i = 0; i < params.length; i += 2) claims.push(params.slice(i, i + 2));
       return [];
     }
 
@@ -313,6 +316,8 @@ const realNeon = require(path.join(TMP_DIR, "lib", "neon.js"));
 const patchedNeon = {
   ...realNeon,
   dbConfigured: () => true,
+  // The mock store tests payloads; real PostgreSQL transaction tests cover rollback.
+  withSqlTransaction: async (work) => work(),
   sql: (queryText, params) => store.query(queryText, params),
   sqlOne: async (queryText, params) => (await store.query(queryText, params))[0] || null,
 };
@@ -465,6 +470,21 @@ describe("Next BFF requirement contact snapshot persistence", () => {
     assert.ok(queries.some((q) => q.text.includes("insert into requirement_line_items")));
     assert.ok(queries.some((q) => q.text.includes("insert into rfq_line_items")));
     assert.ok(queries.some((q) => q.text.includes("insert into active_rfq_line_item_claims")));
+  });
+
+  for (const count of [10, 50]) it(`batches ${count} exact requirement/RFQ items and claims without losing rows`, async () => {
+    const items = Array.from({length: count}, (_, i) => ({material_name: `Test item ${i}`, quantity: i + 1, unit: "Nos"}));
+    const result = await callRoute("POST", "/api/v1/procurement/requirements", {token: tokenFor(builderA), body: requirementBody({items})});
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(lineItems.length, count);
+    assert.equal(new Set(lineItems.map(x => x.id)).size, count);
+    assert.deepEqual(lineItems.map(x => x.quantity), items.map(x => x.quantity));
+    assert.equal(rfqItems.length, count);
+    assert.equal(claims.length, count);
+    assert.deepEqual(rfqItems.map(q => q[2]), lineItems.map(x => x.id));
+    for (const table of ["requirement_line_items", "rfq_line_items", "active_rfq_line_item_claims"]) {
+      assert.equal(queries.filter(q => q.text.includes(`insert into ${table}`)).length, 1);
+    }
   });
 
   it("normalizes blank contact values to NULL", async () => {

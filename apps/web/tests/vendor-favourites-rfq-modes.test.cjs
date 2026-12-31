@@ -100,6 +100,22 @@ test("All paginates the active public directory and fails closed on an incomplet
   await assert.rejects(fetchRecipientPages(async()=>({items:[]})),/incomplete page/);
 });
 
+test("parallel recipients retain growing pagination and deterministic order", async () => {
+  let active = 0, maxActive = 0;
+  const calls = [];
+  const fake = async url => {
+    const page = Number(new URL("https://test.invalid"+url).searchParams.get("page"));
+    calls.push(page); active++; maxActive=Math.max(active,maxActive);
+    await new Promise(resolve=>setTimeout(resolve,10)); active--;
+    return {page,pages:page===1?2:7,items:[{id:"v"+page,name:"Vendor "+page}]};
+  };
+  const {fetchRecipientPages} = recipientHelpers(fake);
+  const rows = await fetchRecipientPages(fake);
+  assert.deepEqual(rows.map(v=>v.id),Array.from({length:7},(_,i)=>"v"+(i+1)));
+  assert.deepEqual(calls,[1,2,3,4,5,6,7]);
+  assert.ok(maxActive>1&&maxActive<=4);
+});
+
 test("favourite heart stays distinct from the verification tick and green verification wins card tone", () => {
   const ts = require("typescript");
   const React = require("react");

@@ -1,7 +1,7 @@
 import { collectionFields, rfqSubmissionClosesAt, resolveRfqSubmissionClosesAt } from "../../../../lib/rfq-collection";
 import { ensureRfqShortSharePath, isRfqShareCode, matchesRfqShareCode } from "@/lib/rfq-short-link";
 import crypto from "crypto";
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import {
   dbConfigured,
   withSqlTransaction,
@@ -584,20 +584,9 @@ async function listVendors(req: NextRequest) {
   }
   const whereSql = `where ${where.join(" and ")}`;
 
-  const totalRow = await sqlOne<any>(`select count(*)::int as total from vendors v ${whereSql}`, params);
-  if (num(totalRow?.total) === 0 && !materialId && !serviceId) {
-    const sourceRow = await sqlOne<any>(
-      `select count(*)::int as total from vendors v where v.is_active = true and v.is_public_directory = true`
-    );
-    if (num(sourceRow?.total) === 0) {
-      console.warn("[vendors] vendors source is empty; using bundled public fallback");
-      return json(fallbackVendors(url.searchParams));
-    }
-    // A truthful filtered-zero result must remain zero.
-    return json({ total: 0, page, limit, pages: 1, items: [] });
-  }
   const listParams = [...params, limit, (page - 1) * limit];
-  const rows = await sql<any>(
+  const countRequest = sqlOne<any>(`select count(*)::int as total from vendors v ${whereSql}`, params);
+  const rowsRequest = sql<any>(
     `select v.*,
             ${VENDOR_BUILDER_VERIFIED_SQL} as phone_confirmed_by_builder,
             ${VENDOR_SELF_VERIFIED_SQL} as phone_confirmed_by_vendor
@@ -614,6 +603,19 @@ async function listVendors(req: NextRequest) {
       listParams
     );
   });
+
+  const [totalRow, rows] = await Promise.all([countRequest, rowsRequest]);
+  if (num(totalRow?.total) === 0 && !materialId && !serviceId) {
+    const sourceRow = await sqlOne<any>(
+      `select count(*)::int as total from vendors v where v.is_active = true and v.is_public_directory = true`
+    );
+    if (num(sourceRow?.total) === 0) {
+      console.warn("[vendors] vendors source is empty; using bundled public fallback");
+      return json(fallbackVendors(url.searchParams));
+    }
+    // A truthful filtered-zero result must remain zero.
+    return json({ total: 0, page, limit, pages: 1, items: [] });
+  }
 
   const total = num(totalRow?.total);
   return json({
@@ -2595,14 +2597,17 @@ async function ensureRfqForRequirement(
     }
   }
 
-  for (const item of lineItems) {
+  for (let offset = 0; offset < lineItems.length; offset += 250) {
+    const batch = lineItems.slice(offset, offset + 250);
+    const itemArgs: any[] = [];
+    const itemValues = batch.map(item => `(${inClause([newId("rli"), rfq.id, item.id], itemArgs)})`);
     await sql(
-      `insert into rfq_line_items (id, rfq_id, requirement_line_item_id) values ($1, $2, $3) on conflict do nothing`,
-      [newId("rli"), rfq.id, item.id]
+      `insert into rfq_line_items (id, rfq_id, requirement_line_item_id) values ${itemValues.join(", ")} on conflict do nothing`, itemArgs
     );
+    const claimArgs: any[] = [];
+    const claimValues = batch.map(item => `(${inClause([item.id, rfq.id], claimArgs)}, now())`);
     await sql(
-      `insert into active_rfq_line_item_claims (requirement_line_item_id, rfq_id, created_at) values ($1, $2, now()) on conflict do nothing`,
-      [item.id, rfq.id]
+      `insert into active_rfq_line_item_claims (requirement_line_item_id, rfq_id, created_at) values ${claimValues.join(", ")} on conflict do nothing`, claimArgs
     );
   }
 
@@ -2640,8 +2645,13 @@ async function createRequirement(user: SessionUser, body: any) {
   const instructions = body.instructions ? String(body.instructions).trim() : null;
 
   const processed: any[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
+  const lookupCache = new Map<string, Promise<any>>();
+  const lookup = <T,>(key: string, load: () => Promise<T>): Promise<T> => {
+    let result = lookupCache.get(key);
+    if (!result) { result = load(); lookupCache.set(key, result); }
+    return result;
+  };
+  const processItem = async (item: any, i: number) => {
     const quantity = Number(item.quantity);
     const unit = String(item.unit || "").trim();
     if (!Number.isSafeInteger(quantity) || quantity <= 0) fail(400, `Line item #${i + 1} quantity must be greater than zero`);
@@ -2657,11 +2667,11 @@ async function createRequirement(user: SessionUser, body: any) {
     let categoryId = item.category_id || null;
     let subcategoryId = item.subcategory_id || null;
     if (subcategoryId) {
-      const sub = await sqlOne<any>("select category_id, name from material_subcategories where id = $1", [subcategoryId]);
+      const sub = await lookup(`subcategory:${subcategoryId}`, () => sqlOne<any>("select category_id, name from material_subcategories where id = $1", [subcategoryId]));
       if (!sub || (categoryId && categoryId !== sub.category_id)) fail(400, "Check the selected subcategory.");
       categoryId = sub.category_id;
       subcategoryName = sub.name;
-    } else if (categoryId && !await sqlOne("select id from material_categories where id = $1", [categoryId])) {
+    } else if (categoryId && !await lookup(`category:${categoryId}`, () => sqlOne("select id from material_categories where id = $1", [categoryId]))) {
       fail(400, "Invalid material category.");
     }
     if (materialId && serviceId) fail(400, "Choose either a material or a service.");
@@ -2669,7 +2679,8 @@ async function createRequirement(user: SessionUser, body: any) {
       if (!materialId || (item.product_variant_id && !item.product_id) || (item.orderable_variant_id && !item.product_variant_id)) {
         fail(400, "Select a complete product path.");
       }
-      const paths = await verifiedProductPaths(materialId);
+      const selectedMaterialId = materialId;
+      const paths = await lookup(`products:${selectedMaterialId}`, () => verifiedProductPaths(selectedMaterialId));
       const path = paths.find(row => (!item.brand_id || row.brand_id === item.brand_id)
         && (!item.product_id || row.product_id === item.product_id)
         && (!item.product_variant_id || row.variant_id === item.product_variant_id)
@@ -2679,12 +2690,12 @@ async function createRequirement(user: SessionUser, body: any) {
       item.selected_variant_label = item.product_variant_id ? path.variant_name : null;
     }
     if (materialId) {
-      const mat = await sqlOne<any>(
+      const mat = await lookup(`material:${materialId}`, () => sqlOne<any>(
         `select m.id, m.name, m.category_id, m.subcategory_id, s.name as subcategory_name from materials m
          left join material_subcategories s on s.id = m.subcategory_id
          where m.id = $1 and m.is_active`,
         [materialId]
-      );
+      ));
       if (!mat) fail(400, `Invalid material ID: '${materialId}' not found in catalogue`);
       if ((categoryId && categoryId !== mat.category_id) || (subcategoryId && subcategoryId !== mat.subcategory_id))
         fail(400, "Material does not match the selected category.");
@@ -2694,12 +2705,12 @@ async function createRequirement(user: SessionUser, body: any) {
       if (subcategoryName === "General" && mat.subcategory_name) subcategoryName = mat.subcategory_name;
     }
     if (serviceId) {
-      const svc = await sqlOne<any>(
+      const svc = await lookup(`service:${serviceId}`, () => sqlOne<any>(
         `select s.id, s.name, s.service_category_id, s.provider_type, sc.name as category_name from services s
          left join service_categories sc on sc.id = s.service_category_id
          where s.id = $1 or s.service_code = $1`,
         [serviceId]
-      );
+      ));
       if (!svc) fail(400, `Invalid service ID: '${serviceId}' not found in service catalogue`);
       serviceId = svc.id;
       if (!serviceCategoryId) serviceCategoryId = svc.service_category_id;
@@ -2714,7 +2725,7 @@ async function createRequirement(user: SessionUser, body: any) {
 
     if (!materialName) fail(400, `Line item #${i + 1} material or service name is required`);
 
-    processed.push({
+    return {
       material_id: materialId, category_id: categoryId, subcategory_id: subcategoryId,
       service_id: serviceId,
       service_category_id: serviceCategoryId,
@@ -2733,7 +2744,10 @@ async function createRequirement(user: SessionUser, body: any) {
       orderable_variant_id: item.orderable_variant_id ? String(item.orderable_variant_id).trim() || null : null,
       selected_product_label: item.selected_product_label ? String(item.selected_product_label).trim() || null : null,
       selected_variant_label: item.selected_variant_label ? String(item.selected_variant_label).trim() || null : null,
-    });
+    };
+  };
+  for (let offset = 0; offset < items.length; offset += 6) {
+    processed.push(...await Promise.all(items.slice(offset, offset + 6).map((item: any, i: number) => processItem(item, offset + i))));
   }
 
   const hasService = processed.some((p) => p.service_id || ["service", "labour", "equipment"].includes(p.requirement_kind));
@@ -2752,90 +2766,93 @@ async function createRequirement(user: SessionUser, body: any) {
     }
   }
 
-  let requirement: any = null;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const code = await nextSequential3(todayCode("REQ"), "requirements", "requirement_code");
-    try {
-      requirement = await sqlOne<any>(
-        `insert into requirements
-          (id, requirement_code, org_id, project_id, title, requirement_type, source, external_id, status, delivery_address, delivery_date, instructions, contact_name, contact_phone, created_by, created_at, updated_at)
-         values ($1, $2, $3, $4, $5, $6, 'portal', null, 'rfq_created', $7, $8, $9, $10, $11, $12, now(), now())
-         returning *`,
-        [newId("req"), code, user.org_id, projectId, title, reqType, deliveryAddress, deliveryDate, instructions, contactName, contactPhone, user.id]
-      );
-      break;
-    } catch (error: any) {
-      if (isUniqueViolation(error, ["requirement_code", "ix_requirements_requirement_code"]) && attempt < 4) {
-        continue;
+  // Commit requirement, all line items, RFQ, claims and audit as one unit.
+  return withSqlTransaction(async () => {
+    let requirement: any = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const code = await nextSequential3(todayCode("REQ"), "requirements", "requirement_code");
+      try {
+        requirement = await sqlOne<any>(
+          `insert into requirements
+            (id, requirement_code, org_id, project_id, title, requirement_type, source, external_id, status, delivery_address, delivery_date, instructions, contact_name, contact_phone, created_by, created_at, updated_at)
+           values ($1, $2, $3, $4, $5, $6, 'portal', null, 'rfq_created', $7, $8, $9, $10, $11, $12, now(), now())
+           returning *`,
+          [newId("req"), code, user.org_id, projectId, title, reqType, deliveryAddress, deliveryDate, instructions, contactName, contactPhone, user.id]
+        );
+        break;
+      } catch (error: any) {
+        if (isUniqueViolation(error, ["requirement_code", "ix_requirements_requirement_code"]) && attempt < 4) {
+          continue;
+        }
+        throw error;
       }
-      throw error;
     }
-  }
 
-  const insertedItems: any[] = [];
-  for (const item of processed) {
-    const rliId = newId("rli");
-    await sql(
-      `insert into requirement_line_items
-        (id, requirement_id, material_id, service_id, service_category_id, requirement_kind, material_name, subcategory_name, quantity, unit, duration_text, capacity_or_workers, target_price_paise, spec_notes, brand_id, product_id, product_variant_id, orderable_variant_id, selected_product_label, selected_variant_label, category_id, subcategory_id)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
-      [
-        rliId,
-        requirement.id,
-        item.material_id,
-        item.service_id,
-        item.service_category_id,
-        item.requirement_kind,
-        item.material_name,
-        item.subcategory_name,
-        item.quantity,
-        item.unit,
-        item.duration_text,
-        item.capacity_or_workers,
-        item.target_price_paise,
-        item.spec_notes,
-        item.brand_id,
-        item.product_id,
-        item.product_variant_id,
-        item.orderable_variant_id,
-        item.selected_product_label,
-        item.selected_variant_label,
-        item.category_id, item.subcategory_id,
-      ]
-    );
-    insertedItems.push({ id: rliId, ...item });
-  }
+    const insertedItems = processed.map(item => ({ id: newId("rli"), ...item }));
+    for (let offset = 0; offset < insertedItems.length; offset += 250) {
+      const args: any[] = [];
+      const values = insertedItems.slice(offset, offset + 250).map(item => `(${inClause(
+        [
+          item.id,
+          requirement.id,
+          item.material_id,
+          item.service_id,
+          item.service_category_id,
+          item.requirement_kind,
+          item.material_name,
+          item.subcategory_name,
+          item.quantity,
+          item.unit,
+          item.duration_text,
+          item.capacity_or_workers,
+          item.target_price_paise,
+          item.spec_notes,
+          item.brand_id,
+          item.product_id,
+          item.product_variant_id,
+          item.orderable_variant_id,
+          item.selected_product_label,
+          item.selected_variant_label,
+          item.category_id, item.subcategory_id,
+        ], args)})`);
+      await sql(
+        `insert into requirement_line_items
+          (id, requirement_id, material_id, service_id, service_category_id, requirement_kind, material_name, subcategory_name, quantity, unit, duration_text, capacity_or_workers, target_price_paise, spec_notes, brand_id, product_id, product_variant_id, orderable_variant_id, selected_product_label, selected_variant_label, category_id, subcategory_id)
+         values ${values.join(", ")}`, args
+      );
+    }
 
-  // Automatically create RFQ & shareable vendor form link right on requirement submission
-  const rfq = await ensureRfqForRequirement(requirement, insertedItems, {
-    eligibilityMode, eligibilityLocation, submissionDeadline: body.submission_deadline || null, submissionTiming
-  });
+    // Automatically create RFQ & shareable vendor form link right on requirement submission
+    const rfq = await ensureRfqForRequirement(requirement, insertedItems, {
+      eligibilityMode, eligibilityLocation, submissionDeadline: body.submission_deadline || null, submissionTiming
+    });
 
-  await audit("REQUIREMENT_CREATED", "requirement", requirement.id, {
-    orgId: user.org_id,
-    userId: user.id,
-    details: {
+    await audit("REQUIREMENT_CREATED", "requirement", requirement.id, {
+      orgId: user.org_id,
+      userId: user.id,
+      details: {
+        requirement_code: requirement.requirement_code,
+        items_count: processed.length,
+        project_id: projectId,
+        rfq_number: rfq?.rfq_number || null,
+      },
+    });
+
+    return json({
+      status: "success",
+      id: requirement.id,
+      requirement_id: requirement.id,
       requirement_code: requirement.requirement_code,
+      requirement_type: requirement.requirement_type || reqType,
+      eligibility_mode: rfq?.eligibility_mode || eligibilityMode,
+      eligibility_location: rfq?.eligibility_location ?? eligibilityLocation,
+      title: requirement.title,
       items_count: processed.length,
-      project_id: projectId,
+      rfq_id: rfq?.id || null,
       rfq_number: rfq?.rfq_number || null,
-    },
-  });
-
-  return json({
-    status: "success",
-    id: requirement.id,
-    requirement_id: requirement.id,
-    requirement_code: requirement.requirement_code,
-    requirement_type: requirement.requirement_type || reqType,
-    eligibility_mode: rfq?.eligibility_mode || eligibilityMode,
-    eligibility_location: rfq?.eligibility_location ?? eligibilityLocation,
-    title: requirement.title,
-    items_count: processed.length,
-    rfq_id: rfq?.id || null,
-    rfq_number: rfq?.rfq_number || null,
-    ...collectionFields(rfq),
-    vendor_form_path: rfq ? `/quote/${rfq.id}` : `/quote/${requirement.id}`,
+      ...collectionFields(rfq),
+      vendor_form_path: rfq ? `/quote/${rfq.id}` : `/quote/${requirement.id}`,
+    });
   });
 }
 
@@ -3930,30 +3947,29 @@ async function inviteVendorsForRfq(user: SessionUser, rfqId: string, body: any) 
   }
 
   const vendorEligibility = new Map<string, boolean>();
-  if (vendorIds.length > 20) {
-    // Large, reviewed All-vendor selections must not time out on per-vendor queries.
-    const params: any[] = [rfq.org_id];
-    const placeholders = inClause(vendorIds, params);
-    const eligible = await sql<any>(
-      `select id from vendors where id in (${placeholders}) and is_active = true
-         and (is_public_directory = true or exists (
-           select 1 from external_vendor_references evr
-           where evr.shadow_vendor_id = vendors.id and evr.org_id = $1
-         ))`,
-      params
-    );
-    const eligibleIds = new Set(eligible.map(v => String(v.id)));
-    for (const vid of vendorIds) vendorEligibility.set(vid, eligibleIds.has(vid));
-  } else for (const vid of vendorIds) {
+  if (vendorIds.length === 1) {
+    const vid = vendorIds[0];
     const exists = await sqlOne<any>(
       `select id from vendors where id = $1 and is_active = true
          and (is_public_directory = true or exists (
            select 1 from external_vendor_references evr
            where evr.shadow_vendor_id = vendors.id and evr.org_id = $2
-         ))`,
-      [vid, rfq.org_id]
+         ))`, [vid, rfq.org_id]
     );
     vendorEligibility.set(vid, Boolean(exists));
+  } else for (let offset = 0; offset < vendorIds.length; offset += 500) {
+    const batch = vendorIds.slice(offset, offset + 500);
+    const params: any[] = [rfq.org_id];
+    const placeholders = inClause(batch, params);
+    const eligible = await sql<any>(
+      `select id from vendors where id in (${placeholders}) and is_active = true
+         and (is_public_directory = true or exists (
+           select 1 from external_vendor_references evr
+           where evr.shadow_vendor_id = vendors.id and evr.org_id = $1
+         ))`, params
+    );
+    const eligibleIds = new Set(eligible.map(v => String(v.id)));
+    for (const vid of batch) vendorEligibility.set(vid, eligibleIds.has(vid));
   }
 
   const hasInvalidExplicitVendor = vendorIds.some(
@@ -3963,28 +3979,18 @@ async function inviteVendorsForRfq(user: SessionUser, rfqId: string, body: any) 
     fail(400, "One or more selected vendors could not be invited.");
   }
 
-  if (vendorIds.length > 20) {
-    const eligibleIds = vendorIds.filter(vid => vendorEligibility.get(vid));
-    for (let offset = 0; offset < eligibleIds.length; offset += 500) {
-      const args: any[] = [];
-      const values = eligibleIds.slice(offset, offset + 500).map(vid => {
-        const i = args.length;
-        args.push(newId("rvi"), rfq.id, vid, crypto.randomBytes(24).toString("hex"));
-        return `($${i+1},$${i+2},$${i+3},'invited',$${i+4},now(),now())`;
-      });
-      await sql(
-        `insert into rfq_vendor_invitations (id, rfq_id, vendor_id, status, token_nonce, created_at, updated_at)
-         values ${values.join(", ")} on conflict (rfq_id, vendor_id) do nothing`,
-        args
-      );
-    }
-  } else for (const vid of vendorIds) {
-    if (!vendorEligibility.get(vid)) continue;
+  const eligibleIds = vendorIds.filter(vid => vendorEligibility.get(vid));
+  for (let offset = 0; offset < eligibleIds.length; offset += 500) {
+    const args: any[] = [];
+    const values = eligibleIds.slice(offset, offset + 500).map(vid => {
+      const i = args.length;
+      args.push(newId("rvi"), rfq.id, vid, crypto.randomBytes(24).toString("hex"));
+      return `($${i+1},$${i+2},$${i+3},'invited',$${i+4},now(),now())`;
+    });
     await sql(
       `insert into rfq_vendor_invitations (id, rfq_id, vendor_id, status, token_nonce, created_at, updated_at)
-       values ($1, $2, $3, 'invited', $4, now(), now())
-       on conflict (rfq_id, vendor_id) do nothing`,
-      [newId("rvi"), rfq.id, vid, crypto.randomBytes(24).toString("hex")]
+       values ${values.join(", ")} on conflict (rfq_id, vendor_id) do nothing`,
+      args
     );
   }
 
@@ -5958,6 +5964,7 @@ async function submitQuote(req: NextRequest, body: any) {
       entityType: "quote",
       entityId: quoteResult.quote_id,
       eventId: `evt_quote_${quoteResult.quote_id}`,
+      deferDelivery: typeof after === "function" ? task => after(task) : undefined,
       rfq,
       reqRow,
       quote: committedQuoteRow,
@@ -11267,7 +11274,18 @@ async function dispatch(req: NextRequest, path: string[]) {
 async function handle(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   try {
     const { path } = await ctx.params;
-    return await dispatch(req, path || []);
+    const started = performance.now();
+    const response = await dispatch(req, path || []);
+    try {
+      response.headers.set("Server-Timing", `app;dur=${(performance.now() - started).toFixed(1)}`);
+      const route = (path || []).join("/");
+      if (dbConfigured() && req.method === "GET" && response.status === 200 &&
+          !req.headers.has("authorization") && !req.headers.has("cookie") &&
+          ["catalogue/categories", "catalogue/materials", "services", "services/categories"].includes(route)) {
+        response.headers.set("Cache-Control", "public, max-age=10, s-maxage=30, stale-while-revalidate=30");
+      }
+    } catch { /* Instrumentation must never change the response. */ }
+    return response;
   } catch (error: any) {
     if (error instanceof SigningConfigError) {
       console.error("[api-catchall] SigningConfigError:", error?.message);
