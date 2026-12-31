@@ -872,6 +872,7 @@ export default function VendorPortalPage() {
           💬 WhatsApp Notifications
         </button>
 
+        <Link href="/portal/vendor/sponsorship" className="px-5 py-2.5 font-black text-xs uppercase tracking-wider border-2 border-[#2C2624] bg-[#E1F5FD] text-[#164D69] shadow-[3px_3px_0px_#2C2624] hover:bg-white">◆ Premium & Daily Bidding</Link>
       </div>
 
       {/* TAB 1: ACTIVE RFQS & DIRECT QUOTING */}

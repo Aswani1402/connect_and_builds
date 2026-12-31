@@ -6,6 +6,8 @@ import React, { useEffect, useRef, useState } from "react";
 import RequirementPicker, { goods } from "./RequirementPicker";
 import Link from "next/link";
 import { fetchApi } from "@/lib/api";
+import { prioritizeExisting, type SponsorMatch } from "@/lib/sponsorship-policy";
+import { PromotionBadge } from "@/components/sponsorship/PromotionBadge";
 import VendorInviteLinksPanel from "@/components/procurement/VendorInviteLinksPanel";
 import { isRfqSubmissionOpen } from "@/lib/rfq-history";
 import {
@@ -232,11 +234,13 @@ export default function RequirementFormView({
   const [linkOnly, setLinkOnly] = useState(false);
   const [recipientLoading, setRecipientLoading] = useState(false);
   const [recipientNotice, setRecipientNotice] = useState<string | null>(null);
+  const [sponsoredMatches, setSponsoredMatches] = useState<Record<string,SponsorMatch>>({});
   const [loadedMappingKey, setLoadedMappingKey] = useState<string | null>(null);
   const recipientRequest = useRef(0);
   const changeRecipientMode = (next: RecipientMode) => {
     recipientRequest.current++;
     setRecipientMode(next);
+    setSponsoredMatches({});
     setSelectedVendors([]);
     setRecipientNotice(null);
     setRecipientLoading(false);
@@ -249,6 +253,7 @@ export default function RequirementFormView({
     const request = ++recipientRequest.current;
     const mode = recipientMode;
     const requestedMappingKey = mappingKey;
+    setSponsoredMatches({});
     setSelectedVendors([]);
     setLoadedMappingKey(null);
     setAllVendorsConfirmed(false);
@@ -278,7 +283,19 @@ export default function RequirementFormView({
       }
       if (request !== recipientRequest.current) return;
       setSelectedVendors(vendors);
-      if (mode === "matching") setLoadedMappingKey(requestedMappingKey);
+      if (mode === "matching") {
+        setLoadedMappingKey(requestedMappingKey);
+        // Independent read-only recommendation; no new recipients or notifications.
+        // A delayed result cannot resurrect a removed vendor or change another mode.
+        const targets = reqItems.flatMap(it=>it.material_id?[{kind:'material',id:it.material_id}]:it.service_id?[{kind:'service',id:it.service_id}]:[]);
+        if(token && targets.length && targets.length<=60) {
+          fetchApi<{enabled:boolean;matches:SponsorMatch[]}>("/sponsorship/matches",{method:"POST",headers:{Authorization:`Bearer ${token}`},body:JSON.stringify({targets})})
+            .then(result=>{if(request!==recipientRequest.current||!result.enabled||!Array.isArray(result.matches))return;
+              const mapped:Record<string,SponsorMatch>={};for(const match of result.matches)mapped[match.vendor_id]=match;
+              setSponsoredMatches(mapped);setSelectedVendors(previous=>prioritizeExisting(previous,result.matches));
+            }).catch(()=>{});
+        }
+      }
       setRecipientNotice(notice + (vendors.length ? " Review the recipient list before sending." : " No invitations will be sent. Choose another recipient mode or create a shareable RFQ link only."));
     } catch (e: any) {
       if (request === recipientRequest.current) setRecipientNotice(e?.message || "Could not load recipient list.");
@@ -332,6 +349,7 @@ export default function RequirementFormView({
     setAllVendorsConfirmed(false);
     if (!directVendorFlow && recipientMode === "matching") {
       recipientRequest.current++;
+      setSponsoredMatches({});
       setSelectedVendors([]);
       setLoadedMappingKey(null);
       setRecipientLoading(false);
@@ -1352,6 +1370,7 @@ export default function RequirementFormView({
                       if (value === "link") {
                         recipientRequest.current++;
                         setLinkOnly(true);
+                        setSponsoredMatches({});
                         setSelectedVendors([]);
                         setLoadedMappingKey(null);
                         setRecipientLoading(false);
@@ -1372,9 +1391,10 @@ export default function RequirementFormView({
                       </button>
                       {recipientNotice && <p role="status" className="text-[11px] font-semibold">{recipientNotice}</p>}
                       <p className="text-[11px] font-bold">Selected recipients: {selectedVendors.length}</p>
+                      {recipientMode === "matching" && selectedVendors.some(v=>sponsoredMatches[v.id]) && <p className="text-[11px] font-semibold text-[#164D69]">Sponsored matches appear first (Diamond, then daily category ranks). Review or remove any supplier before submitting. No additional invitations were added.</p>}
                       {selectedVendors.length > 0 && (
                         <ul className="max-h-48 overflow-auto space-y-1 text-[11px] font-bold">
-                          {selectedVendors.map(v => <li key={v.id} className="flex items-center justify-between gap-2">{v.name}
+                          {selectedVendors.map(v => <li key={v.id} className="flex items-center justify-between gap-2"><span>{v.name} {recipientMode === "matching" && sponsoredMatches[v.id] && <PromotionBadge badge={sponsoredMatches[v.id].badge} rank={sponsoredMatches[v.id].rank}/>}</span>
                             {recipientMode !== "all" && <button type="button" aria-label={`Remove supplier ${v.name}`} onClick={() => setSelectedVendors(prev => prev.filter(x => x.id !== v.id))}>Remove</button>}
                           </li>)}
                         </ul>

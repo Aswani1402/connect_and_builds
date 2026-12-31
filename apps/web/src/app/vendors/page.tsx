@@ -5,6 +5,7 @@ import { fetchApi } from "@/lib/api";
 import { isVendorDisplayVerified, VendorVerificationTick } from "@/components/vendors/VendorVerificationTick";
 import { VendorFavouriteHeart, vendorCardTone } from "@/components/vendors/VendorFavouriteHeart";
 import { MapPin, Phone } from "lucide-react";
+import PromotionBoard from "@/components/sponsorship/PromotionBoard";
 
 interface Vendor {
   id: string;
@@ -319,8 +320,9 @@ export default function VendorsDirectoryPage() {
             suppliers, ready-mix yards, quarry operators, and fabricators.
           </p>
         </div>
-        <div className="text-xs font-black uppercase tracking-wide text-[#B94D24]">
-          {loading ? "Loading…" : `${vendors.length} shown`}
+        <div className="space-y-2 sm:text-right text-xs font-black uppercase tracking-wide text-[#B94D24]">
+          <a href="/vendors/featured" className="inline-block border-2 border-[#286A8F] bg-[#E1F5FD] px-3 py-2 text-[#164D69] shadow-[2px_2px_0px_#2C2624]">◆ Premium & Daily Top 10 →</a>
+          <p>{loading ? "Loading…" : `${vendors.length} shown`}</p>
         </div>
       </div>
 
@@ -476,6 +478,10 @@ export default function VendorsDirectoryPage() {
         </label>
       </div>
 
+      {/* Separate paid placements; organic list, trust and favourite cards stay unchanged. */}
+      {!search && !verifiedOnly && Boolean(materialFilter) !== Boolean(serviceFilter) && (
+        <PromotionBoard materialId={materialFilter} serviceId={serviceFilter} town={town} />
+      )}
       {/* Vendors grid */}
       {loading ? (
         <div className="border-4 border-[#2C2624] bg-white py-16 text-center text-sm font-black uppercase tracking-wide text-[#2C2624] shadow-[4px_4px_0px_#2C2624]">

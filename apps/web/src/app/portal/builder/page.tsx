@@ -912,6 +912,7 @@ export default function BuilderPortalPage() {
             >
               RFQs ({rfqs.length})
             </button>
+            <Link href="/vendors/featured" className="px-3 py-1.5 text-xs font-black uppercase border-2 border-[#286A8F] bg-[#E1F5FD] text-[#164D69] hover:bg-white transition">◆ Featured Suppliers</Link>
             <Link
               href="/portal/builder/approvals"
               className="px-3 py-1.5 text-xs font-black uppercase border-2 border-[#2C2624] bg-white text-[#2C2624] hover:bg-[#B94D24] transition"
