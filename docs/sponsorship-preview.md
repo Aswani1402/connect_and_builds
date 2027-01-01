@@ -1,15 +1,14 @@
-# Connect and Build: premium and daily bidding (local preview)
+# Connect and Build: fixed Diamond and capped category board (local preview)
 
-## Approved product rules
-- Diamond is a separate fixed **₹500 per calendar month** subscription; no recurring auto-debit. Other premium packages may range ₹100–₹500, but their prices/benefits are not yet configured. Paying a lower amount does not qualify for Diamond.
-- Daily bidding opens at **₹10**, and every new leading cumulative bid must increase the highest eligible bid by at least **₹10**. No ₹500 daily policy cap. The independent board is scoped to a material subcategory or service category. Gold, Silver, Bronze and 4–10 are ranked by confirmed cumulative bids; ties in existing data use earlier acceptance.
-- Day closes at midnight IST; confirmed old bids remain in history, not current rankings. The independent monthly subscription does not reset with the day.
-- Simulation only: prior cumulative bid in the same category/day offsets a raise; unspent test balance carries forward. Previously used daily bid credit expires at midnight. This credit treatment is a proposed reversible simulation, not approved financial terms. Actual refunds, pricing for other packages, taxes and provider checkout require separate decisions.
-- Matching uses approved catalogue mappings; builder recipient preview only reorders previously selected eligible IDs. No automatic RFQ sends or messaging in this release.
+## Approved model
+- **Diamond ₹500 per calendar-month term**, independent from bidding. No recurring debit, no automatic rebid. Lower-priced packages are not implemented. Current test term is one calendar month from purchase in IST.
+- Independent board per approved material subcategory or service category. Opening ₹10, minimum increase to own cumulative bid ₹10; a bidder may come in below the leader. Example ₹100 Gold, ₹80 Silver, ₹20 Bronze, ₹10 paid Top10. Whole rupees only, absolute ₹499 cap. Minimum own raise is always ₹10: ₹489→₹499 valid, ₹490→₹499 invalid. A first ₹499 bid is valid; a previous bid ₹490–₹498 has no eligible further raise. Ties are earliest confirmed acceptance, then bid ID. A bid that cannot enter Top10 is rejected before debit.
+- Board remains open across days until a confirmed cumulative **₹499**. That exact accepted instant freezes the whole Top10 (including unfilled positions) for 720 hours. Last accepted bid and freeze are committed atomically. The frozen snapshot contains immutable rank IDs. Only currently eligible active/public/catalogue-matched suppliers show; a missing rank stays missing, never promotes a lower rank. End-time is exclusive. At expiry the archived snapshot remains in history; the next board is empty until a first accepted ₹10+ bid. A stale cycle token cannot debit money.
+- Test wallet: same-cycle past paid cumulative amount offsets a raise; unused test balance carries forward. Old used credit expires when the cycle ends. This is simulation; real provider, tax, refund/credit rollover policies require separate approval. Legacy day-scoped bid and ledger rows retained as history, not automatically converted into live ranked cycles.
+- Paid rank and Diamond are not verification, delivery performance, customer reviews, or quote quality. No delivery/review metric exists on this sponsorship board and no rating is fabricated. Builder matching only reorders existing reviewed eligible recipients. No automatic RFQ sends or advertisements.
 
 ## Safe local preview
-Use a fresh loopback PostgreSQL DB named `nb_test_sponsor_*`. Never use production .env files or credentials. Override all database variables explicitly.
-
+Use fresh loopback PostgreSQL DB `nb_test_sponsor_*`. Never use production env files/credentials. Override all DB URLs.
 ```
 DATABASE_URL=postgresql://postgres:<local_password>@127.0.0.1:5432/nb_test_sponsor_preview
 DIRECT_URL=<same local URL>
@@ -21,24 +20,19 @@ NODE_ENV=development
 JWT_SECRET_KEY=<disposable secret, at least 16 characters>
 RFQ_INVITE_SECRET=<disposable secret, at least 16 characters>
 ```
+Apply Alembic to `0054_promotion_cycles`. Use disposable vendor administrator with one active public profile and approved catalogue mapping. Run `npm ci`, `npm run dev` from apps/web. Open Vendor Dashboard → Premium & Category Bidding; public board /vendors/featured. Test wallet rejects production/Vercel, non-loopback and non-test database names and mismatched current_database(), disabled flags, and non-vendor-admin sessions. Test payment references are excluded from regular discovery. Both flags stay OFF in production.
 
-Apply Alembic through `0053_promotion_test_ledger`. Use a disposable vendor administrator with one active public vendor record, and an approved material/service mapping. Run `npm ci`, then `npm run dev` from apps/web. Sign in and open **Vendor Dashboard → Sponsorship**. Public board is **/vendors/featured**; both test flags must be off in production.
+### Browser journey
+1. Top up test ₹100/500/1,000; activate ₹500 Diamond. No real payment.
+2. Choose category, A bids ₹100; B ₹80; C ₹20; D ₹10. Verify same cycle after midnight, no daily charge/reset.
+3. Raise a lower bid (test charge only difference), fill ten ranks; reject outside-Top10 and >₹499 without debit. Confirm ₹499 to lock all ranks for 30 days, including empty slots.
+4. Try bidding while frozen; should reject. Hide/deactivate a frozen supplier and confirm rank gap remains. Snapshot and historical receipt remain. After simulated expiry board empty; old checkout conflict; new cycle starts at ₹10, no autocharge.
+5. Verify private wallet and history isolation and unchanged verified badge.
 
-The test wallet API is closed in production builds, on Vercel, on non-loopback DBs, with non-test database names, or without both flags. It also verifies `current_database()`. The endpoints require a vendor administrator and derive vendor ownership from the signed session. Test references begin `TEST:` and are excluded from regular sponsorship discovery and private status when the wallet flag is off.
+POST /api/v1/sponsorship/test-wallet needs Idempotency-Key (16–80 ASCII alphanumeric/dash/underscore). GET with scope_kind/scope_id returns current cycle_token and expected debit inputs. Example body:
+`{"kind":"bid","scope":{"kind":"material_subcategory","id":"<approved id>"},"cycle_token":"<exact GET token>","amount_paise":"2000","expected_debit_paise":"1000"}`.
+Amounts are integer-paise strings. Replay exact body/key returns same receipt; key reused for different body conflicts. Other bodies: `{"kind":"topup","amount_paise":"10000"}`, `{"kind":"diamond"}`.
+Transactions lock vendor and category rows, verify scope, current cycle, balance, cap and Top10 before debit, then freeze and persist rank snapshot and idempotent receipt atomically. No real checkout.
 
-### Test sequence
-1. Top up simulated ₹100, ₹500, or ₹1,000. No provider is contacted.
-2. Activate Diamond using simulated ₹500; active term is one calendar month in IST. Repeating an active purchase is refused.
-3. Choose an approved catalogue category. A first ₹10 bid succeeds; a concurrent competing ₹10 loses; next minimum is ₹20. A ₹20 previous bid raised to ₹30 costs only ₹10 in that day/category.
-4. Reopen the public board: Diamond separate from daily Gold, Silver, Bronze and top 10.
-5. Confirm test balance and history; old-day bid requests return conflict. No verification flag is changed.
-6. Cross-tenant or non-admin signed sessions cannot access the private test wallet.
-
-`POST /api/v1/sponsorship/test-wallet` requires `Idempotency-Key` (16–80 ASCII alphanumeric, dash, underscore). Body: `{"kind":"topup","amount_paise":"10000"}`, `{"kind":"diamond"}`, or `{"kind":"bid","scope":{"kind":"material_subcategory","id":"<approved id>"},"bid_day":"YYYY-MM-DD","amount_paise":"2000","expected_debit_paise":"1000"}`. Amounts are integer-paise strings. Repeat the exact request with the same key after uncertain outcome; changed payload with same key conflicts. Read current wallet and quote via GET with optional scope_kind/scope_id.
-
-The ledger and sponsored records are written inside one PostgreSQL transaction with an authenticated vendor row lock, category row lock for bidding, current server clock recheck, balance check, and idempotent receipt. No test action modifies vendor verification or sends an RFQ. This is NOT a real-money wallet/payment gateway.
-
-## Verification and promotion gates
-- Run full web suites with no production variables. PostgreSQL-gated sponsorship tests need **separate fresh** migrated disposable databases: `CB_SPONSORSHIP_TEST_DATABASE_URL` and `CB_SPONSORSHIP_WALLET_TEST_DATABASE_URL`. Each requires a matching loopback test database.
-- Verify populated 0051→0053 migration, current daily reset, monthly term, competing bid, replay and isolation. Use local browser to verify mobile/desktop.
-- No real provider checkout, refunds, actual billing, automatic RFQs, SMS/WhatsApp, or production flag activation. Retain feature flags off; request approval separately for production migration/deployment and all real financial/notification activation.
+## Verification gates
+Full web suite/typecheck/build. PG-gated sponsorship tests need separate fresh empty migrated test DBs: CB_SPONSORSHIP_TEST_DATABASE_URL and CB_SPONSORSHIP_WALLET_TEST_DATABASE_URL. Rehearse populated actual 0053→0054 migration. Check desktop/mobile browser locally. Do not enable flags, real payment, production migration, GitHub main deployment, or actual messaging without separate approval.

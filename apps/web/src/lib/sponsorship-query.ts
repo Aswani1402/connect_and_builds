@@ -45,15 +45,21 @@ approved_items as (
   from approved_items i join scopes s on s.kind=i.kind and s.scope_id=i.scope_id
   join vendors v on v.id=i.vendor_id and v.is_active and v.is_public_directory
   group by i.kind,i.scope_id,v.id,v.name,v.town
+ ), cycles as (
+  select c.* from promotion_board_cycles c join scope_keys k on k.kind=c.scope_kind and k.scope_id=c.scope_id
+  cross join clock t where c.test_only=$3::boolean and c.starts_at<=t.current_time and (c.ends_at is null or c.ends_at>t.current_time)
 ), confirmed as (
-  select b.*,e.name,e.town,e.exact_match,row_number() over(partition by b.scope_kind,b.scope_id,b.vendor_id order by b.cumulative_amount_paise desc,b.accepted_at asc,b.id asc) as own_rank
-  from promotion_daily_bids b join eligible e on e.kind=b.scope_kind and e.scope_id=b.scope_id and e.vendor_id=b.vendor_id cross join clock t
-  where b.state='confirmed' and b.ledger_ref is not null and ($3::boolean or b.ledger_ref not like 'TEST:%') and b.bid_day=t.day
-    and b.accepted_at >= (t.day::timestamp at time zone 'Asia/Kolkata') and b.accepted_at <= t.current_time
-    and b.accepted_at < ((t.day+1)::timestamp at time zone 'Asia/Kolkata')
+  select b.*,e.name,e.town,e.exact_match,c.frozen_at,
+    row_number() over(partition by b.cycle_id,b.vendor_id order by b.cumulative_amount_paise desc,b.accepted_at asc,b.id asc) as own_rank
+  from promotion_daily_bids b join cycles c on c.id=b.cycle_id and c.scope_kind=b.scope_kind and c.scope_id=b.scope_id
+  join eligible e on e.kind=b.scope_kind and e.scope_id=b.scope_id and e.vendor_id=b.vendor_id cross join clock t
+  where b.state='confirmed' and b.ledger_ref is not null and ($3::boolean or b.ledger_ref not like 'TEST:%')
+    and b.accepted_at>=c.starts_at and b.accepted_at<=t.current_time
+    and (c.frozen_at is null or b.frozen_rank is not null)
 ), ranked as (
-  select *,row_number() over(partition by scope_kind,scope_id order by cumulative_amount_paise desc,accepted_at asc,id asc) as rank
-  from confirmed where own_rank=1
+  select *,case when frozen_at is not null then frozen_rank
+   else row_number() over(partition by cycle_id order by cumulative_amount_paise desc,accepted_at asc,id asc) end as rank
+   from confirmed where own_rank=1
 ), results as (
   select 'diamond'::text as kind,e.vendor_id,e.name,e.town,null::int as rank,null::text as bid_amount_paise
   from eligible e cross join clock t
@@ -65,7 +71,8 @@ approved_items as (
 )
 select (select coalesce(jsonb_agg(scope_name order by scope_name),'[]'::jsonb) from scope_keys) as scope_names,
        (select coalesce(jsonb_agg(to_jsonb(results) order by kind desc,rank asc nulls first,name asc,vendor_id),'[]'::jsonb) from results) as rows,
-       t.day::text as bid_day, ((t.day+1)::timestamp at time zone 'Asia/Kolkata') as closes_at from clock t`;
+       (select ends_at from cycles order by starts_at desc,id desc limit 1) as closes_at,
+       (select frozen_at is not null from cycles order by starts_at desc,id desc limit 1) as frozen from clock t`;
 function array(value: unknown): any[] {
   const decoded = typeof value === 'string' ? JSON.parse(value) : value;
   if (!Array.isArray(decoded)) throw new Error('Invalid sponsorship result');
@@ -79,5 +86,5 @@ export function parseBoard(raw: any): SponsorBoard {
     if (row.kind==='diamond') diamond.set(String(row.vendor_id),card(row));
     else if (row.kind==='daily' && Number.isInteger(Number(row.rank)) && Number(row.rank)>=1 && Number(row.rank)<=10 && /^\d+$/.test(String(row.bid_amount_paise))) daily.push(card(row));
   }
-  return {enabled:true,scope_name:names.join(' / '),bid_day:String(raw.bid_day),closes_at:new Date(raw.closes_at).toISOString(),diamond:[...diamond.values()],daily:daily.sort((a,b)=>(a.rank??99)-(b.rank??99)||a.vendor_id.localeCompare(b.vendor_id))};
+  return {enabled:true,scope_name:names.join(' / '),frozen:raw.frozen===true,closes_at:raw.closes_at?new Date(raw.closes_at).toISOString():null,diamond:[...diamond.values()],daily:daily.sort((a,b)=>(a.rank??99)-(b.rank??99)||a.vendor_id.localeCompare(b.vendor_id))};
 }

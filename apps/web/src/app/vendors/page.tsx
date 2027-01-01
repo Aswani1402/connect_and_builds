@@ -321,7 +321,7 @@ export default function VendorsDirectoryPage() {
           </p>
         </div>
         <div className="space-y-2 sm:text-right text-xs font-black uppercase tracking-wide text-[#B94D24]">
-          <a href="/vendors/featured" className="inline-block border-2 border-[#286A8F] bg-[#E1F5FD] px-3 py-2 text-[#164D69] shadow-[2px_2px_0px_#2C2624]">◆ Premium & Daily Top 10 →</a>
+          <a href="/vendors/featured" className="inline-block border-2 border-[#286A8F] bg-[#E1F5FD] px-3 py-2 text-[#164D69] shadow-[2px_2px_0px_#2C2624]">◆ Premium & Category Top 10 →</a>
           <p>{loading ? "Loading…" : `${vendors.length} shown`}</p>
         </div>
       </div>

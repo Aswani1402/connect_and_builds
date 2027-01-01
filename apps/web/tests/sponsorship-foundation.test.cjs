@@ -22,13 +22,13 @@ test('routes fail closed for not-enabled, authenticate private views and never s
  for(const route of ['board','matches','me']) assert.doesNotMatch(read(route),/insert into|update promotion|notifyInvitation|sendTemplateMessage|payment_provider/);
 });
 const url=process.env.CB_SPONSORSHIP_TEST_DATABASE_URL;
-if(!url)test.skip('PostgreSQL verified scope and daily reset integration (disposable migration required)',()=>{});
-else test('PostgreSQL: approved item/category, Diamond/current day, top ten, tie, separate badge, expiry and no private fields', {timeout:90000}, async t=>{
+if(!url)test.skip('PostgreSQL verified scope and cycle integration (disposable migration required)',()=>{});
+else test('PostgreSQL: approved item/category, Diamond/current cycle, top ten, tie, separate badge, expiry and no private fields', {timeout:90000}, async t=>{
  const parsed=new URL(url);assert.equal(parsed.hostname,'127.0.0.1');assert.match(parsed.pathname,/^\/nb_test_sponsor_[a-z0-9_]+$/);
  const {Pool}=require('pg');const pool=new Pool({connectionString:url});
  try{
   assert.equal((await pool.query('select current_database()')).rows[0].current_database,parsed.pathname.slice(1));
-  assert.equal((await pool.query('select version_num from alembic_version')).rows[0].version_num,'0053_promotion_test_ledger');
+  assert.equal((await pool.query('select version_num from alembic_version')).rows[0].version_num,'0054_promotion_cycles');
   assert.equal((await pool.query('select count(*)::int from promotion_daily_bids')).rows[0].count,0,'Empty migrated fixture required');
   await pool.query(`insert into material_categories(id,name,slug,created_at,updated_at) values('cat_sp','Test material category','test-sponsor',now(),now());
     insert into material_subcategories(id,category_id,name,slug,created_at,updated_at) values('sub_sp','cat_sp','Bricks','bricks',now(),now()),('sub_other','cat_sp','Pipes','pipes',now(),now());
@@ -43,8 +43,9 @@ else test('PostgreSQL: approved item/category, Diamond/current day, top ten, tie
     insert into promotion_premium_entitlements(id,vendor_id,price_paise,state,payment_ref,starts_at,ends_at) values
       ('p4','v4',50000,'confirmed','fixture_p4',now()-interval '1 day',now()+interval '1 day'),('p12','v12',10000,'confirmed','fixture_p12',now()-interval '1 day',now()+interval '1 day'),
       ('p13','v13',50000,'confirmed','fixture_p13',now()-interval '1 day',now()+interval '1 day'),('p14','v14',50000,'confirmed','fixture_p14',now()-interval '1 day',now()+interval '1 day'),('p15','v15',50000,'confirmed','fixture_p15',now()-interval '1 day',now()+interval '1 day'),('p16','v16',50000,'confirmed','fixture_p16',now()-interval '1 day',now()+interval '1 day'),('p2','v2',10000,'confirmed','fixture_p2',now()-interval '2 days',now()-interval '1 day'),('p3','v3',10000,'pending',null,now()-interval '1 day',now()+interval '1 day');
-    insert into promotion_daily_bids(id,vendor_id,scope_kind,scope_id,bid_day,cumulative_amount_paise,state,ledger_ref,accepted_at)
-      select 'b'||n,'v'||n,'material_subcategory','sub_sp',(now() at time zone 'Asia/Kolkata')::date,case when n>=13 then 100000+n when n in(2,3) then 19000 else 21000-n*1000 end,'confirmed','fixture_b'||n,now()-case when n=2 then interval '2 seconds' else interval '1 second' end from generate_series(1,16)n;
+    insert into promotion_board_cycles(id,scope_kind,scope_id,test_only,starts_at) values('cycle001','material_subcategory','sub_sp',false,now()-interval '3 days');
+    insert into promotion_daily_bids(id,vendor_id,scope_kind,scope_id,bid_day,cumulative_amount_paise,state,ledger_ref,accepted_at,cycle_id)
+      select 'b'||n,'v'||n,'material_subcategory','sub_sp',(now() at time zone 'Asia/Kolkata')::date,case when n>=13 then 30000+n when n in(2,3) then 19000 else 21000-n*1000 end,'confirmed','fixture_b'||n,now()-case when n=2 then interval '2 days' else interval '1 day' end  , 'cycle001' from generate_series(1,16)n;
     insert into promotion_daily_bids(id,vendor_id,scope_kind,scope_id,bid_day,cumulative_amount_paise,state,ledger_ref,accepted_at) values
     ('old','v12','material_subcategory','sub_sp',(now() at time zone 'Asia/Kolkata')::date-1,900000,'confirmed','fixture_old',now()-interval '1 day'),
     ('future','v12','material_subcategory','sub_sp',(now() at time zone 'Asia/Kolkata')::date+1,800000,'confirmed','fixture_future',now()+interval '1 day'),
@@ -58,10 +59,18 @@ else test('PostgreSQL: approved item/category, Diamond/current day, top ten, tie
   const exact=await board([{kind:'material',id:'m1'}]);assert.equal(exact.daily.length,9);assert.equal(exact.daily[0].rank,2);assert.deepEqual(exact.diamond.map(v=>v.vendor_id).sort(),['v4']);
   assert.equal((await board([{kind:'material',id:'m3'}])).daily.length,0);assert.equal((await board([{kind:'service',id:'s1'}])).diamond[0].vendor_id,'v4');
   assert.equal((await board([{kind:'material_subcategory',id:'sub_sp'}],'Other town')).diamond.length,0);
+  // Verify archived historical legacy bids and frozen gap policy.
+  await pool.query("update promotion_board_cycles set frozen_at=now(),ends_at=now()+interval '720 hours' where id='cycle001'");
+  await pool.query(`update promotion_daily_bids set frozen_rank=case vendor_id when 'v13' then 1 when 'v1' then 2 when 'v2' then 3 when 'v3' then 4 else null end where cycle_id='cycle001'`);
+  let frozen=await board([{kind:'material_subcategory',id:'sub_sp'}]);assert.equal(frozen.frozen,true);assert.equal(frozen.daily.length,4);
+  await pool.query("update vendors set is_active=false where id='v13'");
+  frozen=await board([{kind:'material_subcategory',id:'sub_sp'}]);assert.equal(frozen.daily[0].rank,2);assert.equal(frozen.daily.length,3);
+  await pool.query("update promotion_board_cycles set starts_at=now()-interval '32 days',frozen_at=now()-interval '31 days',ends_at=now()-interval '1 day' where id='cycle001'");
+  assert.equal((await board([{kind:'material_subcategory',id:'sub_sp'}])).daily.length,0);
   assert.equal(Object.keys(category.daily[0]).some(k=>['payment_ref','ledger_ref','phone','org_id'].includes(k)),false);
   assert.equal(new Set(category.daily.map(v=>v.vendor_id)).size,category.daily.length);
   await assert.rejects(pool.query(`insert into promotion_premium_entitlements(id,vendor_id,price_paise,state,starts_at,ends_at)values('bad','v1',50000,'confirmed',now(),now()+interval '1 day')`));
   await assert.rejects(pool.query(`insert into promotion_daily_bids(id,vendor_id,scope_kind,scope_id,bid_day,cumulative_amount_paise,state)values('bad','v1','material_subcategory','sub_sp',current_date,1000,'confirmed')`));
-  t.diagnostic('Confirmed paid fixture records only; current IST day; top 10; stable tie; exact material/service and active public mapped vendors; no payment or contact data.');
+  t.diagnostic('Confirmed paid fixture records only; persistent category cycle; top 10; stable tie; exact material/service and active public mapped vendors; no payment or contact data.');
  }finally{await pool.end();}
 });
