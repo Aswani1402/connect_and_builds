@@ -1,5 +1,7 @@
 const { describe, it, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
+// The numbering/deadline fixtures intentionally exercise a fixed historical date.
+require("node:test").mock.timers.enable({apis:["Date"],now:new Date("2026-12-19T12:00:00Z")});
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");

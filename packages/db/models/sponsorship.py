@@ -40,3 +40,20 @@ class PromotionDailyBid(Base):
         sa.Index('ix_promo_bid_board', 'scope_kind', 'scope_id', 'bid_day', 'state', 'cumulative_amount_paise'),
         sa.Index('ix_promo_bid_vendor_day', 'vendor_id', 'bid_day'),
     )
+
+class PromotionTestLedger(Base):
+    """Simulation only; never a real payment or externally funded balance."""
+    __tablename__ = 'promotion_test_ledger'
+    id = sa.Column(sa.String(32), primary_key=True)
+    vendor_id = sa.Column(sa.String(32), sa.ForeignKey('vendors.id'), nullable=False)
+    request_key = sa.Column(sa.String(80), nullable=False)
+    request_hash = sa.Column(sa.String(64), nullable=False)
+    kind = sa.Column(sa.String(16), nullable=False)
+    delta_paise = sa.Column(sa.BigInteger, nullable=False)
+    receipt = sa.Column(sa.JSON, nullable=False)
+    created_at = sa.Column(sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now())
+    __table_args__ = (
+        sa.UniqueConstraint('vendor_id','request_key',name='uq_promo_test_request'),
+        sa.CheckConstraint("(kind='topup' and delta_paise>0) or (kind in ('bid','diamond') and delta_paise<0)",name='ck_promo_test_delta'),
+        sa.Index('ix_promo_test_vendor_created','vendor_id','created_at'),
+    )

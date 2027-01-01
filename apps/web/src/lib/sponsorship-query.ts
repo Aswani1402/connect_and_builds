@@ -48,7 +48,7 @@ approved_items as (
 ), confirmed as (
   select b.*,e.name,e.town,e.exact_match,row_number() over(partition by b.scope_kind,b.scope_id,b.vendor_id order by b.cumulative_amount_paise desc,b.accepted_at asc,b.id asc) as own_rank
   from promotion_daily_bids b join eligible e on e.kind=b.scope_kind and e.scope_id=b.scope_id and e.vendor_id=b.vendor_id cross join clock t
-  where b.state='confirmed' and b.ledger_ref is not null and b.bid_day=t.day
+  where b.state='confirmed' and b.ledger_ref is not null and ($3::boolean or b.ledger_ref not like 'TEST:%') and b.bid_day=t.day
     and b.accepted_at >= (t.day::timestamp at time zone 'Asia/Kolkata') and b.accepted_at <= t.current_time
     and b.accepted_at < ((t.day+1)::timestamp at time zone 'Asia/Kolkata')
 ), ranked as (
@@ -58,7 +58,7 @@ approved_items as (
   select 'diamond'::text as kind,e.vendor_id,e.name,e.town,null::int as rank,null::text as bid_amount_paise
   from eligible e cross join clock t
   where e.exact_match and ($2::text='' or lower(trim(e.town))=lower(trim($2)))
-    and exists(select 1 from promotion_premium_entitlements p where p.vendor_id=e.vendor_id and p.state='confirmed' and p.payment_ref is not null and p.starts_at<=t.current_time and p.ends_at>t.current_time)
+    and exists(select 1 from promotion_premium_entitlements p where p.vendor_id=e.vendor_id and p.state='confirmed' and p.price_paise=50000 and p.payment_ref is not null and ($3::boolean or p.payment_ref not like 'TEST:%') and p.starts_at<=t.current_time and p.ends_at>t.current_time)
   union all
   select 'daily',vendor_id,name,town,rank::int,cumulative_amount_paise::text from ranked
   where rank<=10 and exact_match and ($2::text='' or lower(trim(town))=lower(trim($2)))

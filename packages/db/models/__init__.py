@@ -21,7 +21,7 @@ from packages.db.models.vendor import (
     VendorMaterialMapping, VendorServiceMapping, VendorProductListing,
     VendorImportBatch, VendorImportRow,
 )
-from packages.db.models.sponsorship import PromotionPremiumEntitlement, PromotionDailyBid
+from packages.db.models.sponsorship import PromotionPremiumEntitlement, PromotionDailyBid, PromotionTestLedger
 from packages.db.models.builder_favourites import BuilderVendorFavourite, VendorPhoneConfirmation
 from packages.db.models.catalogue_workflow import (
     CatalogueSubmission,
@@ -100,6 +100,7 @@ __all__ = [
     "CataloguePublicationRecord",
     "PromotionPremiumEntitlement",
     "PromotionDailyBid",
+    "PromotionTestLedger",
     "BuilderVendorFavourite",
     "VendorPhoneConfirmation",
     "Project",

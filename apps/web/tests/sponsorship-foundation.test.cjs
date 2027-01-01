@@ -28,7 +28,7 @@ else test('PostgreSQL: approved item/category, Diamond/current day, top ten, tie
  const {Pool}=require('pg');const pool=new Pool({connectionString:url});
  try{
   assert.equal((await pool.query('select current_database()')).rows[0].current_database,parsed.pathname.slice(1));
-  assert.equal((await pool.query('select version_num from alembic_version')).rows[0].version_num,'0052_promotion_foundation');
+  assert.equal((await pool.query('select version_num from alembic_version')).rows[0].version_num,'0053_promotion_test_ledger');
   assert.equal((await pool.query('select count(*)::int from promotion_daily_bids')).rows[0].count,0,'Empty migrated fixture required');
   await pool.query(`insert into material_categories(id,name,slug,created_at,updated_at) values('cat_sp','Test material category','test-sponsor',now(),now());
     insert into material_subcategories(id,category_id,name,slug,created_at,updated_at) values('sub_sp','cat_sp','Bricks','bricks',now(),now()),('sub_other','cat_sp','Pipes','pipes',now(),now());
@@ -51,11 +51,11 @@ else test('PostgreSQL: approved item/category, Diamond/current day, top ten, tie
     ('pending','v12','material_subcategory','sub_sp',(now() at time zone 'Asia/Kolkata')::date,700000,'pending',null,null),
     ('voided','v12','material_subcategory','sub_sp',(now() at time zone 'Asia/Kolkata')::date,600000,'void','fixture_voided',now()),
     ('duplicate','v1','material_subcategory','sub_sp',(now() at time zone 'Asia/Kolkata')::date,1000,'confirmed','fixture_duplicate',now());`);
-  async function board(targets,town=''){const result=await pool.query(q.promotionDiscoverySql,[JSON.stringify(targets),town]);return q.parseBoard(result.rows[0]);}
+  async function board(targets,town=''){const result=await pool.query(q.promotionDiscoverySql,[JSON.stringify(targets),town,false]);return q.parseBoard(result.rows[0]);}
   const category=await board([{kind:'material_subcategory',id:'sub_sp'}]);
   assert.equal(category.scope_name,'Bricks');assert.equal(category.daily.length,10);assert.equal(category.daily[0].vendor_id,'v13');assert.equal(category.daily[0].badge,'gold');assert.equal(category.daily[1].vendor_id,'v1');assert.equal(category.daily[2].vendor_id,'v2');assert.equal(category.daily[2].badge,'bronze');assert.equal(category.daily[3].vendor_id,'v3');
-  assert.deepEqual(category.diamond.map(v=>v.vendor_id).sort(),['v12','v13','v4']);assert.equal(category.diamond[0].bid_amount_paise,null);
-  const exact=await board([{kind:'material',id:'m1'}]);assert.equal(exact.daily.length,9);assert.equal(exact.daily[0].rank,2);assert.deepEqual(exact.diamond.map(v=>v.vendor_id).sort(),['v12','v4']);
+  assert.deepEqual(category.diamond.map(v=>v.vendor_id).sort(),['v13','v4']);assert.equal(category.diamond[0].bid_amount_paise,null);
+  const exact=await board([{kind:'material',id:'m1'}]);assert.equal(exact.daily.length,9);assert.equal(exact.daily[0].rank,2);assert.deepEqual(exact.diamond.map(v=>v.vendor_id).sort(),['v4']);
   assert.equal((await board([{kind:'material',id:'m3'}])).daily.length,0);assert.equal((await board([{kind:'service',id:'s1'}])).diamond[0].vendor_id,'v4');
   assert.equal((await board([{kind:'material_subcategory',id:'sub_sp'}],'Other town')).diamond.length,0);
   assert.equal(Object.keys(category.daily[0]).some(k=>['payment_ref','ledger_ref','phone','org_id'].includes(k)),false);
