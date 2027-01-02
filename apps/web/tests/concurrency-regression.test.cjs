@@ -7,6 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const ts = require("typescript");
 
+// Keep numbering fixtures aligned with the current allocation year.
+const fixtureYear = new Date().getFullYear();
 const WEB_ROOT = path.resolve(__dirname, "..");
 const TMP_COMPILED_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "nb-web-conc-test-"));
 
@@ -125,8 +127,8 @@ function createConcurrentMockDb({
       { id: "rli_2", requirement_id: "req_2", material_id: "mat_2", material_name: "TMT Steel 12mm", subcategory_name: "Reinforcing steel", quantity: 5, unit: "Tonnes" },
     ],
     rfqs: [
-      { id: "rfq_1", org_id: "org_builder", requirement_id: "req_1", rfq_number: "RFQ-NGL-2026-0001", title: "RFQ 1", status: "open", submission_deadline: "2027-12-25", delivery_address: "Nagercoil", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" },
-      { id: "rfq_2", org_id: "org_builder", requirement_id: "req_2", rfq_number: "RFQ-NGL-2026-0002", title: "RFQ 2", status: "open", submission_deadline: "2027-12-25", delivery_address: "Thuckalay", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" },
+      { id: "rfq_1", org_id: "org_builder", requirement_id: "req_1", rfq_number: `RFQ-NGL-${fixtureYear}-0001`, title: "RFQ 1", status: "open", submission_deadline: "2027-12-25", delivery_address: "Nagercoil", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" },
+      { id: "rfq_2", org_id: "org_builder", requirement_id: "req_2", rfq_number: `RFQ-NGL-${fixtureYear}-0002`, title: "RFQ 2", status: "open", submission_deadline: "2027-12-25", delivery_address: "Thuckalay", created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-01T10:00:00Z" },
     ],
     rfq_line_items: [
       { id: "rfqi_1", rfq_id: "rfq_1", requirement_line_item_id: "rli_1" },
@@ -145,7 +147,7 @@ function createConcurrentMockDb({
       ? [
           // Historical quote without an rfq_vendor_invitations row (must stay readable!)
           {
-            id: "qte_hist_1", rfq_id: "rfq_1", vendor_id: "vnd_legacy", quote_number: "QTE-NGL-2026-0032",
+            id: "qte_hist_1", rfq_id: "rfq_1", vendor_id: "vnd_legacy", quote_number: `QTE-NGL-${fixtureYear}-0032`,
             status: "submitted", subtotal_paise: 4100000, tax_paise: 738000, delivery_paise: 100000,
             total_paise: 4938000, valid_until: "2026-12-20", payment_terms: "Immediate", notes: "Legacy",
             created_at: "2026-12-01T09:00:00Z", updated_at: "2026-12-01T09:00:00Z",
@@ -166,7 +168,7 @@ function createConcurrentMockDb({
       ? [
           {
             id: "po_hist_1", org_id: "org_builder", project_id: "prj_1", rfq_id: "rfq_legacy",
-            quote_id: "qte_legacy_0", vendor_id: "vnd_legacy", po_number: "PO-NGL-2026-0011",
+            quote_id: "qte_legacy_0", vendor_id: "vnd_legacy", po_number: `PO-NGL-${fixtureYear}-0011`,
             status: "issued", subtotal_paise: 100000, tax_paise: 18000, delivery_paise: 0,
             total_paise: 118000, delivery_date: null, delivery_address: "Nagercoil",
             payment_terms: "Net 15", notes: null, pdf_url: "/api/v1/procurement/purchase-orders/po_hist_1/pdf",
@@ -918,7 +920,7 @@ describe("Next.js procurement concurrency, atomicity & numbering suite", () => {
     assert.equal(r2.status, 200);
     assert.notEqual(r1.body.quote_number, r2.body.quote_number);
     const nums = [r1.body.quote_number, r2.body.quote_number].sort();
-    assert.deepEqual(nums, ["QTE-NGL-2026-0033", "QTE-NGL-2026-0034"]);
+    assert.deepEqual(nums, [`QTE-NGL-${fixtureYear}-0033`, `QTE-NGL-${fixtureYear}-0034`]);
     assert.equal(activeDb.state.quote_line_items.length, 3);
     // Legacy historical quote without invitation stays intact and readable in comparison matrix
     const cmp = await callRoute("GET", "/api/v1/procurement/quotes/compare/rfq_1", {
@@ -1038,7 +1040,7 @@ describe("Next.js procurement concurrency, atomicity & numbering suite", () => {
     assert.equal(failCount, 2);
     assert.equal(activeDb.state.purchase_orders.filter((p) => p.rfq_id === "rfq_1").length, 1);
     const createdPo = activeDb.state.purchase_orders.find((p) => p.rfq_id === "rfq_1");
-    assert.equal(createdPo.po_number, "PO-NGL-2026-0012");
+    assert.equal(createdPo.po_number, `PO-NGL-${fixtureYear}-0012`);
 
     // 2. Closing an already-awarded RFQ is rejected cleanly
     const closeAfterAward = await callRoute("POST", "/api/v1/procurement/rfqs/rfq_1/close", { token: buyerTok });
@@ -1074,15 +1076,15 @@ describe("Next.js procurement concurrency, atomicity & numbering suite", () => {
     const retryOk = await callRoute("POST", `/api/v1/procurement/quotes/${qa}/award`, { token: approverTok, body: {} });
     assert.equal(retryOk.status, 200);
     assert.equal(activeDb.state.forcePoNumberCollisionCount, 0);
-    assert.equal(retryOk.body.po_number, "PO-NGL-2026-0012");
+    assert.equal(retryOk.body.po_number, `PO-NGL-${fixtureYear}-0012`);
 
     // Pre-existing unmigrated schema fallback (documentCountersPresent: false) still works safely
     activeDb = createConcurrentMockDb({ documentCountersPresent: false });
     const q2 = (await callRoute("POST", "/api/v1/procurement/quotes", { token: vaTok, body: sampleQuoteBody("rfq_2", 40000) })).body;
-    assert.equal(q2.quote_number, "QTE-NGL-2026-0033");
+    assert.equal(q2.quote_number, `QTE-NGL-${fixtureYear}-0033`);
     const po2 = await callRoute("POST", `/api/v1/procurement/quotes/${q2.quote_id}/award`, { token: approverTok, body: {} });
     assert.equal(po2.status, 200);
-    assert.equal(po2.body.po_number, "PO-NGL-2026-0012");
+    assert.equal(po2.body.po_number, `PO-NGL-${fixtureYear}-0012`);
   });
 
   it("allocates sequential numbers cleanly at 9999, 10000, 10001, and 125000 without lpad truncation", async () => {
@@ -1093,9 +1095,9 @@ describe("Next.js procurement concurrency, atomicity & numbering suite", () => {
 
     // Seed counters right before 10,000 rollover (4-digit boundary) and large value 124,999
     activeDb.state.document_counters.push(
-      { counter_key: "QTE-NGL-2026-", last_value: 9998 },
-      { counter_key: "PO-NGL-2026-", last_value: 9998 },
-      { counter_key: "RFQ-NGL-2026-", last_value: 9998 }
+      { counter_key: `QTE-NGL-${fixtureYear}-`, last_value: 9998 },
+      { counter_key: `PO-NGL-${fixtureYear}-`, last_value: 9998 },
+      { counter_key: `RFQ-NGL-${fixtureYear}-`, last_value: 9998 }
     );
 
     const q9999 = await callRoute("POST", "/api/v1/procurement/quotes", { token: vaTok, body: sampleQuoteBody("rfq_1", 38000) });
@@ -1104,20 +1106,20 @@ describe("Next.js procurement concurrency, atomicity & numbering suite", () => {
     assert.equal(q9999.status, 200);
     assert.equal(q10000.status, 200);
     assert.equal(q10001.status, 200);
-    assert.equal(q9999.body.quote_number, "QTE-NGL-2026-9999");
-    assert.equal(q10000.body.quote_number, "QTE-NGL-2026-10000");
-    assert.equal(q10001.body.quote_number, "QTE-NGL-2026-10001");
+    assert.equal(q9999.body.quote_number, `QTE-NGL-${fixtureYear}-9999`);
+    assert.equal(q10000.body.quote_number, `QTE-NGL-${fixtureYear}-10000`);
+    assert.equal(q10001.body.quote_number, `QTE-NGL-${fixtureYear}-10001`);
     assert.match(activeDb.state.lastSubmitQuoteSql, /case\s+when\s+length\(s\.last_value::text\)\s*>=\s*4/i);
     assert.doesNotMatch(activeDb.state.lastSubmitQuoteSql, /\|\|\s*lpad\(/i);
 
     const po9999 = await callRoute("POST", `/api/v1/procurement/quotes/${q9999.body.quote_id}/award`, { token: approverTok, body: {} });
     assert.equal(po9999.status, 200);
-    assert.equal(po9999.body.po_number, "PO-NGL-2026-9999");
+    assert.equal(po9999.body.po_number, `PO-NGL-${fixtureYear}-9999`);
 
     const qRfq2 = await callRoute("POST", "/api/v1/procurement/quotes", { token: vaTok, body: sampleQuoteBody("rfq_2", 40000) });
     const po10000 = await callRoute("POST", `/api/v1/procurement/quotes/${qRfq2.body.quote_id}/award`, { token: approverTok, body: {} });
     assert.equal(po10000.status, 200);
-    assert.equal(po10000.body.po_number, "PO-NGL-2026-10000");
+    assert.equal(po10000.body.po_number, `PO-NGL-${fixtureYear}-10000`);
     assert.match(activeDb.state.lastAwardQuoteSql, /case\s+when\s+length\(s\.last_value::text\)\s*>=\s*4/i);
     assert.doesNotMatch(activeDb.state.lastAwardQuoteSql, /\|\|\s*lpad\(/i);
 
@@ -1136,14 +1138,14 @@ describe("Next.js procurement concurrency, atomicity & numbering suite", () => {
     const rfq10000 = await callRoute("POST", "/api/v1/procurement/rfqs", { token: buyerTok, body: { requirement_id: "req_hi_2", vendor_ids: ["vnd_a"] } });
     assert.equal(rfq9999.status, 200);
     assert.equal(rfq10000.status, 200);
-    assert.equal(rfq9999.body.rfq_number, "RFQ-NGL-2026-9999");
-    assert.equal(rfq10000.body.rfq_number, "RFQ-NGL-2026-10000");
+    assert.equal(rfq9999.body.rfq_number, `RFQ-NGL-${fixtureYear}-9999`);
+    assert.equal(rfq10000.body.rfq_number, `RFQ-NGL-${fixtureYear}-10000`);
 
     // Verify large counter >= 125,000
-    activeDb.state.document_counters.find((c) => c.counter_key === "RFQ-NGL-2026-").last_value = 124999;
+    activeDb.state.document_counters.find((c) => c.counter_key === `RFQ-NGL-${fixtureYear}-`).last_value = 124999;
     const rfqLarge = await callRoute("POST", "/api/v1/procurement/rfqs", { token: buyerTok, body: { requirement_id: "req_hi_3", vendor_ids: ["vnd_a"] } });
     assert.equal(rfqLarge.status, 200);
-    assert.equal(rfqLarge.body.rfq_number, "RFQ-NGL-2026-125000");
+    assert.equal(rfqLarge.body.rfq_number, `RFQ-NGL-${fixtureYear}-125000`);
   });
 
   it("executes Next.js createRfq atomically with zero orphans on concurrent claim or CTE failure", async () => {

@@ -409,7 +409,7 @@ function requirementBody(overrides = {}) {
   return {
     title: "Cement Requirement",
     delivery_address: "1 Builder Street",
-    delivery_date: "2026-12-31",
+    delivery_date: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
     instructions: "Deliver before noon",
     contact_name: "Builder Contact",
     contact_phone: "9876543210",
