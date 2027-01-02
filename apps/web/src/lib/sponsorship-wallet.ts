@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {sql,sqlOne,newId,withSqlTransaction} from '@/lib/neon';
-import {amount,bidDebit,DIAMOND_PAISE,MAX_BID,nextMinimum,PromotionRuleError,testWalletEnabled,TOPUP_CHOICES} from './sponsorship-rules';
+import {amount,bidDebit,DIAMOND_PAISE,MAX_BID,nextMinimum,PromotionRuleError,testWalletEnabled,TOPUP_CHOICES,validateBidAmount} from './sponsorship-rules';
 
 type Scope = {kind:'material_subcategory'|'service_category',id:string};
 type Command =
@@ -21,7 +21,8 @@ export function parseCommand(body:any): Command {
   if(body?.kind==='diamond')return {kind:'diamond'};
   if(body?.kind==='bid'){
     if(typeof body.cycle_token!=='string'||!/^(?:new:(?:none|[A-Za-z0-9_-]{1,32})|[A-Za-z0-9_-]{1,32})$/.test(body.cycle_token))throw new PromotionRuleError('Refresh the current bid board.');
-    return {kind:'bid',scope:parseScope(body.scope),cycle_token:body.cycle_token,amount_paise:amount(body.amount_paise).toString(),expected_debit_paise:amount(body.expected_debit_paise).toString()};
+    const total=amount(body.amount_paise);validateBidAmount(total);
+    return {kind:'bid',scope:parseScope(body.scope),cycle_token:body.cycle_token,amount_paise:total.toString(),expected_debit_paise:amount(body.expected_debit_paise).toString()};
   }
   throw new PromotionRuleError('Unknown test action.');
 }

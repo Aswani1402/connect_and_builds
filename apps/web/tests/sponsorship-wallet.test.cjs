@@ -9,6 +9,10 @@ test('exact rupee rules: ₹500 Diamond, ₹10 opening and own raise, ₹499 cap
  assert.equal(r.nextMinimum(10000n,0n),1000n);assert.equal(r.bidDebit(8000n,10000n,0n,8000n),8000n);
  assert.equal(r.bidDebit(3000n,2000n,1000n,5000n),2000n);
  assert.equal(r.bidDebit(49900n,48000n,48900n,1000n),1000n);
+ assert.equal(r.bidDebit(49900n,48000n,48000n,1900n),1900n);
+ for(let own=47900n;own<=48900n;own+=100n){assert.equal(r.nextMinimum(0n,own),own===47900n?48900n:49900n);}
+ for(let total=49000n;total<=49800n;total+=100n){assert.throws(()=>r.bidDebit(total,0n,0n,50000n),/reserved/);assert.throws(()=>r.bidDebit(total,0n,48000n,50000n),/reserved/);}
+ for(let total=1000n;total<=48900n;total+=100n)assert.equal(r.bidDebit(total,0n,0n,50000n),total);
  assert.equal(r.bidDebit(49900n,10000n,0n,49900n),49900n);
  assert.throws(()=>r.bidDebit(49900n,49000n,49000n,1000n),/Raise/);
  assert.equal(r.nextMinimum(49000n,49000n),50000n);
@@ -37,7 +41,7 @@ else test('PostgreSQL atomic debit, replay, stale bid, isolation, category eligi
  values('v1','o1','A','0000000000','Town','629001','Kanyakumari','TN','unverified',false,false,true,true,now(),now()),('v2','o2','B','0000000000','Town','629001','Kanyakumari','TN','unverified',false,false,true,true,now(),now()),('v3','o3','C','0000000000','Town','629001','Kanyakumari','TN','unverified',false,false,true,true,now(),now());
  insert into vendor_materials(id,vendor_id,material_id,mapping_status,is_active,created_at,updated_at) values('map1','v1','mat','verified',true,now(),now()),('map2','v2','mat','verified',true,now(),now()),('map3','v3','mat','candidate',true,now(),now());`);
  const scope={kind:'material_subcategory',id:'sub'};
- const run=(org,key,body)=>w.executeTestCommand(org,'test_request_'+key,w.parseCommand(body));
+ const run=async(org,key,body)=>w.executeTestCommand(org,'test_request_'+key,w.parseCommand(body));
  const top={kind:'topup',amount_paise:'100000'};
  const a=await run('o1','topup_a',top);assert.equal(a.balance_paise,'100000');
  assert.deepEqual(await run('o1','topup_a',top),a);
@@ -76,12 +80,23 @@ else test('PostgreSQL atomic debit, replay, stale bid, isolation, category eligi
  const query=require('../src/lib/sponsorship-query.ts');
  const board=async()=>query.parseBoard((await pool.query(query.promotionDiscoverySql,[JSON.stringify([scope]),'',true])).rows[0]);
  let activeBoard=await board();assert.equal(activeBoard.daily.length,10);assert.equal(activeBoard.daily[0].vendor_id,'v1');assert.equal(activeBoard.daily[1].vendor_id,'v2');
-  await run('o12','bid_490',bid('49000','49000',cycle));
- await assert.rejects(run('o12','raise_9_to_cap',bid('49900','900',cycle)),/Raise/);
- assert.equal((await w.getTestWallet('o12')).balance_paise,'51000');
- assert.equal((await quote('o12')).min_paise,'50000');
+ const ledgerBefore=(await pool.query("select count(*)::int n from promotion_test_ledger")).rows[0].n;
+ const bidsBefore=(await pool.query("select count(*)::int n from promotion_daily_bids")).rows[0].n;
+ for(let x=49000n;x<=49800n;x+=100n){
+   await assert.rejects(async()=>run('o12','reserved_'+x,bid(String(x),String(x),cycle)),/reserved/);
+   // Exercise the transactional writer even if a stale internal client skipped parsing.
+   await assert.rejects(w.executeTestCommand('o12','bypass_reserved_'+x,bid(String(x),String(x),cycle)),/reserved/);
+ }
+ assert.equal((await pool.query("select count(*)::int n from promotion_test_ledger")).rows[0].n,ledgerBefore);
+ assert.equal((await pool.query("select count(*)::int n from promotion_daily_bids")).rows[0].n,bidsBefore);
+ assert.equal((await w.getTestWallet('o12')).balance_paise,'100000');
  assert.equal((await quote('o12')).frozen,false);
- const race=await Promise.allSettled([run('o1','race_cap_a',bid('49900','39900',cycle)),run('o2','race_cap_b',bid('49900','41900',cycle))]);
+ await run('o12','bid_489',bid('48900','48900',cycle));
+ await run('o1','bid_480',bid('48000','38000',cycle));
+ assert.equal((await quote('o12')).min_paise,'49900');
+ assert.equal((await quote('o1')).min_paise,'49900');
+ assert.equal((await w.getTestWallet('o12')).balance_paise,'51100');
+ const race=await Promise.allSettled([run('o1','race_cap_a',bid('49900','1900',cycle)),run('o12','race_cap_b',bid('49900','1000',cycle))]);
  assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
  assert.equal(race.filter(x=>x.status==='rejected').length,1);
  assert.equal((await quote('o1')).frozen,true);
@@ -91,8 +106,8 @@ else test('PostgreSQL atomic debit, replay, stale bid, isolation, category eligi
  await pool.query('update vendors set is_public_directory=false where id=$1',[frozenBoard.daily[0].vendor_id]);
  const remaining=await board();assert.equal(remaining.daily.length,9);assert.equal(remaining.daily[0].rank,2);
  await pool.query('update vendors set is_public_directory=true where id=$1',[frozenBoard.daily[0].vendor_id]);
- const winner=race[0].status==='fulfilled'?'o1':'o2';
- const winnerBody=winner==='o1'?bid('49900','39900',cycle):bid('49900','41900',cycle);
+ const winner=race[0].status==='fulfilled'?'o1':'o12';
+ const winnerBody=winner==='o1'?bid('49900','1900',cycle):bid('49900','1000',cycle);
  assert.deepEqual(await run(winner,winner==='o1'?'race_cap_a':'race_cap_b',winnerBody),race[winner==='o1'?0:1].value);
  await pool.query("update vendor_materials set mapping_status='verified' where vendor_id='v3'");
  await run('o3','topup_c',top);
@@ -123,6 +138,8 @@ else test('PostgreSQL atomic debit, replay, stale bid, isolation, category eligi
  assert.equal((await route.GET(req(null))).status,401);
  assert.equal((await route.GET(req('usr_c'))).status,403);
  let res=await route.GET(req('usr_a'));assert.equal(res.status,200);assert.equal((await res.json()).balance_paise,expectedWallet);
+ for(let x=49000n;x<=49800n;x+=100n){res=await route.POST(req('usr_a','POST',bid(String(x),String(x-1000n),newCycleReceipt.cycle_id)));assert.equal(res.status,400);assert.match(await res.text(),/reserved/);}
+ assert.equal((await w.getTestWallet('o1')).balance_paise,expectedWallet);
  res=await route.POST(req('usr_a','POST',{kind:'topup',amount_paise:'10000',vendor_id:'v2',org_id:'o2'}));assert.equal(res.status,200);assert.equal((await res.json()).balance_paise,(BigInt(expectedWallet)+10000n).toString());
  res=await route.GET(req('usr_b'));assert.equal(res.status,200);assert.notEqual((await res.json()).balance_paise,(BigInt(expectedWallet)+10000n).toString());
  const discovery=require('../src/lib/sponsorship-query.ts');
